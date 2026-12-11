@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chibi3D Studio — Q 版角色 3D 產生器</title>
+<link rel="icon" href="favicon.ico" sizes="any">
+<link rel="icon" type="image/png" href="icon.png">
+<link rel="stylesheet" href="app.css">
+<script type="importmap">
+{ "imports": { "three": "./vendor/three.module.min.js", "three/addons/": "./vendor/addons/" } }
+</script>
+</head>
+<body>
+<div id="app">
+
+  <!-- ============ 左欄: 作品 ============ -->
+  <aside class="left">
+    <div class="brand">
+      <img class="logo" src="icon.png" alt="">
+      <div>
+        <div class="brand-name">Chibi3D Studio</div>
+        <div class="brand-sub">文字 / 隨機 → Q 版 3D 列印模型</div>
+      </div>
+    </div>
+    <div class="section-head"><span>作品 <b id="workCount">0</b></span>
+      <label class="fav-filter"><input type="checkbox" id="chkFavOnly">只看收藏 ★</label></div>
+    <div id="works" class="works"></div>
+  </aside>
+
+  <!-- ============ 中間: 概念圖 / 3D ============ -->
+  <main class="center">
+    <div class="toolbar">
+      <div class="seg" id="segTab">
+        <button data-t="img" class="on">🖼 概念圖</button>
+        <button data-t="3d">🧊 3D 模型</button>
+      </div>
+      <div class="seg hidden" id="segView">
+        <button data-v="full" class="on">全彩原貌</button>
+        <button data-v="ams">AMS 分色</button>
+        <button data-v="wire">線框</button>
+      </div>
+      <button id="btnBaseView" class="btn btn-ghost hidden" title="切換顯示含底座 / 不含底座的版本">🧱 含底座</button>
+      <span class="grow"></span>
+      <button id="btnFit" class="btn btn-ghost hidden">重設視角</button>
+    </div>
+    <div id="gallery" class="gallery"></div>
+    <div id="viewer" class="hidden"></div>
+    <div id="empty" class="empty loading">
+      <div class="spinner"></div>
+      <div class="empty-title">啟動中…</div>
+      <div class="empty-sub">正在連線到本機服務</div>
+    </div>
+    <div id="errBox" class="err-box hidden"><b id="errMsg"></b><div id="errFix"></div></div>
+    <div id="prompt" class="prompt hidden"></div>
+    <div id="meta" class="meta hidden"></div>
+    <div id="busy" class="busy hidden">
+      <div class="busy-row"><div class="spinner small"></div><b id="busyTitle">處理中…</b><span class="grow"></span><span id="busyTime"></span></div>
+      <div class="bar"><i id="busyBar"></i></div>
+      <div id="busyDetail" class="busy-detail"></div>
+      <div id="busyAct" class="busy-act"></div>
+    </div>
+  </main>
+
+  <!-- ============ 右欄: 設定 ============ -->
+  <aside class="right">
+    <div class="right-scroll">
+      <section>
+        <h3>① 角色描述</h3>
+        <textarea id="txtDesc" rows="3" placeholder="例如：穿著藍色太空衣的Q版柴犬，抱著星星（中文、英文都可以；空白 = 隨機）"></textarea>
+        <div class="row">
+          <button id="btnRandom" class="btn btn-ghost">🎲 隨機角色</button>
+          <select id="selTheme" class="history" title="隨機角色 / 批次隨機的主題"></select>
+          <select id="selHistory" class="history" title="最近用過的描述"><option value="">🕘 最近</option></select>
+        </div>
+        <div class="hint" id="descHint"></div>
+        <div class="field"><label>風格</label><div class="seg small" id="segStyle"></div></div>
+        <details class="adv" id="advPrompt">
+          <summary>英文提示詞（進階）</summary>
+          <input id="txtSubject" placeholder="直接寫英文角色描述，就不用翻譯">
+          <div class="hint">固定會加上：chibi、大頭小身體、全身、正面、白底（方便轉 3D）</div>
+        </details>
+      </section>
+
+      <section>
+        <h3>② 生圖模型 <span class="hint" id="t2iNote"></span></h3>
+        <div id="models" class="cards"></div>
+        <div class="slider-row"><label>步數（越多越細、越慢）</label><b id="stepsVal">2</b></div>
+        <input type="range" id="rngSteps" min="1" max="4" step="1">
+        <div class="two">
+          <div class="field"><label>解析度</label><select id="selSize"></select></div>
+          <div class="field"><label>一次產生幾張</label><select id="selCount">
+            <option value="1">1 張</option><option value="2">2 張</option><option value="4">4 張</option><option value="6">6 張</option></select></div>
+        </div>
+        <div class="slider-row"><label>「🔀 變化」的變化程度（越大差越多）</label><b id="strVal">0.55</b></div>
+        <input type="range" id="rngStrength" min="0.25" max="0.85" step="0.05">
+        <label class="switch"><input type="checkbox" id="chkPick"><span></span>自動挑最適合轉 3D 的那張（依主體完整、置中、單一角色評分）</label>
+      </section>
+
+      <section>
+        <h3>③ 轉成 3D</h3>
+        <div id="presets" class="cards"></div>
+        <div class="slider-row"><label>成品高度</label><b id="hVal">60 mm</b></div>
+        <input type="range" id="rngH" min="20" max="200" step="5">
+        <div class="slider-row"><label>顏色數（AMS 槽位）</label><b id="cVal">6 色</b></div>
+        <input type="range" id="rngC" min="1" max="8" step="1">
+        <div class="two">
+          <div class="field"><label>底座形狀</label><select id="selBaseShape"><option value="round">圓形</option><option value="square">圓角方形</option><option value="none">不加底座</option></select></div>
+          <div class="field"><label>底座厚度</label><select id="selBaseH"><option value="2">2 mm</option><option value="3">3 mm</option><option value="5">5 mm</option></select></div>
+        </div>
+        <label class="switch"><input type="checkbox" id="chkLoop"><span></span>頭頂加鑰匙圈掛環（小尺寸成品當吊飾）</label>
+        <div class="three">
+          <div class="field"><label>耗材</label><select id="selMat"><option>PLA</option><option>PETG</option><option>ABS</option></select></div>
+          <div class="field"><label>填充率</label><select id="selInfill"><option value="10">10%</option><option value="15">15%</option><option value="20">20%</option><option value="30">30%</option></select></div>
+          <div class="field"><label>每公斤價格</label><input id="txtPrice" type="number" min="0" step="50"></div>
+        </div>
+      </section>
+
+      <section>
+        <h3>運算裝置</h3>
+        <div class="seg small" id="segDev">
+          <button data-d="auto">自動</button><button data-d="gpu">GPU</button><button data-d="cpu">CPU</button>
+        </div>
+        <div class="hint" id="devHint"></div>
+        <div class="field"><label>輸出資料夾</label>
+          <div class="out-row"><input id="txtOut" readonly><button id="btnOut" class="btn btn-ghost">瀏覽</button></div></div>
+      </section>
+    </div>
+
+    <div class="right-foot">
+      <div class="est" id="estText">—</div>
+      <div id="footIdle">
+        <button id="btnGo3d" class="btn btn-go btn-block">✨ 一鍵生成 Q 版 3D</button>
+        <div class="two">
+          <button id="btnGen" class="btn btn-ghost">只產生概念圖</button>
+          <button id="btnLucky" class="btn btn-ghost">🎲 隨機一鍵</button>
+        </div>
+        <div class="batch-row">
+          <span>批次隨機</span><select id="selBatch"><option>2</option><option>3</option><option>5</option><option>10</option></select><span>個角色</span>
+          <button id="btnBatch" class="btn btn-ghost grow">🎲 批次排入佇列</button>
+        </div>
+        <div class="two" id="workBtns">
+          <button id="btnMake3d" class="btn btn-primary">選中的圖轉 3D</button>
+          <button id="btnMore" class="btn btn-ghost">再產生幾張</button>
+        </div>
+      </div>
+      <button id="btnStop" class="btn btn-ghost stop-small btn-block hidden">■ 停止（並取消排隊中的工作）</button>
+    </div>
+  </aside>
+
+  <footer class="status">
+    <span class="dot" id="envDot"></span><span id="envLabel">檢查環境中…</span>
+    <span class="sep"></span><span id="gpuLabel">—</span>
+    <span class="grow"></span>
+    <span id="queueLabel"></span>
+    <button id="btnReport" class="link" title="打包最近的日誌和環境資訊（不含作品和個人資料夾路徑）">回報問題</button>
+    <button id="btnAbout" class="link">關於 / 授權</button>
+    <button id="btnEnv" class="link">環境設定</button>
+    <button id="btnLog" class="link">執行日誌 ▴</button>
+  </footer>
+</div>
+
+<div id="logDrawer" class="drawer"><div class="drawer-head">執行日誌<button id="btnLogClose" class="link">收合 ▾</button></div><pre id="log"></pre></div>
+
+<div id="envModal" class="modal hidden"><div class="modal-card">
+  <h2>Python 環境</h2>
+  <p class="muted">和 imgTo3d 共用同一個 venv：混元 3D、TripoSR 模型已經下載過就不用再下載。生圖模型（SD Turbo 約 2.6 GB）第一次使用時才下載，也放在這個 venv 的 models 資料夾。</p>
+  <div class="out-row"><input id="txtVenv" readonly><button id="btnVenv" class="btn btn-ghost">選擇資料夾</button></div>
+  <div class="modal-actions"><button id="btnInstall" class="btn btn-ghost">建立 / 修復套件</button><button id="btnEnvClose" class="btn btn-primary">完成</button></div>
+</div></div>
+
+<div id="aboutModal" class="modal hidden"><div class="modal-card wide">
+  <h2 id="aboutTitle">Chibi3D Studio</h2>
+  <div class="lic-opts">
+    <label class="switch"><input type="checkbox" id="chkCommercial"><span></span>商用模式（成品要販售或用在商業用途）</label>
+    <div class="field inline"><label>使用地區</label><select id="selRegion"></select></div>
+  </div>
+  <p class="muted" id="licNote"></p>
+  <div id="licList" class="lic-list"></div>
+  <p class="muted small">這是授權條款的重點整理，不是法律意見；正式商用前請閱讀各授權全文。每個作品資料夾都會寫一份 CREDITS.txt，記錄用到的模型和必須附上的標示，匯出作品包時會一起打包。</p>
+  <div class="modal-actions"><button id="btnAboutClose" class="btn btn-primary">完成</button></div>
+</div></div>
+
+<div id="setupModal" class="modal hidden"><div class="modal-card wide">
+  <h2>歡迎使用 Chibi3D Studio</h2>
+  <p class="muted">先確認一下這台電腦，幫你選好合適的設定（之後都可以在右邊改）。</p>
+  <div class="setup-grid">
+    <div class="setup-item"><div class="k">顯示卡</div><div class="v" id="suGpu"></div></div>
+    <div class="setup-item"><div class="k">Python 環境</div><div class="v" id="suEnv"></div></div>
+    <div class="setup-item"><div class="k">還要下載</div><div class="v" id="suNeed"></div></div>
+    <div class="setup-item"><div class="k">硬碟剩餘</div><div class="v" id="suFree"></div></div>
+  </div>
+  <div class="setup-rec"><b>建議設定</b>　<span id="suRec"></span><div class="hint" id="suWhy"></div>
+    <label class="switch"><input type="checkbox" id="suApply" checked><span></span>套用建議設定</label></div>
+  <div class="lic-opts" style="margin-top:12px">
+    <label class="switch"><input type="checkbox" id="suCommercial"><span></span>成品要販售或商業使用（商用模式）</label>
+    <div class="field inline"><label>使用地區</label><select id="suRegion"></select></div>
+  </div>
+  <label class="switch"><input type="checkbox" id="suAgree"><span></span>我了解這些 AI 模型各有授權條件（可在「關於 / 授權」查看），並會遵守</label>
+  <div class="modal-actions"><button id="suDone" class="btn btn-primary" disabled>開始使用</button></div>
+</div></div>
+
+<div id="lightbox" class="lightbox hidden"><img id="lbImg" alt=""></div>
+<div id="toast" class="toast hidden"></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>
