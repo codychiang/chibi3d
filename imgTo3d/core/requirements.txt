@@ -1,0 +1,27 @@
+# 一般不用手動安裝: tk_app/main.py 或 web_app/main.py 會自動建立 venv 並安裝這些套件。
+# 手動安裝時, PyTorch 要先從官方 index 裝 (有 NVIDIA 顯示卡用 CUDA 版):
+#   pip install torch torchvision --index-url https://download.pytorch.org/whl/cu126
+#   (沒有 NVIDIA 顯示卡: --index-url https://download.pytorch.org/whl/cpu)
+# 然後:
+#   pip install -r requirements.txt
+numpy
+pillow
+scipy
+scikit-image
+trimesh
+networkx
+rembg
+onnxruntime
+transformers
+# TripoSR 模式 (程式碼已收在 tsr/ 資料夾)
+omegaconf
+einops
+# 混元 3D 模式 (形狀生成程式碼已收在 hy3dgen/ 資料夾; 授權見 hy3dgen/LICENSE_Hunyuan3D.txt, 僅限非商業使用)
+diffusers
+accelerate
+opencv-python-headless
+pyyaml
+# 混元 3D 貼圖 (貼圖程式碼在 hy3dgen/texgen; 光柵化器用 custom_rasterizer_kernel.py 純 PyTorch 版, 不用編譯)
+pygltflib
+xatlas
+fast-simplification

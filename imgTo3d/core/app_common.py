@@ -1,0 +1,240 @@
+"""
+img2print 兩個介面 (tk_app/ tkinter 版、web_app/ Studio 版) 共用的非介面函式:
+設定檔、轉換結果紀錄、venv / 套件檢查、預估時間等。只用 Python 標準函式庫。
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+
+CORE_DIR = os.path.dirname(os.path.abspath(__file__))
+WORKER = os.path.join(CORE_DIR, "img2print.py")  # 轉換程式 (在 venv 裡執行)
+MODELS_SCRIPT = os.path.join(CORE_DIR, "models.py")  # 預先下載 AI 模型 (在 venv 裡執行)
+
+# 可直接加入的 3D 模型檔 (例如 Tripo / Meshy / 混元 3D 產生的), 轉換時自動走「匯入」流程
+MODEL_EXTS = (".glb", ".gltf", ".obj", ".ply", ".stl", ".off", ".3mf")
+
+
+# 預估時間 (秒/張): RTX 3050 Ti 4GB 實測, 模型已下載好的情況
+EST_SEC = {
+    "hy_base": 60,  # 去背 + 封口、分色、輸出、預覽
+    "hy_shape_fast": 60,  # 混元形狀 Turbo 5 步 (含載入模型)
+    "hy_shape_fine": 90,  # 混元形狀完整 30 步 + FlashVDM (含載入模型)
+    "hy_paint": 95,  # AI 360 度貼圖 (CPU 混用) + 轉換貼圖顏色
+    "hy_project": 45,  # 不用 AI 貼圖, 改照片投影上色
+    "ai": 150,  # TripoSR
+    "relief": 60,  # 浮雕
+    "import": 105,  # 匯入 3D 模型檔
+}
+HY_SHAPE_TIME = {"fast": "快速（約 1 分鐘）", "fine": "精細（約 1.5 分鐘）"}
+HY_PAINT_TIME = "約 1.5 分鐘"
+
+# 參數組: 一般人選一個就好; 「自訂」才打開進階設定
+PRESETS = {
+    "fine": ("精細（建議）", "形狀細節較多＋AI 360 度貼圖"),
+    "standard": ("標準", "混元形狀＋AI 貼圖，稍快"),
+    "preview": ("快速預覽", "先看形狀，顏色用照片投影"),
+    "custom": ("自訂", "自己調整進階設定"),
+}
+PRESET_VALUES = {  # mode, 混元形狀品質, AI 貼圖, 細緻度
+    "standard": ("hy", "fast", True, 256),
+    "fine": ("hy", "fine", True, 256),
+    "preview": ("hy", "fast", False, 256),
+}
+
+
+def preset_seconds(key):
+    mode, q, paint, _ = PRESET_VALUES[key]
+    return EST_SEC["hy_base"] + EST_SEC["hy_shape_" + q] + EST_SEC["hy_paint" if paint else "hy_project"]
+
+
+def fmt_min(sec):
+    return f"{sec / 60:.1f} 分鐘".replace(".0 ", " ") if sec >= 90 else f"{sec:.0f} 秒"
+
+
+def is_model_file(path):
+    return os.path.splitext(path)[1].lower() in MODEL_EXTS
+
+CFG_DIR = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "img2print")
+CFG_FILE = os.path.join(CFG_DIR, "config.json")
+RESULTS_FILE = os.path.join(CFG_DIR, "results.json")  # 每張圖最後一次轉換的結果 (重新開啟時顯示預覽)
+MAX_SAVED_RESULTS = 300
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+# import 名稱 -> pip 套件名稱
+REQUIRED = {
+    "numpy": "numpy",
+    "PIL": "pillow",
+    "scipy": "scipy",
+    "skimage": "scikit-image",
+    "trimesh": "trimesh",
+    "networkx": "networkx",
+    "rembg": "rembg",
+    "onnxruntime": "onnxruntime",
+    "transformers": "transformers",
+    "omegaconf": "omegaconf",  # TripoSR (AI 完整 3D)
+    "einops": "einops",  # TripoSR
+    "diffusers": "diffusers",  # 混元 3D
+    "accelerate": "accelerate",  # 混元 3D
+    "cv2": "opencv-python-headless",  # 混元 3D
+    "yaml": "pyyaml",  # 混元 3D
+    "pygltflib": "pygltflib",  # 混元 3D 貼圖
+    "xatlas": "xatlas",  # 混元 3D 貼圖 (UV 展開)
+    "fast_simplification": "fast-simplification",  # 混元 3D 貼圖 (先減面)
+    "torch": None,  # 另外處理 (依 GPU 選 CUDA / CPU 版)
+}
+PIP_NET = ["--retries", "10", "--timeout", "120", "--disable-pip-version-check"]
+
+CHECK_SCRIPT = r"""
+import importlib, json
+mods = %r
+missing = []
+for m in mods:
+    try:
+        importlib.import_module(m)
+    except Exception:
+        missing.append(m)
+info = {"missing": missing}
+try:
+    import torch
+    info["torch"] = torch.__version__
+    info["cuda"] = bool(torch.cuda.is_available())
+    info["cuda_build"] = torch.version.cuda
+except Exception:
+    info["torch"] = None
+    info["cuda"] = False
+print("CHECK " + json.dumps(info))
+"""
+
+
+# ---------------------------------------------------------------- 設定檔
+def load_cfg():
+    try:
+        with open(CFG_FILE, encoding="utf-8-sig") as f:  # 容許記事本等工具加上的 BOM
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def save_cfg(cfg):
+    os.makedirs(CFG_DIR, exist_ok=True)
+    with open(CFG_FILE, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, ensure_ascii=False, indent=2)
+
+
+def result_key(path):
+    return os.path.normcase(os.path.abspath(path))
+
+
+def load_results():
+    try:
+        with open(RESULTS_FILE, encoding="utf-8-sig") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def save_results(results):
+    # 只留最近的 N 筆 (dict 保持插入順序, 新的在後面)
+    items = list(results.items())[-MAX_SAVED_RESULTS:]
+    os.makedirs(CFG_DIR, exist_ok=True)
+    tmp = RESULTS_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(dict(items), f, ensure_ascii=False)
+    os.replace(tmp, RESULTS_FILE)
+
+
+def sidecar_result(path):
+    """轉換程式存在預覽圖旁邊的結果 (檔名規則與 img2print.py 相同)"""
+    import hashlib
+    name = os.path.splitext(os.path.basename(path))[0]
+    key = hashlib.md5(os.path.abspath(path).lower().encode()).hexdigest()[:8]
+    base = os.path.join(os.environ.get("LOCALAPPDATA", ""), "img2print", "previews")
+    try:
+        with open(os.path.join(base, f"{name}_{key}_result.json"), encoding="utf-8-sig") as f:
+            return json.load(f)
+    except Exception:
+        return None
+
+
+def result_usable(r):
+    """之前的結果還能顯示: 預覽圖都在, 而且 STL 還在 (被刪了就不顯示舊結果)"""
+    return bool(r) and all(os.path.isfile(r.get(k) or "") for k in ("nobg", "mid", "preview", "stl"))
+
+
+# ---------------------------------------------------------------- 環境
+def venv_python(venv):
+    return os.path.join(venv, "Scripts", "python.exe") if os.name == "nt" else os.path.join(venv, "bin", "python")
+
+
+def is_venv(path):
+    return os.path.isfile(os.path.join(path, "pyvenv.cfg")) and os.path.isfile(venv_python(path))
+
+
+def venv_dir_state(path):
+    """使用者選的資料夾本身就是 venv: 'venv' = 已是 venv; 'empty' = 不存在或空的, 可直接建立;
+    'other' = 有其他檔案但不是 venv (要先問使用者)"""
+    if is_venv(path):
+        return "venv"
+    if not os.path.exists(path) or not os.listdir(path):
+        return "empty"
+    return "other"
+
+
+def base_python():
+    """建立 venv 用的 Python (GUI 若以 pythonw 啟動, 換成同目錄的 python.exe)"""
+    exe = sys.executable
+    if os.path.basename(exe).lower() == "pythonw.exe":
+        alt = os.path.join(os.path.dirname(exe), "python.exe")
+        if os.path.isfile(alt):
+            exe = alt
+    # 若 GUI 本身是在某個 venv 裡跑, 用它的基底 Python 建立
+    base = getattr(sys, "_base_executable", None)
+    if base and os.path.isfile(base) and "pythonw" not in os.path.basename(base).lower():
+        exe = base
+    return exe
+
+
+def detect_nvidia():
+    exe = shutil.which("nvidia-smi")
+    if not exe:
+        return None
+    try:
+        out = subprocess.run([exe, "--query-gpu=name,memory.total", "--format=csv,noheader"],
+                             capture_output=True, text=True, timeout=15, creationflags=NO_WINDOW)
+        line = out.stdout.strip().splitlines()
+        return line[0].strip() if out.returncode == 0 and line else None
+    except Exception:
+        return None
+
+
+def restored_geometry(frac=0.8):
+    """視窗「還原」時的大小與位置: 主螢幕工作區 (不含工作列) 的 frac 倍, 置中。回傳 (x, y, w, h) 或 None。
+    座標是呼叫端行程看到的邏輯像素 (未宣告 DPI 感知時 = Edge 的 DIP、也和 tkinter 一致)。"""
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+        r = wintypes.RECT()
+        if not ctypes.windll.user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(r), 0):  # SPI_GETWORKAREA
+            return None
+        aw, ah = r.right - r.left, r.bottom - r.top
+        w, h = int(aw * frac), int(ah * frac)
+        return r.left + (aw - w) // 2, r.top + (ah - h) // 2, w, h
+    except Exception:
+        return None
+
+
+def worker_env(venv):
+    env = os.environ.copy()
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONUNBUFFERED"] = "1"
+    # AI 模型快取放在 venv 裡, 不佔用使用者目錄, 刪掉 venv 就一起清掉
+    models = os.path.join(os.path.abspath(venv), "models")
+    env["HF_HOME"] = os.path.join(models, "huggingface")
+    env["U2NET_HOME"] = os.path.join(models, "u2net")
+    env["HF_HUB_DISABLE_SYMLINKS_WARNING"] = "1"
+    return env
