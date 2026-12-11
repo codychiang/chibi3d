@@ -153,6 +153,7 @@
     <span class="sep"></span><span id="gpuLabel">—</span>
     <span class="grow"></span>
     <span id="queueLabel"></span>
+    <button id="btnUpdate" class="link upd hidden"></button>
     <button id="btnReport" class="link" title="打包最近的日誌和環境資訊（不含作品和個人資料夾路徑）">回報問題</button>
     <button id="btnAbout" class="link">關於 / 授權</button>
     <button id="btnEnv" class="link">環境設定</button>
@@ -171,6 +172,11 @@
 
 <div id="aboutModal" class="modal hidden"><div class="modal-card wide">
   <h2 id="aboutTitle">Chibi3D Studio</h2>
+  <div class="upd-box">
+    <b>檢查新版本</b>
+    <div class="out-row"><input id="txtUpdUrl" placeholder="版本資訊網址（選填，例如 https://…/latest.json）"><button id="btnUpdCheck" class="btn btn-ghost">立即檢查</button></div>
+    <div class="hint" id="updStatus"></div>
+  </div>
   <div class="lic-opts">
     <label class="switch"><input type="checkbox" id="chkCommercial"><span></span>商用模式（成品要販售或用在商業用途）</label>
     <div class="field inline"><label>使用地區</label><select id="selRegion"></select></div>

@@ -219,3 +219,6 @@ select.history { width: auto; max-width: 150px; padding: 7px 8px; }
 .row { flex-wrap: wrap; }
 .work .info { padding-right: 30px; }
 .cand .score { max-width: calc(100% - 96px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.upd-box { margin: 12px 0; padding: 10px 12px; border: 1px solid var(--line-2); border-radius: 10px; background: var(--panel-2); }
+.upd-box .out-row { margin-top: 6px; }
+.link.upd { color: var(--amber); font-weight: 600; }

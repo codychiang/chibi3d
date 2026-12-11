@@ -179,6 +179,15 @@ $("selInfill").onchange = (e) => setSetting({ infill: +e.target.value });
 $("txtPrice").onchange = (e) => setSetting({ price: Math.max(0, +e.target.value || 0) });
 $("selTheme").onchange = (e) => setSetting({ theme: e.target.value });
 $("chkFavOnly").onchange = (e) => { favOnly = e.target.checked; memo.works = ""; renderWorks(); };
+$("btnUpdCheck").onclick = () => {
+  $("updStatus").textContent = "檢查中…";
+  api("/api/update", { url: $("txtUpdUrl").value }).then(poll);
+};
+$("btnUpdate").onclick = () => {
+  const u = S.update;
+  if (u.url) api("/api/open_url", { url: u.url });
+  else $("aboutModal").classList.remove("hidden");
+};
 $("selHistory").onchange = (e) => {
   if (e.target.value) { $("txtDesc").value = e.target.value; $("txtSubject").value = ""; descHint(); }
   e.target.value = "";
@@ -349,6 +358,15 @@ function licTag(l) {
 function renderAbout() {
   const s = S.settings;
   $("aboutTitle").textContent = `${S.app.name} ${S.app.version}`;
+  const u = S.update || {};
+  if (document.activeElement !== $("txtUpdUrl")) $("txtUpdUrl").value = u.url_set || "";
+  $("updStatus").textContent = {
+    off: "沒有設定網址：不會連網檢查。之後放上下載頁時，把版本資訊網址填在這裡。",
+    checking: "檢查中…",
+    latest: `目前 ${u.current} 已是最新版本（最新 ${u.version}）`,
+    new: `有新版本 ${u.version}（目前 ${u.current}）${u.notes ? "：" + u.notes : ""}`,
+    error: u.msg || "檢查失敗",
+  }[u.state] || "";
   $("chkCommercial").checked = !!s.commercial;
   if (changed("regions", S.regions)) $("selRegion").innerHTML = Object.entries(S.regions).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join("");
   $("selRegion").value = s.region;
@@ -495,6 +513,9 @@ function renderStatus() {
   $("envLabel").textContent = e.label;
   $("gpuLabel").textContent = e.gpu ? `GPU：${e.gpu}` : "沒有 NVIDIA GPU（用 CPU）";
   $("txtVenv").value = e.venv || "";
+  const up = S.update || {};
+  $("btnUpdate").classList.toggle("hidden", up.state !== "new");
+  if (up.state === "new") { $("btnUpdate").textContent = `🔔 有新版本 ${up.version}`; $("btnUpdate").title = up.notes || "點一下開啟下載頁"; }
   $("queueLabel").textContent = S.queue ? `⏳ 佇列：${S.queue} 個等待中` : "";
 }
 

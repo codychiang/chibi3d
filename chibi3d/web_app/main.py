@@ -85,6 +85,7 @@ class Studio:
         self.mini_dismissed = False
         self.mini_proc = None
         self.last_end = None  # 最近一個做完的工作 (小進度條顯示「完成 / 失敗」20 秒)
+        self.update = {"state": "off"}  # 檢查新版本: off / checking / latest / new / error
         self.works = []
         for w in cc.load_works():
             if isinstance(w, dict) and w.get("id"):
@@ -589,6 +590,37 @@ class Studio:
             self._refresh_result(w)
         self.save()
 
+    # ---------- 檢查新版本 (只有設定了網址才連網; 只送 GET, 不帶使用者資料)
+    def update_url(self):
+        return (self.cfg.get("update_url") or cc.UPDATE_URL or "").strip()
+
+    def check_update(self):
+        url = self.update_url()
+        if not url:
+            self.update = {"state": "off"}
+            return self.update
+        if not url.lower().startswith(("https://", "http://")):
+            self.update = {"state": "error", "msg": "網址要以 https:// 開頭"}
+            return self.update
+        self.update = {"state": "checking"}
+        try:
+            import urllib.request
+            req = urllib.request.Request(url, headers={"User-Agent": f"{cc.APP_NAME}/{cc.VERSION}"})
+            with urllib.request.urlopen(req, timeout=8) as r:
+                info = json.loads(r.read(200_000).decode("utf-8-sig"))
+            latest = str(info.get("version", ""))
+            if not latest:
+                raise ValueError("版本資訊裡沒有 version")
+            new = cc.version_tuple(latest) > cc.version_tuple(cc.VERSION)
+            dl = str(info.get("url", ""))
+            self.update = {"state": "new" if new else "latest", "version": latest,
+                           "url": dl if dl.lower().startswith(("https://", "http://")) else "",
+                           "notes": str(info.get("notes", ""))[:2000], "checked": time.time()}
+            self.log(f"檢查新版本：目前 {cc.VERSION}，最新 {latest}" + ("（有新版本）" if new else "（已是最新）"))
+        except Exception as e:
+            self.update = {"state": "error", "msg": f"檢查失敗：{e}"[:300]}
+        return self.update
+
     # ---------- 首次啟動精靈
     def setup_info(self):
         """偵測硬體、硬碟空間、還要下載多少, 給出建議設定"""
@@ -781,6 +813,7 @@ class Studio:
                 "licenses": licensing.summary(s["region"], s["commercial"]), "regions": licensing.REGIONS,
                 "setup": None if self.cfg.get("setup_done") else self.setup_info(),
                 "history": self.cfg.get("history") or [],
+                "update": dict(self.update, current=cc.VERSION, url_set=self.update_url()),
                 "log": self.log_lines[since:], "log_total": len(self.log_lines),
             }
 
@@ -869,6 +902,16 @@ class Handler(BaseHTTPRequestHandler):
         p = u.path
         if p == "/api/settings":
             S.set_settings(b)
+            return self._json({"ok": True})
+        if p == "/api/update":  # 設定版本資訊網址並檢查 (url 沒給 = 用目前的設定)
+            if "url" in b:
+                S.cfg["update_url"] = str(b.get("url") or "").strip()
+                cc.save_cfg(S.cfg)
+            return self._json(S.check_update())
+        if p == "/api/open_url":  # 用瀏覽器開下載頁 (只允許 http/https)
+            url = str(b.get("url") or "")
+            if url.lower().startswith(("https://", "http://")):
+                os.startfile(url)
             return self._json({"ok": True})
         if p == "/api/setup":  # 首次啟動精靈: 套用建議設定 / 商用與地區
             S.finish_setup(b)
@@ -1005,6 +1048,7 @@ def main():
     S.base_url = url.rstrip("/")
     clean_old_logs()
     S.log(f"{cc.APP_NAME} {cc.VERSION} 啟動")
+    threading.Thread(target=S.check_update, daemon=True).start()
     no_window = "--no-window" in sys.argv  # 測試用: 只開服務
     if "--print-url" in sys.argv:
         print(url, flush=True)
