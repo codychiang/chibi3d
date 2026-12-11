@@ -6,11 +6,10 @@
 每秒向 /api/mini 取狀態; 沒有工作時自動隱藏, 後端關掉就自己結束。
 點一下 = 叫回主視窗; 右上角 × = 先隱藏 (下次縮小再出現)。
 """
-import json
+import os
 import sys
 import threading
 import tkinter as tk
-import urllib.request
 
 BASE = sys.argv[1].rstrip("/") if len(sys.argv) > 1 else "http://127.0.0.1:8000"
 MAIN_TITLE = "Chibi3D Studio"  # 主視窗 (Edge App 模式) 的標題開頭, 用來找視窗叫回來
@@ -61,12 +60,21 @@ def restore_main():
         user32.SetForegroundWindow(h)
 
 
-def api(path, body=None):
-    data = None if body is None else json.dumps(body).encode()
-    req = urllib.request.Request(BASE + path, data=data, method="POST" if data else "GET",
-                                 headers={"Content-Type": "application/json"} if data else {})
-    with urllib.request.urlopen(req, timeout=3) as r:
-        return json.loads(r.read() or b"{}")
+# ---------- 主程式的函式 (main.py 裡 @app.expose 的同名函式; 連線細節在 core/webrpc.py)
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "core"))
+from webrpc import Client  # noqa: E402
+
+_main = Client(BASE, timeout=3)
+
+
+def get_mini_state():
+    """小進度條要顯示的內容"""
+    return _main.call("get_mini_state")
+
+
+def dismiss_mini():
+    """使用者按了 ×: 這次縮小期間不再顯示"""
+    return _main.call("dismiss_mini")
 
 
 def clock(s):
@@ -107,7 +115,7 @@ class Mini(tk.Tk):
     def on_click(self, e):
         s = self.sf
         if e.x > self.w - 30 * s and e.y < 26 * s:  # 右上角 ×: 先隱藏
-            threading.Thread(target=lambda: self._try(api, "/api/mini_dismiss", {}), daemon=True).start()
+            threading.Thread(target=lambda: self._try(dismiss_mini), daemon=True).start()
             self.withdraw()
             self.shown = False
             return
@@ -122,7 +130,7 @@ class Mini(tk.Tk):
 
     def poll(self):
         def fetch():
-            d = self._try(api, "/api/mini")
+            d = self._try(get_mini_state)
             self.after(0, self.apply, d)
 
         threading.Thread(target=fetch, daemon=True).start()

@@ -11,7 +11,7 @@ Q 版角色頭大腳小, 加底座比較站得穩、也比較好印; 掛環讓�
   - 底座是獨立的實心外殼, 頂面比模型底部高 0.2 mm (兩個外殼重疊; 切片軟體每一層會自動合併)
   - 上緣倒角 1 mm, 顏色用指定的印材槽位 (預設最深的顏色)
   - 輸出 <名稱>_底座.stl、<名稱>_底座_分色後.3mf, 預覽 <name_key>_base_ams.glb; 原本的檔案不動
-和其他轉換程式相同的 stdout 協定: PROGRESS / DETAIL / RESULT。
+進度用 core/worker.py 的 report_step / report_detail / report_result 回報 (主程式用 run_worker 執行)。
 """
 import argparse
 import json
@@ -24,6 +24,7 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import chibi_common as cc  # noqa: E402
+from worker import report_detail, report_result, report_step  # noqa: E402
 
 sys.path.insert(0, cc.IMG_CORE)
 import progress_state  # noqa: E402
@@ -94,7 +95,7 @@ def main():
     ap.add_argument("--slot", type=int, default=-1, help="底座用第幾個印材槽位 (從 0 開始; -1 = 最深的顏色)")
     a = ap.parse_args()
 
-    say("PROGRESS 1 3 讀取 3D 模型")
+    report_step(1, 3, "讀取 3D 模型")
     prev = progress_state.preview_dir()
     key = progress_state.name_key(a.image)
     cache = os.path.join(prev, f"{key}_mesh.npz")
@@ -107,7 +108,7 @@ def main():
 
     if a.shape == "none" and not a.loop:
         sys.exit("沒有選任何加工：底座形狀選了「不加」，也沒有勾掛環")
-    say("PROGRESS 2 3 產生底座 / 掛環")
+    report_step(2, 3, "產生底座 / 掛環")
     parts_v, parts_f, parts_l = [V], [F], [labels]
     n0 = len(V)
     zmin = V[:, 2].min()
@@ -129,7 +130,7 @@ def main():
         bv, bf = base_mesh(cx, cy, zmin + 0.2, a.height + 0.2, rx, ry, a.shape)
         parts_v.append(bv), parts_f.append(bf + n0), parts_l.append(np.full(len(bf), slot))
         n0 += len(bv)
-        say(f"DETAIL 底座 {'圓形' if a.shape == 'round' else '圓角方形'} {rx * 2:.0f} × {ry * 2:.0f} mm，"
+        report_detail(f"底座 {'圓形' if a.shape == 'round' else '圓角方形'} {rx * 2:.0f} × {ry * 2:.0f} mm，"
             f"厚 {a.height:g} mm，顏色：槽位 {slot + 1}")
     if a.loop:
         # 位置: 最高 3 mm 內的點裡最靠近模型中心的那一點 (兩隻耳朵一樣高時, 不會取平均落在耳朵中間的空處)
@@ -148,13 +149,13 @@ def main():
         tri_c = V[F].mean(axis=1)  # 掛環顏色 = 頭頂最近的三角形的顏色
         top_lab = int(labels[np.argmin(np.linalg.norm(tri_c - (tx, ty, zmax), axis=1))])
         parts_v.append(tv), parts_f.append(tf + n0), parts_l.append(np.full(len(tf), top_lab))
-        say(f"DETAIL 掛環：內徑 {2 * (R - r):.1f} mm、粗 {2 * r:.1f} mm，顏色：槽位 {top_lab + 1}")
+        report_detail(f"掛環：內徑 {2 * (R - r):.1f} mm、粗 {2 * r:.1f} mm，顏色：槽位 {top_lab + 1}")
 
     mesh = trimesh.Trimesh(np.vstack(parts_v), np.vstack(parts_f), process=False)
     lab = np.concatenate(parts_l)
     mesh.apply_translation((0, 0, -mesh.bounds[0][2]))  # 底部貼齊 z = 0
 
-    say("PROGRESS 3 3 輸出 STL / 3MF")
+    report_step(3, 3, "輸出 STL / 3MF")
     out_dir = os.path.dirname(meta["3mf"])
     name = meta["name"]
     suffix = "_".join(x for x, on in (("底座", a.shape != "none"), ("掛環", a.loop)) if on)
@@ -169,7 +170,7 @@ def main():
               "size_mm": [round(float(x), 1) for x in ext3], "faces": int(len(mesh.faces))}
     say(f"  {stl}")
     say(f"  {tmf}")
-    say("RESULT " + json.dumps(result, ensure_ascii=False))
+    report_result(result)
 
 
 if __name__ == "__main__":

@@ -2,8 +2,9 @@
 Chibi3D Studio — 用文字描述或隨機產生 Q 版角色, 再轉成 3D 列印模型。
 
 架構 (和 imgTo3d/web_app 相同):
-  - 本程式: 本機小型服務 (只用 Python 標準函式庫, 系統 Python 直接執行), 提供網頁介面與 API,
-    負責 venv 檢查/安裝、工作佇列、呼叫兩個轉換程式。
+  - 本程式: 本機小型服務 (只用 Python 標準函式庫, 系統 Python 直接執行), 負責 venv 檢查/安裝、工作佇列、
+    呼叫轉換程式。網頁直接呼叫本檔案下半部 @app.expose 標記的函式 (core/webrpc.py 處理連線),
+    轉換程式用 core/worker.py 的 run_worker 執行 (處理子程序的進度回報)。
   - 介面: web/ (HTML + CSS + JS, 3D 預覽用 Three.js), 用 Edge 的 App 模式開成獨立視窗。
   - 轉換程式 (在 venv 裡執行, stdout 逐行回報):
       ../core/chibi_gen.py              文字 -> Q 版概念圖 (含適合度評分)
@@ -11,30 +12,28 @@ Chibi3D Studio — 用文字描述或隨機產生 Q 版角色, 再轉成 3D 列�
 """
 import glob
 import json
-import mimetypes
 import os
 import re
 import shutil
-import socket
 import subprocess
 import sys
 import threading
 import time
 import uuid
 import zipfile
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlparse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 WEB = os.path.join(HERE, "web")
 CORE_DIR = os.path.normpath(os.path.join(HERE, "..", "core"))
 sys.path.insert(0, CORE_DIR)
 import chibi_common as cc  # noqa: E402
-import errors  # noqa: E402
 import licensing  # noqa: E402
 import printest  # noqa: E402
 import prompts  # noqa: E402
 import progress_state  # noqa: E402  imgTo3d/core (chibi_common 已把路徑加進 sys.path)
+import webrpc  # noqa: E402  網頁 <-> Python 的連線 (網頁呼叫下面 @app.expose 的函式)
+import worker  # noqa: E402  Python <-> AI 子程序的連線 (run_worker)
+from webrpc import RpcError  # noqa: E402
 
 NO_WINDOW = cc.NO_WINDOW
 WORK_KEYS = ("id", "name", "dir", "desc", "subject", "style", "created", "images", "chosen", "gen", "preset3d", "base", "fav")
@@ -452,76 +451,65 @@ class Studio:
             p.terminate()
             self.log("已要求停止…")
 
-    def _on_line(self, w, phase):
-        def on_line(line):
-            if line.startswith(("PROGRESS ", "DETAIL ")):
-                if "【下載】" in line:
-                    w["dl"] = True
-                if "重用" in line:
-                    w["reuse"] = True
-            if line.startswith("PROGRESS "):
-                _, i, tot, msg = line.split(" ", 3)
-                w.update(progress=max(2, int(int(i) / int(tot) * 100) - 8), msg=msg, detail="",
-                         step_t0=time.time(), upd_t=time.time())
-                self.log(f"[{phase} {i}/{tot}] {msg}")
-                return True
-            if line.startswith("ACTIVITY "):
-                try:
-                    w.update(act=json.loads(line[9:]), act_t=time.time())
-                except ValueError:
-                    pass
-                return True
-            if line.startswith("DETAIL "):
-                w.update(upd_t=time.time(), detail=line[7:])
-                if not re.match(r"DETAIL 【(AI 運算|計算)】第", line):  # 每一步、每一張的進度不寫進日誌
-                    self.log("  · " + line[7:])
-                return True
-            if line.startswith("IMAGE "):  # 一張概念圖完成: 馬上顯示
-                im = json.loads(line[6:])
-                with self.lock:
-                    w["images"].append(im)
-                    if w.get("chosen") is None:
-                        w["chosen"] = len(w["images"]) - 1
-                if "score" in im:
-                    self.log(f"  · 第 {im['index']} 張適合度 {im['score']}" + (f"（{'、'.join(im['notes'])}）" if im.get("notes") else ""))
-                self.save()
-                return True
-            if line.startswith("RESULT "):
-                r = json.loads(line[7:])
-                if phase == "底座":
-                    w["base"] = r
-                elif phase == "概念圖":
-                    w["subject"] = r.get("subject") or w.get("subject")
-                    w["gen"] = {k: r.get(k) for k in ("prompt", "negative", "model", "steps", "size", "seed",
-                                                      "device", "sec", "translated")}
-                else:
-                    w["result"] = r
-                return True
-            tail = w.setdefault("tail", [])  # 一般輸出: 失敗時從這裡找原因
-            tail.append(line)
-            del tail[:-60]
-            return False
-        return on_line
-
-    def _begin(self, w, phase):
+    def _run_job(self, w, phase, cmd):
+        """跑一個 AI 子程序 (core/worker.run_worker), 進度寫進作品狀態。成功回傳它的結果, 失敗或停止回傳 None"""
         self.current = w["id"]
         w.update(status="running", phase=phase, progress=1, msg="啟動中…", detail="啟動程式、載入套件…",
                  t0=time.time(), step_t0=time.time(), upd_t=time.time(), act=None, act_t=0, dl=False, reuse=False,
-                 tail=[], fix="")
+                 fix="")
 
-    def _end(self, w, code, ok_msg):
-        if code == 0:
-            w.update(status="done", progress=100, msg=ok_msg)
-        elif w.get("cancel"):
-            w.update(status="idle", progress=0, msg="已停止")
-        else:
-            why, fix = errors.explain(w.get("tail"))
-            last = errors.last_error_line(w.get("tail"))
-            w.update(status="error", msg=f"失敗：{why}" if why else f"失敗（exit {code}）：{last or '看執行日誌'}",
-                     fix=fix or "按右下角「執行日誌」看詳細訊息；問題持續的話用「回報問題」打包日誌")
-            self.log(f"!! 失敗：{why or last or code}" + (f"\n!! 建議：{fix}" if fix else ""))
+        def on_step(i, total, msg):
+            w.update(progress=max(2, int(i / total * 100) - 8), msg=msg, detail="", step_t0=time.time(), upd_t=time.time())
+            if "重用" in msg:
+                w["reuse"] = True
+            self.log(f"[{phase} {i}/{total}] {msg}")
+
+        def on_detail(msg):
+            w.update(upd_t=time.time(), detail=msg)
+            if "【下載】" in msg:
+                w["dl"] = True
+            if "重用" in msg:
+                w["reuse"] = True
+            if not re.match(r"【(AI 運算|計算)】第", msg):  # 每一步、每一張的進度不寫進日誌
+                self.log("  · " + msg)
+
+        def on_activity(act):
+            w.update(act=act, act_t=time.time())
+
+        def on_image(im):  # 一張概念圖完成: 馬上顯示
+            with self.lock:
+                w["images"].append(im)
+                if w.get("chosen") is None:
+                    w["chosen"] = len(w["images"]) - 1
+            if "score" in im:
+                self.log(f"  · 第 {im['index']} 張適合度 {im['score']}" + (f"（{'、'.join(im['notes'])}）" if im.get("notes") else ""))
+            self.save()
+
+        def on_start(proc):
+            self.proc = proc
+
+        self.log("> " + " ".join(f'"{c}"' if " " in c else c for c in cmd))
+        try:
+            result = worker.run_worker(cmd, env=cc.worker_env(self.cfg["venv"]), on_step=on_step, on_detail=on_detail,
+                                       on_activity=on_activity, on_image=on_image, on_output=self.log,
+                                       on_start=on_start, stopped=lambda: bool(w.get("cancel")))
+            w.update(status="done", progress=100)
+        except worker.WorkerError as e:
+            result = None
+            if e.stopped:
+                w.update(status="idle", progress=0, msg="已停止")
+            else:
+                w.update(status="error", msg=f"失敗：{e.why}" if e.why else f"失敗（exit {e.code}）：{e.last or '看執行日誌'}",
+                         fix=e.fix or "按右下角「執行日誌」看詳細訊息；問題持續的話用「回報問題」打包日誌")
+                self.log(f"!! 失敗：{e}" + (f"\n!! 建議：{e.fix}" if e.fix else ""))
+        finally:
+            self.proc = None
         self.last_end = {"name": w.get("desc") or w["name"], "status": w["status"], "t": time.time()}
-        return code == 0
+        self.emit("job_done", {"id": w["id"], "phase": phase, "status": w["status"], "name": w.get("desc") or w["name"]})
+        return result
+
+    def emit(self, event, data):
+        """推送事件給網頁 (main() 啟動時換成 webrpc 的 app.emit)"""
 
     def run_gen(self, w, then3d, init=None):
         s = self.settings()
@@ -529,20 +517,21 @@ class Studio:
         if why:
             w.update(status="error", msg=why)
             return
-        venv = self.cfg["venv"]
         start = len(w["images"])
-        self._begin(w, "概念圖")
         self.log(f"\n===== 產生概念圖：{w['desc'] or w['subject']} =====")
-        cmd = [cc.venv_python(venv), "-u", cc.GEN_WORKER, "--out", w["dir"], "--name", w["name"],
+        cmd = [cc.venv_python(self.cfg["venv"]), "-u", cc.GEN_WORKER, "--out", w["dir"], "--name", w["name"],
                "--model", s["model"], "--steps", str(self.steps_for(s["model"])), "--size", str(s["size"]),
                "--count", str(s["count"]), "--style", w.get("style") or s["style"], "--device", s["device"],
                "--start-index", str(start + 1)]
         cmd += ["--prompt", w["subject"]] if w.get("subject") else ["--desc", w["desc"]]
         if init and os.path.isfile(init):  # 以這張為基礎變化
             cmd += ["--init-image", init, "--strength", str(s["strength"])]
-        code = self._run_stream(cmd, env=cc.worker_env(venv), on_line=self._on_line(w, "概念圖"))
-        ok = self._end(w, code, f"已產生 {len(w['images'])} 張概念圖" + ("" if then3d else "，選一張轉成 3D"))
-        if ok:
+        r = self._run_job(w, "概念圖", cmd)
+        if r:
+            w["subject"] = r.get("subject") or w.get("subject")
+            w["gen"] = {k: r.get(k) for k in ("prompt", "negative", "model", "steps", "size", "seed", "device", "sec",
+                                              "translated")}
+            w["msg"] = f"已產生 {len(w['images'])} 張概念圖" + ("" if then3d else "，選一張轉成 3D")
             if start == 0 and w["name"] == "chibi" and w.get("subject"):
                 self._rename(w, prompts.slug(w["subject"]))
             self.write_credits(w)
@@ -555,7 +544,7 @@ class Studio:
                     w["chosen"] = best
                     self._refresh_result(w)
         self.save()
-        if ok and then3d and not w.get("cancel"):
+        if r and then3d and not w.get("cancel"):
             self.run_3d(w)
 
     def run_3d(self, w, restart=False):
@@ -564,25 +553,21 @@ class Studio:
         if why:
             w.update(status="error", msg=why)
             return
-        venv = self.cfg["venv"]
         img = self.chosen_image(w)
         if not img:
             w.update(status="error", msg="還沒有選概念圖")
             return
-        self._begin(w, "3D")
         w["result"] = None
         self.log(f"\n===== 轉成 3D：{os.path.basename(img)} =====")
-        cmd = [cc.venv_python(venv), "-u", cc.WORKER_3D, img, "--out", w["dir"], "--height", str(s["height"]),
-               "--colors", str(s["colors"]), "--thumb", "300"] + cc.PRESETS_3D[s["preset3d"]][2]
+        cmd = [cc.venv_python(self.cfg["venv"]), "-u", cc.WORKER_3D, img, "--out", w["dir"], "--height",
+               str(s["height"]), "--colors", str(s["colors"]), "--thumb", "300"] + cc.PRESETS_3D[s["preset3d"]][2]
         if s["device"] == "cpu":
             cmd.append("--cpu")
         if restart:
             cmd.append("--restart")
-        code = self._run_stream(cmd, env=cc.worker_env(venv), on_line=self._on_line(w, "3D"))
-        ok = self._end(w, code if w.get("result") else (code or 1), "3D 模型完成")
-        if ok:
-            w["preset3d"] = s["preset3d"]
-            w["base"] = None
+        r = self._run_job(w, "3D", cmd)
+        if r:
+            w.update(result=r, msg="3D 模型完成", preset3d=s["preset3d"], base=None)
             self.write_credits(w)
             if not w["dl"] and not w["reuse"]:
                 self.record(self._tkey("3d", s), self.est_3d(s["preset3d"])[0], time.time() - w["t0"])
@@ -735,28 +720,29 @@ class Studio:
         return dst
 
     def run_base(self, w):
-        """3D 後處理: 加底座 (core/addbase.py, 讀 img2print 的快取, 幾十秒)"""
+        """3D 後處理: 加底座 / 掛環 (core/addbase.py, 讀 img2print 的快取, 幾十秒)"""
         s = self.settings()
         img = self.chosen_image(w)
         if not img or not w.get("result"):
             w.update(status="error", msg="要先轉成 3D 才能加底座")
             return
-        self._begin(w, "底座")
-        self.log(f"\n===== 加底座 / 掛環：{os.path.basename(img)} =====")
-        cmd = [cc.venv_python(self.cfg["venv"]), "-u", cc.BASE_WORKER, img, "--shape", s["base_shape"],
-               "--height", str(s["base_height"])] + (["--loop"] if s["loop"] else [])
         if s["base_shape"] == "none" and not s["loop"]:
             w.update(status="error", msg="沒有選任何加工", fix="右邊「底座形狀」選圓形或方形，或勾選「鑰匙圈掛環」")
             return
-        code = self._run_stream(cmd, env=cc.worker_env(self.cfg["venv"]), on_line=self._on_line(w, "底座"))
-        self._end(w, code if w.get("base") else (code or 1), "加工完成（另存成 _底座 / _掛環 檔案，原本的不變）")
+        self.log(f"\n===== 加底座 / 掛環：{os.path.basename(img)} =====")
+        cmd = [cc.venv_python(self.cfg["venv"]), "-u", cc.BASE_WORKER, img, "--shape", s["base_shape"],
+               "--height", str(s["base_height"])] + (["--loop"] if s["loop"] else [])
+        r = self._run_job(w, "底座", cmd)
+        if r:
+            w.update(base=r, msg="加工完成（另存成 _底座 / _掛環 檔案，原本的不變）")
         self.save()
 
     # ---------- 給介面的狀態
     _sel = None  # 介面目前選中的作品 (只替它算列印估算)
 
     def state(self, since=0, sel=None):
-        self._sel = sel
+        # 沒指定選中的作品 = 最新的那個 (和介面的預設一樣), 第一次畫面就有列印估算
+        self._sel = sel or (self.works[-1]["id"] if self.works else None)
         now = time.time()
         s = self.settings()
         venv = self.cfg.get("venv", "")
@@ -843,188 +829,257 @@ def allowed_file(path):
     return any(path.startswith(os.path.normcase(os.path.abspath(r)) + os.sep) for r in roots if r)
 
 
-class Handler(BaseHTTPRequestHandler):
-    def log_message(self, *a):
-        pass
+# ---------------------------------------------------------------- 給網頁呼叫的函式
+# 每個函式在 web/api.js 都有一個同樣意思的 JS 函式 (例如 make_model <-> makeModel)。
+# 出錯就 raise RpcError("給使用者看的話"), 網頁端會變成例外。
+app = webrpc.WebApp(WEB, log=S.log)
+app.on_request = lambda: setattr(S, "last_ping", time.time())
+app.file_route("/file", allowed_file)
+S.emit = app.emit  # Studio 做完工作時通知網頁 (job_done 事件)
 
-    def _json(self, obj, code=200):
-        b = json.dumps(obj, ensure_ascii=False).encode("utf-8")
-        self.send_response(code)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(b)))
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        self.wfile.write(b)
 
-    def _file(self, path):
-        try:
-            with open(path, "rb") as f:
-                b = f.read()
-        except OSError:
-            return self.send_error(404)
-        ctype = mimetypes.guess_type(path)[0] or "application/octet-stream"
-        if path.endswith(".js"):
-            ctype = "text/javascript; charset=utf-8"
-        elif path.endswith(".glb"):
-            ctype = "model/gltf-binary"
-        self.send_response(200)
-        self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(b)))
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        self.wfile.write(b)
+def _work(work_id):
+    w = S.work(work_id)
+    if not w:
+        raise RpcError("找不到這個作品（可能已經被移除）")
+    return w
 
-    def _body(self):
-        n = int(self.headers.get("Content-Length") or 0)
-        return json.loads(self.rfile.read(n) or b"{}") if n else {}
 
-    def do_GET(self):
-        u = urlparse(self.path)
-        q = parse_qs(u.query)
-        S.last_ping = time.time()
-        if u.path == "/api/mini":
-            return self._json(S.mini_state())
-        if u.path == "/api/state":
-            return self._json(S.state(int(q.get("since", ["0"])[0]), q.get("sel", [None])[0]))
-        if u.path == "/file":
-            p = q.get("path", [""])[0]
-            return self._file(p) if p and allowed_file(p) else self.send_error(403)
-        rel = "index.html" if u.path in ("/", "") else u.path.lstrip("/")
-        full = os.path.normpath(os.path.join(WEB, rel))
-        if not full.startswith(WEB) or not os.path.isfile(full):
-            return self.send_error(404)
-        return self._file(full)
+def _ready(gen=True, make3d=False):
+    """環境就緒、模型授權符合, 才能開始 AI 工作"""
+    if not S.env["ok"]:
+        raise RpcError("環境還沒準備好（右下角「環境設定」）")
+    why = S.check_licenses(gen=gen, make3d=make3d)
+    if why:
+        raise RpcError(why)
 
-    def do_POST(self):
-        u = urlparse(self.path)
-        S.last_ping = time.time()
-        b = self._body()
-        p = u.path
-        if p == "/api/settings":
-            S.set_settings(b)
-            return self._json({"ok": True})
-        if p == "/api/update":  # 設定版本資訊網址並檢查 (url 沒給 = 用目前的設定)
-            if "url" in b:
-                S.cfg["update_url"] = str(b.get("url") or "").strip()
-                cc.save_cfg(S.cfg)
-            return self._json(S.check_update())
-        if p == "/api/open_url":  # 用瀏覽器開下載頁 (只允許 http/https)
-            url = str(b.get("url") or "")
-            if url.lower().startswith(("https://", "http://")):
-                os.startfile(url)
-            return self._json({"ok": True})
-        if p == "/api/setup":  # 首次啟動精靈: 套用建議設定 / 商用與地區
-            S.finish_setup(b)
-            return self._json({"ok": True})
-        if p == "/api/visible":  # 網頁回報主視窗看得見 / 縮小了
-            S.set_visible(bool(b.get("visible", True)))
-            return self._json({"ok": True})
-        if p == "/api/mini_dismiss":
-            S.mini_dismissed = True
-            return self._json({"ok": True})
-        if p == "/api/report":
-            dst = S.report()
-            subprocess.Popen(["explorer", "/select,", dst], creationflags=NO_WINDOW)
-            return self._json({"ok": True, "path": dst})
-        if p == "/api/random":
-            return self._json(prompts.random_character(theme=S.settings()["theme"]))
-        if p in ("/api/generate", "/api/batch", "/api/more", "/api/variant", "/api/make3d"):
-            if not S.env["ok"]:
-                return self._json({"ok": False, "error": "環境還沒準備好"})
-            why = S.check_licenses(gen=p != "/api/make3d", make3d=p == "/api/make3d" or bool(b.get("then3d")))
-            if why:
-                return self._json({"ok": False, "error": why})
-        if p == "/api/generate":  # 新作品: 描述 (或隨機) -> 概念圖 (-> 3D); 忙的話排隊
-            desc, subject = (b.get("desc") or "").strip(), (b.get("subject") or "").strip()
-            if not desc and not subject:
-                r = prompts.random_character(theme=S.settings()["theme"])
-                desc, subject = r["zh"], r["en"]
-            if (b.get("desc") or "").strip():
-                S.add_history(desc)
-            w = S.new_work(desc, subject, b.get("style") or S.settings()["style"])
-            S.enqueue("gen", w, then3d=bool(b.get("then3d")))
-            return self._json({"ok": True, "id": w["id"]})
-        if p == "/api/batch":  # 一次隨機 N 個角色 (不重複), 依序排隊
-            n = max(1, min(20, int(b.get("n") or 3)))
-            seen, ids = set(), []
-            while len(ids) < n:
-                r = prompts.random_character(theme=S.settings()["theme"])
-                if r["en"] in seen:
-                    continue
-                seen.add(r["en"])
-                w = S.new_work(r["zh"], r["en"], S.settings()["style"])
-                S.enqueue("gen", w, then3d=bool(b.get("then3d")))
-                ids.append(w["id"])
-            return self._json({"ok": True, "ids": ids})
-        if p == "/api/variant":  # 以某張概念圖為基礎變化 (img2img), 加到同一個作品
-            w = S.work(b.get("id"))
-            i = int(b.get("index", -1))
-            if not w or not (0 <= i < len(w["images"])):
-                return self._json({"ok": False, "error": "找不到這張概念圖"})
-            ok = S.enqueue("gen", w, then3d=False, init=w["images"][i]["path"])
-            return self._json({"ok": ok, "error": "" if ok else "這個作品已經在佇列裡"})
-        if p == "/api/more":  # 同一個作品再產生幾張
-            w = S.work(b.get("id"))
-            return self._json({"ok": bool(w) and S.enqueue("gen", w, then3d=False)})
-        if p == "/api/addbase":
-            w = S.work(b.get("id"))
-            if not S.env["ok"]:
-                return self._json({"ok": False, "error": "環境還沒準備好"})
-            ok = bool(w and w.get("result")) and S.enqueue("base", w)
-            return self._json({"ok": ok, "error": "" if ok else "要先轉成 3D，或這個作品已經在佇列裡"})
-        if p == "/api/make3d":
-            w = S.work(b.get("id"))
-            return self._json({"ok": bool(w) and S.enqueue("3d", w, restart=bool(b.get("restart")))})
-        if p == "/api/fav":  # 收藏 / 取消收藏
-            w = S.work(b.get("id"))
-            if w:
-                w["fav"] = not w.get("fav")
-                S.save()
-            return self._json({"ok": bool(w), "fav": bool(w and w.get("fav"))})
-        if p == "/api/choose":
-            w = S.work(b.get("id"))
-            if w and w.get("status") != "running":
-                if w.get("chosen") != int(b.get("index", 0)):
-                    w["base"] = None
-                w["chosen"] = int(b.get("index", 0))
-                S._refresh_result(w)
-                S.save()
-            return self._json({"ok": bool(w)})
-        if p == "/api/stop":
-            S.stop()
-            return self._json({"ok": True})
-        if p == "/api/remove":
-            ok, why = S.remove(b.get("id"), bool(b.get("delete_files")))
-            return self._json({"ok": ok, "error": why})
-        if p == "/api/export":
-            dst = S.export(b.get("id"))
-            if dst:
-                subprocess.Popen(["explorer", "/select,", dst], creationflags=NO_WINDOW)
-            return self._json({"ok": bool(dst), "path": dst, "error": "" if dst else "這個作品還沒有 3D 模型"})
-        if p == "/api/choose_out":
-            d = choose_dir(S.settings()["out"])
-            if d:
-                S.set_settings({"out": os.path.normpath(d)})
-            return self._json({"out": S.settings()["out"]})
-        if p == "/api/choose_venv":
-            d = choose_dir(r"D:\pyvenv" if os.path.isdir(r"D:\pyvenv") else "")
-            if d:
-                S.cfg["venv"] = os.path.normpath(d)
-                cc.save_cfg(S.cfg)
-                threading.Thread(target=S.ensure_env, args=(False,), daemon=True).start()
-            return self._json({"venv": S.cfg.get("venv", "")})
-        if p == "/api/install":
-            threading.Thread(target=S.ensure_env, args=(True,), daemon=True).start()
-            return self._json({"ok": True})
-        if p == "/api/open":
-            path = b.get("path", "")
-            if path and os.path.exists(path):
-                os.startfile(path if os.path.isdir(path) else os.path.dirname(path))
-            return self._json({"ok": True})
-        if p == "/api/quit":
-            threading.Thread(target=lambda: (time.sleep(0.3), os._exit(0)), daemon=True).start()
-            return self._json({"ok": True})
-        return self.send_error(404)
+
+def _enqueue(kind, w, **kw):
+    if not S.enqueue(kind, w, **kw):
+        raise RpcError("這個作品已經在佇列裡")
+
+
+# ---------- 狀態
+@app.expose
+def get_state(since: int = 0, selected: str = None) -> dict:
+    """全部狀態 (網頁每秒呼叫一次): 作品、進度、設定、模型、預估、新的日誌行"""
+    return S.state(int(since or 0), selected)
+
+
+@app.expose
+def get_mini_state() -> dict:
+    """右下角小進度條要顯示的內容"""
+    return S.mini_state()
+
+
+@app.expose
+def save_settings(changes: dict) -> None:
+    """儲存設定 (只改有給的欄位)"""
+    S.set_settings(changes)
+
+
+# ---------- 產生
+@app.expose
+def random_character() -> dict:
+    """依目前的主題隨機一個角色: {"zh": 中文描述, "en": 英文描述}"""
+    return prompts.random_character(theme=S.settings()["theme"])
+
+
+@app.expose
+def generate(desc: str = "", subject: str = "", style: str = None, then3d: bool = False) -> str:
+    """新作品: 描述 (中英文) 或英文提示詞 -> 概念圖 (then3d: 接著自動轉 3D)。都空白 = 隨機。回傳作品 id"""
+    _ready(gen=True, make3d=then3d)
+    desc, subject = (desc or "").strip(), (subject or "").strip()
+    if desc:
+        S.add_history(desc)
+    if not desc and not subject:
+        r = prompts.random_character(theme=S.settings()["theme"])
+        desc, subject = r["zh"], r["en"]
+    w = S.new_work(desc, subject, style or S.settings()["style"])
+    _enqueue("gen", w, then3d=bool(then3d))
+    return w["id"]
+
+
+@app.expose
+def generate_batch(count: int = 3, then3d: bool = True) -> list:
+    """一次排入 count 個不重複的隨機角色。回傳作品 id 清單"""
+    _ready(gen=True, make3d=then3d)
+    count = max(1, min(20, int(count)))
+    seen, ids = set(), []
+    while len(ids) < count:
+        r = prompts.random_character(theme=S.settings()["theme"])
+        if r["en"] in seen:
+            continue
+        seen.add(r["en"])
+        w = S.new_work(r["zh"], r["en"], S.settings()["style"])
+        _enqueue("gen", w, then3d=bool(then3d))
+        ids.append(w["id"])
+    return ids
+
+
+@app.expose
+def generate_more(work_id: str) -> None:
+    """同一個作品、同一個提示詞, 再產生幾張"""
+    _ready()
+    _enqueue("gen", _work(work_id), then3d=False)
+
+
+@app.expose
+def generate_variant(work_id: str, index: int) -> None:
+    """以第 index 張概念圖為基礎變化 (img2img), 加到同一個作品"""
+    _ready()
+    w = _work(work_id)
+    if not 0 <= int(index) < len(w["images"]):
+        raise RpcError("找不到這張概念圖")
+    _enqueue("gen", w, then3d=False, init=w["images"][int(index)]["path"])
+
+
+@app.expose
+def choose_image(work_id: str, index: int) -> None:
+    """選擇要轉 3D 的那張概念圖"""
+    w = _work(work_id)
+    if w.get("status") == "running":
+        raise RpcError("這個作品正在處理中，等一下再換")
+    if w.get("chosen") != int(index):
+        w["base"] = None  # 換了圖, 舊的底座不再對應
+    w["chosen"] = int(index)
+    S._refresh_result(w)
+    S.save()
+
+
+# ---------- 3D
+@app.expose
+def make_model(work_id: str, restart: bool = False) -> None:
+    """把選中的概念圖轉成 3D 列印模型 (restart: 不重用上次的去背 / 形狀 / 貼圖)"""
+    _ready(gen=False, make3d=True)
+    _enqueue("3d", _work(work_id), restart=bool(restart))
+
+
+@app.expose
+def add_base(work_id: str) -> None:
+    """依設定加底座 / 鑰匙圈掛環 (另存新檔)"""
+    _ready(gen=False)
+    w = _work(work_id)
+    if not w.get("result"):
+        raise RpcError("要先轉成 3D 才能加底座")
+    _enqueue("base", w)
+
+
+@app.expose
+def stop_all() -> None:
+    """停止目前的工作, 並取消排隊中的"""
+    S.stop()
+
+
+# ---------- 作品管理
+@app.expose
+def toggle_favorite(work_id: str) -> bool:
+    """收藏 / 取消收藏, 回傳新的狀態"""
+    w = _work(work_id)
+    w["fav"] = not w.get("fav")
+    S.save()
+    return w["fav"]
+
+
+@app.expose
+def remove_work(work_id: str, delete_files: bool = False) -> None:
+    """從清單移除 (delete_files: 連資料夾和 3D 預覽一起刪)"""
+    ok, why = S.remove(work_id, bool(delete_files))
+    if not ok:
+        raise RpcError(why)
+
+
+@app.expose
+def export_work(work_id: str) -> str:
+    """匯出作品包 zip, 在檔案總管選取它; 回傳 zip 路徑"""
+    dst = S.export(work_id)
+    if not dst:
+        raise RpcError("這個作品還沒有 3D 模型")
+    subprocess.Popen(["explorer", "/select,", dst], creationflags=NO_WINDOW)
+    return dst
+
+
+@app.expose
+def open_folder(path: str) -> None:
+    """在檔案總管開啟檔案所在的資料夾"""
+    if path and os.path.exists(path):
+        os.startfile(path if os.path.isdir(path) else os.path.dirname(path))
+
+
+@app.expose
+def open_url(url: str) -> None:
+    """用瀏覽器開網址 (只允許 http / https)"""
+    if str(url).lower().startswith(("https://", "http://")):
+        os.startfile(url)
+
+
+# ---------- 環境與設定
+@app.expose
+def choose_output_folder() -> str:
+    """跳出選資料夾視窗, 設成輸出資料夾; 回傳目前的輸出資料夾"""
+    d = choose_dir(S.settings()["out"])
+    if d:
+        S.set_settings({"out": os.path.normpath(d)})
+    return S.settings()["out"]
+
+
+@app.expose
+def choose_venv_folder() -> str:
+    """跳出選資料夾視窗, 設成 Python 環境 (venv) 並重新檢查; 回傳 venv 路徑"""
+    d = choose_dir(r"D:\pyvenv" if os.path.isdir(r"D:\pyvenv") else "")
+    if d:
+        S.cfg["venv"] = os.path.normpath(d)
+        cc.save_cfg(S.cfg)
+        threading.Thread(target=S.ensure_env, args=(False,), daemon=True).start()
+    return S.cfg.get("venv", "")
+
+
+@app.expose
+def repair_environment() -> None:
+    """建立 venv / 安裝缺少的套件 (背景執行, 進度看狀態)"""
+    threading.Thread(target=S.ensure_env, args=(True,), daemon=True).start()
+
+
+@app.expose
+def finish_setup(apply_recommended: bool = True, commercial: bool = False, region: str = "TW") -> None:
+    """首次啟動精靈完成: 套用建議設定、商用模式、使用地區"""
+    S.finish_setup({"apply": apply_recommended, "commercial": commercial, "region": region})
+
+
+@app.expose
+def check_for_update(url: str = None) -> dict:
+    """檢查新版本 (url 有給就先存成版本資訊網址)"""
+    if url is not None:
+        S.cfg["update_url"] = str(url).strip()
+        cc.save_cfg(S.cfg)
+    return S.check_update()
+
+
+@app.expose
+def create_report() -> str:
+    """打包問題回報 zip (日誌 + 環境資訊, 去除個人路徑), 在檔案總管選取它"""
+    dst = S.report()
+    subprocess.Popen(["explorer", "/select,", dst], creationflags=NO_WINDOW)
+    return dst
+
+
+# ---------- 視窗
+@app.expose
+def set_window_visible(visible: bool) -> None:
+    """主視窗縮小 (False) -> 右下角顯示小進度條; 還原 (True) -> 關掉"""
+    S.set_visible(bool(visible))
+
+
+@app.expose
+def dismiss_mini() -> None:
+    """小進度條按了 ×: 這次縮小期間不再顯示"""
+    S.mini_dismissed = True
+
+
+@app.expose
+def quit_app() -> None:
+    """結束程式"""
+    threading.Thread(target=lambda: (time.sleep(0.3), os._exit(0)), daemon=True).start()
 
 
 # ---------------------------------------------------------------- 啟動
@@ -1039,12 +1094,7 @@ def find_edge():
 def main():
     S.env["gpu"] = cc.detect_nvidia()
     threading.Thread(target=S.ensure_env, args=(False,), daemon=True).start()
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
-    srv = ThreadingHTTPServer(("127.0.0.1", port), Handler)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    url = f"http://127.0.0.1:{port}/"
+    url = app.start() + "/"  # 只聽 127.0.0.1、隨機 port
     S.base_url = url.rstrip("/")
     clean_old_logs()
     S.log(f"{cc.APP_NAME} {cc.VERSION} 啟動")

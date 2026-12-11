@@ -1,12 +1,22 @@
-// Chibi3D Studio 介面: 每秒輪詢 /api/state, 依狀態更新畫面
+// Chibi3D Studio 介面: 每秒呼叫 getState() 取得狀態、更新畫面; 按鈕呼叫 api.js 裡命名好的 Python 函式
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 
 const $ = (id) => document.getElementById(id);
-const api = (p, body) => fetch(p, body === undefined ? {} : {
-  method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
-}).then((r) => r.json());
+import {
+  getState, saveSettings, randomCharacter, generate, generateBatch, generateMore, generateVariant, chooseImage,
+  makeModel, addBase, stopAll, toggleFavorite, removeWork, exportWork, openFolder, openUrl, chooseOutputFolder,
+  chooseVenvFolder, repairEnvironment, finishSetup, checkForUpdate, createReport, setWindowVisible, onJobDone,
+} from "./api.js";
+
+// 呼叫 Python 函式: 成功時顯示 okMsg (字串, 或用回傳值組字串的函式), 失敗時顯示 Python 給的錯誤訊息; 最後更新畫面
+function act(promise, okMsg) {
+  return promise.then((r) => {
+    if (okMsg) toast(typeof okMsg === "function" ? okMsg(r) : okMsg, 3500);
+    poll(); return r;
+  }).catch((e) => { toast(e.message, 4500); poll(); });
+}
 const fileUrl = (p) => "/file?path=" + encodeURIComponent(p);
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
@@ -123,7 +133,7 @@ new ResizeObserver(resize).observe(host);
 (function loop() { controls.update(); renderer.render(scene, camera); requestAnimationFrame(loop); })();
 
 // ================================================================ 設定
-function setSetting(obj) { Object.assign(S.settings, obj); api("/api/settings", obj).then(poll); }
+function setSetting(obj) { Object.assign(S.settings, obj); act(saveSettings(obj)); }
 
 $("segTab").onclick = (e) => { const b = e.target.closest("button"); if (b) { tab = b.dataset.t; renderCenter(); } };
 $("segView").onclick = (e) => {
@@ -147,12 +157,12 @@ $("presets").onclick = (e) => {
   if (b.classList.contains("blocked")) return toast(b.dataset.why);
   setSetting({ preset3d: b.dataset.k });
 };
-$("btnReport").onclick = () => api("/api/report", {}).then((r) => toast(r.ok ? "已建立問題回報 zip（檔案總管已選取），可以寄給開發者" : "建立失敗", 4000));
+$("btnReport").onclick = () => act(createReport(), "已建立問題回報 zip（檔案總管已選取），可以寄給開發者");
 // 首次啟動精靈
 $("suAgree").onchange = (e) => { $("suDone").disabled = !e.target.checked; };
-$("suDone").onclick = () => api("/api/setup", {
-  apply: $("suApply").checked, commercial: $("suCommercial").checked, region: $("suRegion").value,
-}).then(() => { $("setupModal").classList.add("hidden"); setupShown = "done"; poll(); });
+$("suDone").onclick = () => act(finishSetup({
+  applyRecommended: $("suApply").checked, commercial: $("suCommercial").checked, region: $("suRegion").value,
+})).then(() => { $("setupModal").classList.add("hidden"); setupShown = "done"; });
 let setupShown = "";
 function renderSetup() {
   const u = S.setup;
@@ -181,11 +191,11 @@ $("selTheme").onchange = (e) => setSetting({ theme: e.target.value });
 $("chkFavOnly").onchange = (e) => { favOnly = e.target.checked; memo.works = ""; renderWorks(); };
 $("btnUpdCheck").onclick = () => {
   $("updStatus").textContent = "檢查中…";
-  api("/api/update", { url: $("txtUpdUrl").value }).then(poll);
+  act(checkForUpdate($("txtUpdUrl").value));
 };
 $("btnUpdate").onclick = () => {
   const u = S.update;
-  if (u.url) api("/api/open_url", { url: u.url });
+  if (u.url) act(openUrl(u.url));
   else $("aboutModal").classList.remove("hidden");
 };
 $("selHistory").onchange = (e) => {
@@ -196,10 +206,7 @@ $("chkPick").onchange = (e) => setSetting({ auto_pick: e.target.checked });
 $("selBatch").onchange = (e) => setSetting({ batch: +e.target.value });
 $("btnBatch").onclick = () => {
   const n = +$("selBatch").value;
-  api("/api/batch", { n, then3d: true }).then((r) => {
-    if (!r.ok) return toast(r.error || "無法開始");
-    toast(`已排入 ${n} 個隨機角色（概念圖 → 自動挑圖 → 3D）`); selId = r.ids[0]; poll();
-  });
+  act(generateBatch(n, true), `已排入 ${n} 個隨機角色（概念圖 → 自動挑圖 → 3D）`).then((ids) => { if (ids) selId = ids[0]; });
 };
 // 關於 / 授權
 $("btnAbout").onclick = () => $("aboutModal").classList.remove("hidden");
@@ -214,11 +221,11 @@ $("rngH").oninput = (e) => { $("hVal").textContent = `${e.target.value} mm`; };
 $("rngH").onchange = (e) => setSetting({ height: +e.target.value });
 $("rngC").oninput = (e) => { $("cVal").textContent = `${e.target.value} 色`; };
 $("rngC").onchange = (e) => setSetting({ colors: +e.target.value });
-$("btnOut").onclick = () => api("/api/choose_out", {}).then(poll);
+$("btnOut").onclick = () => act(chooseOutputFolder());
 
 // 描述: 隨機角色同時填中文描述和英文 (不用翻譯); 改了中文就清掉英文 (改用翻譯)
-$("btnRandom").onclick = () => api("/api/random", {}).then((r) => {
-  $("txtDesc").value = r.zh; $("txtSubject").value = r.en; descHint();
+$("btnRandom").onclick = () => act(randomCharacter()).then((r) => {
+  if (r) { $("txtDesc").value = r.zh; $("txtSubject").value = r.en; descHint(); }
 });
 $("txtDesc").oninput = () => { $("txtSubject").value = ""; descHint(); };
 $("txtSubject").oninput = descHint;
@@ -231,31 +238,28 @@ function descHint() {
   $("descHint").textContent = h;
 }
 
-function generate(then3d, lucky = false) {
-  const body = lucky ? { then3d } : { desc: $("txtDesc").value, subject: $("txtSubject").value, then3d };
-  api("/api/generate", body).then((r) => {
-    if (!r.ok) return toast(r.error || "無法開始");
-    if (S.job === "run") toast("已排入佇列，前面的工作做完就會開始");
-    selId = r.id; tab = "img"; poll();
-  });
+function startGenerate(then3d, lucky = false) {
+  const busy = S.job === "run";
+  const p = lucky ? generate("", { then3d }) : generate($("txtDesc").value, { subject: $("txtSubject").value, then3d });
+  act(p, busy ? "已排入佇列，前面的工作做完就會開始" : "").then((id) => { if (id) { selId = id; tab = "img"; } });
 }
-$("btnGo3d").onclick = () => generate(true);
-$("btnGen").onclick = () => generate(false);
-$("btnLucky").onclick = () => generate(true, true);
-$("btnMake3d").onclick = () => api("/api/make3d", { id: selId }).then((r) => { if (!r.ok) toast(r.error || "這個作品已經在佇列裡"); poll(); });
-$("btnMore").onclick = () => api("/api/more", { id: selId }).then((r) => { if (!r.ok) toast(r.error || "這個作品已經在佇列裡"); tab = "img"; poll(); });
-$("btnStop").onclick = () => api("/api/stop", {}).then(poll);
+$("btnGo3d").onclick = () => startGenerate(true);
+$("btnGen").onclick = () => startGenerate(false);
+$("btnLucky").onclick = () => startGenerate(true, true);
+$("btnMake3d").onclick = () => act(makeModel(selId));
+$("btnMore").onclick = () => { tab = "img"; act(generateMore(selId)); };
+$("btnStop").onclick = () => act(stopAll());
 
 // 作品清單
 $("works").onclick = (e) => {
   const x = e.target.closest(".x");
   const star = e.target.closest(".star");
-  if (star) { api("/api/fav", { id: star.closest(".work").dataset.id }).then(poll); return; }
+  if (star) { act(toggleFavorite(star.closest(".work").dataset.id)); return; }
   const el = e.target.closest(".work"); if (!el) return;
   if (x) {
     if (!confirm("從作品清單移除這個作品？")) return;
     const del = confirm("也要刪除硬碟上的檔案嗎？\n（概念圖、STL、3MF 和 3D 預覽，刪除後無法復原）\n\n確定 = 刪除檔案　取消 = 只從清單移除");
-    api("/api/remove", { id: el.dataset.id, delete_files: del }).then((r) => { if (!r.ok || r.error) toast(r.error); poll(); });
+    act(removeWork(el.dataset.id, del), del ? "已移除並刪除檔案" : "已從清單移除");
     return;
   }
   selId = el.dataset.id; loadedKey = "";
@@ -268,18 +272,16 @@ $("gallery").onclick = (e) => {
   const c = e.target.closest(".cand"); if (!c || c.classList.contains("pending")) return;
   if (z) { $("lbImg").src = c.querySelector("img").src; $("lightbox").classList.remove("hidden"); return; }
   if (e.target.closest(".vary")) {
-    api("/api/variant", { id: selId, index: +c.dataset.i }).then((r) => {
-      toast(r.ok ? `以 #${+c.dataset.i + 1} 為基礎變化 ${S.settings.count} 張（變化程度 ${S.settings.strength}）` : r.error); poll();
-    });
+    act(generateVariant(selId, +c.dataset.i), `以 #${+c.dataset.i + 1} 為基礎變化 ${S.settings.count} 張（變化程度 ${S.settings.strength}）`);
     return;
   }
-  api("/api/choose", { id: selId, index: +c.dataset.i }).then(poll);
+  act(chooseImage(selId, +c.dataset.i));
 };
 $("lightbox").onclick = () => $("lightbox").classList.add("hidden");
 $("meta").onclick = (e) => {
-  const b = e.target.closest("[data-open]"); if (b) api("/api/open", { path: b.dataset.open });
-  if (e.target.closest("[data-base]")) api("/api/addbase", { id: selId }).then((r) => { toast(r.ok ? "加工中（約 30 秒）" : r.error); showBase = true; poll(); });
-  if (e.target.closest("[data-export]")) api("/api/export", { id: selId }).then((r) => toast(r.ok ? "已匯出作品包（含 CREDITS.txt 授權標示）" : r.error));
+  const b = e.target.closest("[data-open]"); if (b) act(openFolder(b.dataset.open));
+  if (e.target.closest("[data-base]")) { showBase = true; act(addBase(selId), "加工中（約 30 秒）"); }
+  if (e.target.closest("[data-export]")) act(exportWork(selId), "已匯出作品包（含 CREDITS.txt 授權標示）");
 };
 
 // 狀態列 / 日誌 / 環境
@@ -287,8 +289,8 @@ $("btnLog").onclick = () => $("logDrawer").classList.toggle("open");
 $("btnLogClose").onclick = () => $("logDrawer").classList.remove("open");
 $("btnEnv").onclick = () => $("envModal").classList.remove("hidden");
 $("btnEnvClose").onclick = () => $("envModal").classList.add("hidden");
-$("btnVenv").onclick = () => api("/api/choose_venv", {}).then(poll);
-$("btnInstall").onclick = () => { api("/api/install", {}).then(poll); toast("開始檢查 / 安裝套件，進度看執行日誌"); };
+$("btnVenv").onclick = () => act(chooseVenvFolder());
+$("btnInstall").onclick = () => act(repairEnvironment(), "開始檢查 / 安裝套件，進度看執行日誌");
 
 // ================================================================ 畫面
 function actText(w) {
@@ -530,7 +532,7 @@ function renderAll() {
 
 async function poll() {
   try {
-    const st = await api(`/api/state?since=${logTotal}&sel=${selId || ""}`);
+    const st = await getState(logTotal, selId);
     if (st.log && st.log.length) {
       const el = $("log"), atEnd = el.scrollTop + el.clientHeight >= el.scrollHeight - 30;
       el.textContent += st.log.join("\n") + "\n";
@@ -540,7 +542,7 @@ async function poll() {
     logTotal = st.log_total;
     S = st;
     renderAll();
-  } catch (e) { /* 後端重啟中 */ }
+  } catch (e) { console.warn("更新畫面失敗（後端重啟中，或畫面程式出錯）", e); }
 }
 setInterval(poll, 1000);
 poll();
@@ -548,4 +550,10 @@ document.addEventListener("keydown", (e) => { if (e.key === "Escape") $("lightbo
 if (location.hash === "#about") $("aboutModal").classList.remove("hidden");
 
 // 主視窗縮小 -> 後端在右下角開小進度條; 還原 -> 關掉
-document.addEventListener("visibilitychange", () => api("/api/visible", { visible: !document.hidden }));
+document.addEventListener("visibilitychange", () => setWindowVisible(!document.hidden).catch(() => {}));
+// 工作做完時 Python 主動通知 (不用等下一次輪詢)
+onJobDone((d) => {
+  if (d.status === "done") toast(`✓ ${d.name}：${{ "概念圖": "概念圖完成", "3D": "3D 模型完成", "底座": "加工完成" }[d.phase] || "完成"}`);
+  else if (d.status === "error") toast(`✗ ${d.name}：失敗，原因顯示在畫面上方`, 4500);
+  poll();
+});

@@ -5,12 +5,11 @@
   <venv>\\Scripts\\python.exe chibi_gen.py --desc "穿著紅色盔甲的貓咪騎士" --out D:\\out --count 4
   <venv>\\Scripts\\python.exe chibi_gen.py --prompt "a cat knight in red armor" --model sdxl-turbo --steps 4
 
-和 img2print.py 相同的 stdout 協定 (介面逐行解析):
-  PROGRESS <i> 4 <說明>    1 環境偵測 / 2 準備提示詞 / 3 載入生圖模型 / 4 產生圖片
-  DETAIL <文字>            正在做的事 (【下載】【載入】【AI 運算】)
-  ACTIVITY {json}          每 3 秒的 CPU / GPU 心跳
-  IMAGE {json}             每張圖完成時: {"path", "seed", "index"}
-  RESULT {json}            全部完成
+進度用 core/worker.py 的函式回報 (主程式用 run_worker 執行本程式, 拿回 report_result 的結果):
+  report_step(i, 4, 說明)  1 環境偵測 / 2 準備提示詞 / 3 載入生圖模型 / 4 產生圖片
+  report_detail(文字)      正在做的事 (【下載】【載入】【AI 運算】【計算】)
+  report_image(資訊)       每張圖完成時: {"path", "seed", "index", "score", "notes", "from"}
+  report_result(結果)      全部完成; 心跳 (CPU / GPU) 由 img2print.start_heartbeat 自動送
 """
 import argparse
 import fnmatch
@@ -26,21 +25,22 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import chibi_common as cc  # noqa: E402
 import prompts  # noqa: E402
+from worker import report_detail, report_image, report_result, report_step  # noqa: E402
 
 sys.path.insert(0, cc.IMG_CORE)
 import models  # noqa: E402  imgTo3d/core/models.py: DownloadWatch (下載進度)
 
 
 def say(msg):
+    """一般輸出 (寫進執行日誌)"""
     print(msg, flush=True)
 
 
-def detail(msg):
-    say(f"DETAIL {msg}")
+detail = report_detail
 
 
 def step(i, msg):
-    say(f"PROGRESS {i} 4 {msg}")
+    report_step(i, 4, msg)
 
 
 # ---------------------------------------------------------------- 下載 (只下載需要的檔案)
@@ -305,14 +305,14 @@ def main():
             except Exception as e:  # 評分失敗不影響出圖
                 say(f"  評分失敗：{e}")
         images.append(im)
-        say("IMAGE " + json.dumps(images[-1], ensure_ascii=False))
+        report_image(images[-1])
 
     info = {"desc": a.desc, "subject": subject, "prompt": pos, "negative": neg if m["negative"] else "",
             "model": a.model, "steps": steps, "size": a.size, "style": a.style, "seed": seed,
             "device": "gpu" if use_cuda else "cpu", "translated": translated, "images": images, "sec": round(time.time() - t0, 1)}
     with open(os.path.join(a.out, f"{name}_prompt_{a.start_index}.json"), "w", encoding="utf-8") as f:
         json.dump(info, f, ensure_ascii=False, indent=1)
-    say("RESULT " + json.dumps(info, ensure_ascii=False))
+    report_result(info)
 
 
 if __name__ == "__main__":
