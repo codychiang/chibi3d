@@ -146,6 +146,7 @@ $("selBaseShape").onchange = (e) => setSetting({ base_shape: e.target.value });
 $("selBaseH").onchange = (e) => setSetting({ base_height: +e.target.value });
 $("chkLoop").onchange = (e) => setSetting({ loop: e.target.checked });
 $("segStyle").onclick = (e) => { const b = e.target.closest("button"); if (b) setSetting({ style: b.dataset.s }); };
+$("segHead").onclick = (e) => { const b = e.target.closest("button"); if (b) setSetting({ head: b.dataset.h }); };
 $("segDev").onclick = (e) => { const b = e.target.closest("button"); if (b) setSetting({ device: b.dataset.d }); };
 $("models").onclick = (e) => {
   const b = e.target.closest(".card"); if (!b) return;
@@ -310,6 +311,8 @@ function renderSettings() {
   const s = S.settings;
   if (changed("styles", S.styles, s.style))
     $("segStyle").innerHTML = S.styles.map((x) => `<button data-s="${x.key}" class="${x.key === s.style ? "on" : ""}">${esc(x.name)}</button>`).join("");
+  if (changed("heads", S.heads, s.head))
+    $("segHead").innerHTML = (S.heads || []).map((x) => `<button data-h="${x.key}" class="${x.key === s.head ? "on" : ""}">${esc(x.name)}</button>`).join("");
   [...$("segDev").children].forEach((b) => b.classList.toggle("on", b.dataset.d === s.device));
   const m = S.models.find((x) => x.key === s.model) || S.models[0];
   if (changed("models", S.models, s.model))

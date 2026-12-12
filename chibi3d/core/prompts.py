@@ -47,16 +47,17 @@ POSES = [
 # 風格: (中文名, 加在提示詞裡的英文)
 # 避免 "vinyl figure"、"pvc figure" 這類字: Turbo 模型會畫成商品照 (灰背景、底座、盒子上的字)
 STYLES = {
-    "toy": ("3D 卡通", "3d cartoon character render, smooth glossy shading, soft pastel colors, blender render"),
-    "clay": ("黏土", "claymation character, soft clay texture, handmade look"),
-    "anime": ("動漫", "anime chibi character, cel shading, clean line art"),
-    "plush": ("絨毛娃娃", "plush toy character, soft felt fabric, stitched seams"),
+    "toy": ("3D 卡通", "3d cartoon render, glossy, pastel colors"),
+    "clay": ("黏土", "claymation, soft clay texture"),
+    "anime": ("動漫", "anime style, cel shading"),
+    "plush": ("絨毛娃娃", "plush toy, soft felt fabric"),
 }
 
 # 固定加上的部分: Q 版比例 + 適合轉 3D (全身、正面、單一角色、白底、沒有場景)
-CHIBI = ("chibi, super deformed, big head, small body, short stubby limbs, cute, full body, standing, "
-         "centered, front view, single character, isolated on pure white background, no text")
-QUALITY = "soft even lighting, high quality"
+# 注意: CLIP 文字編碼器只讀前 75 個 token, 後面的字會被直接丟掉。
+# 所以固定部分要短 (約 30 token), 把位置留給角色和臉型; 角色放最前面。
+CHIBI = "chibi, big head, tiny body, full body, front view, solo, plain white background"
+QUALITY = "high quality"
 NEGATIVE = ("multiple characters, cropped, cut off, out of frame, text, watermark, logo, signature, scenery, "
             "background objects, pedestal, base, stand, box, floor shadow, frame, border, blurry, lowres, deformed, "
             "extra limbs, extra fingers, bad anatomy, ugly")
@@ -189,11 +190,82 @@ def one_character(en):
     return "".join(out)
 
 
-def build_prompt(subject_en, style="toy"):
-    """角色描述 (英文) -> 完整提示詞 (正向, 反向)。角色放最前面: Turbo 模型比較重視前面的字"""
+# ---------------------------------------------------------------- 動物臉型
+# 只寫「Q 版可愛角色」的話, 每種動物都會畫成同一張圓圓的人臉加耳朵。
+# 這裡替每種動物寫出牠臉上最有辨識度的特徵 (嘴型、鼻子、耳朵、頭的形狀), 放在角色後面強調。
+# (比對用的英文單字 regex, 特徵)。越前面越優先 (shiba inu dog 先比到柴犬, 不會只比到 dog)
+ANIMAL_FACES = [
+    (r"shiba|corgi", "fox-like dog face with a short pointed muzzle, black button nose, triangular upright ears"),
+    (r"puppy|dog|pug|poodle|husky", "dog face with a rounded protruding muzzle, black button nose, floppy dog ears"),
+    (r"kitten|cat", "cat face with a tiny pink triangle nose, whiskers, pointed triangular cat ears, wide round cheeks"),
+    (r"bunny|rabbit", "rabbit face with a small twitchy nose, buck teeth, very long upright bunny ears"),
+    (r"panda", "panda face with black eye patches, round black ears, short white muzzle"),
+    (r"koala", "koala face with a big oval black nose, huge fluffy round ears"),
+    (r"teddy|bear", "bear face with a rounded short muzzle, small round ears on top of the head"),
+    (r"lion", "lion face with a big fluffy mane around the head, wide muzzle, cat nose"),
+    (r"tiger", "tiger face with stripes, wide muzzle, round ears"),
+    (r"wolf", "wolf face with a long pointed snout, tall pointed ears"),
+    (r"fox", "fox face with a long narrow pointed snout, big pointed ears, white cheeks"),
+    (r"piglet|pig|hog", "pig face with a big flat round pig snout with two nostrils, floppy triangle ears"),
+    (r"hamster|mouse|rat|gerbil", "rodent face with chubby puffed cheeks, tiny pink nose, small round ears"),
+    (r"squirrel", "squirrel face with puffy cheeks, small pointed ears, big bushy tail"),
+    (r"hedgehog", "hedgehog face with a small pointed snout, spiky quills covering the back of the head"),
+    (r"otter|seal|walrus", "seal-like face with a short whiskered muzzle, no visible ears, smooth round head"),
+    (r"raccoon", "raccoon face with a black eye mask, pointed snout, ringed tail"),
+    (r"penguin", "penguin head with a small pointed beak, no ears, smooth round head"),
+    (r"owl", "owl face with a short hooked beak, huge round eyes, feather ear tufts, flat round face"),
+    (r"duck|duckling", "duck face with a wide flat orange bill, no ears"),
+    (r"chick|chicken|hen|bird|parrot", "bird face with a small pointed beak, no ears, feathered head"),
+    (r"frog|toad", "frog face with a very wide mouth, big bulging eyes on top of the head, no ears, no nose"),
+    (r"turtle|tortoise", "turtle face with a beak-like mouth, no ears, shell on the back"),
+    (r"dinosaur|dino", "dinosaur face with a long rounded snout, no ears, small back spikes"),
+    (r"dragon", "dragon face with a long snout, small horns, no fur, scaly skin"),
+    (r"unicorn|horse|pony", "horse face with a long muzzle, large nostrils, upright horse ears, mane"),
+    (r"deer|fawn|reindeer", "deer face with a narrow muzzle, small antlers, large leaf-shaped ears"),
+    (r"sheep|lamb", "sheep face with a short muzzle, fluffy wool on the head, ears sticking out sideways"),
+    (r"cow|calf", "cow face with a wide pink muzzle, small horns, ears sticking out sideways"),
+    (r"elephant", "elephant face with a long trunk, huge floppy ears"),
+    (r"monkey|ape", "monkey face with a heart-shaped face patch, round ears on the sides of the head"),
+    (r"giraffe", "giraffe face with a long muzzle, small ossicone horns, spotted pattern"),
+    (r"sloth", "sloth face with dark eye patches, gentle smile, no visible ears"),
+    (r"shark|whale|dolphin|fish", "sea creature head with no ears, fins on the head"),
+    (r"octopus|squid", "octopus head with a big bulbous dome head and tentacles"),
+]
+# 使用者可以另外指定頭型: (中文名, 英文; 空的 = 不指定)
+HEADS = {
+    "auto": ("自動", ""),
+    "round": ("圓頭", "perfectly round ball-shaped head, short flat muzzle"),
+    "snout": ("長嘴", "elongated head with a long protruding snout"),
+    "flat": ("扁臉", "flat wide face, squashed tiny nose"),
+    "ears": ("大耳朵", "huge oversized ears"),
+    "egg": ("蛋形頭", "tall egg-shaped head"),
+}
+_HUMAN_WORDS = r"girl|boy|man|woman|human|person|wizard|astronaut|ninja|knight|pirate|chef|robot|elf|vampire|" \
+               r"mermaid|angel|devil|samurai|detective|firefighter|princess|prince|teacher|doctor|nurse|witch|king|queen"
+
+
+def animal_face(subject_en):
+    """英文角色描述裡有動物 -> 這種動物的臉部特徵 (沒有就回傳空字串)。
+    「穿恐龍裝的女孩」這種: 主角是人, 恐龍只是衣服 -> 只看 wearing/in/with 前面的主角"""
+    head = re.split(r"\b(?:wearing|wears|in|with|holding|riding|and)\b|,", (subject_en or "").lower())[0]
+    if re.search(r"\b(?:%s)s?\b" % _HUMAN_WORDS, head):
+        return ""
+    for pat, face in ANIMAL_FACES:
+        if re.search(r"\b(?:%s)(?:s|es)?\b" % pat, head):
+            return face
+    return ""
+
+
+def build_prompt(subject_en, style="toy", head="auto"):
+    """角色描述 (英文) -> 完整提示詞 (正向, 反向)。角色放最前面: Turbo 模型比較重視前面的字。
+    動物角色緊接著加上牠的臉型特徵, 並在反向提示詞排除人臉, 免得每種動物都長同一張臉"""
     s = STYLES.get(style, STYLES["toy"])[1]
     subject_en = re.sub(r"\s+", " ", (subject_en or "").strip().strip(",.")) or "a cute animal"
-    return f"{subject_en}, {CHIBI}, {s}, {QUALITY}", NEGATIVE
+    face = animal_face(subject_en)
+    shape = HEADS.get(head, HEADS["auto"])[1]
+    extra = ", ".join(x for x in (face, shape) if x)
+    neg = NEGATIVE + (", human face, human nose, human ears, hair" if face else "")
+    return f"{subject_en}, {extra + ', ' if extra else ''}{CHIBI}, {s}, {QUALITY}", neg
 
 
 def slug(text, n=4):

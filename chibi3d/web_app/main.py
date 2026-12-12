@@ -121,7 +121,7 @@ class Studio:
             "infill": p.get("infill", 15), "material": p.get("material", "PLA"), "price": p.get("price", 600),
             "strength": p.get("strength", 0.55),
             "base_shape": p.get("base_shape", "round"), "base_height": p.get("base_height", 3),
-            "theme": p.get("theme", "all"), "loop": p.get("loop", False),
+            "theme": p.get("theme", "all"), "loop": p.get("loop", False), "head": p.get("head", "auto"),
             "commercial": p.get("commercial", False), "region": p.get("region", "TW"),
             "out": self.cfg.get("out", "") or cc.DEFAULT_OUT,
         }
@@ -131,7 +131,7 @@ class Studio:
             p = self.cfg.setdefault("params", {})
             for k in ("model", "size", "count", "style", "device", "preset3d", "height", "colors",
                       "auto_pick", "batch", "commercial", "region", "infill", "material", "price", "strength",
-                      "base_shape", "base_height", "theme", "loop"):
+                      "base_shape", "base_height", "theme", "loop", "head"):
                 if k in s:
                     p[k] = s[k]
             if "steps" in s:  # 每個模型各自記住步數
@@ -521,7 +521,8 @@ class Studio:
         self.log(f"\n===== 產生概念圖：{w['desc'] or w['subject']} =====")
         cmd = [cc.venv_python(self.cfg["venv"]), "-u", cc.GEN_WORKER, "--out", w["dir"], "--name", w["name"],
                "--model", s["model"], "--steps", str(self.steps_for(s["model"])), "--size", str(s["size"]),
-               "--count", str(s["count"]), "--style", w.get("style") or s["style"], "--device", s["device"],
+               "--count", str(s["count"]), "--style", w.get("style") or s["style"], "--head", s["head"],
+               "--device", s["device"],
                "--start-index", str(start + 1)]
         cmd += ["--prompt", w["subject"]] if w.get("subject") else ["--desc", w["desc"]]
         if init and os.path.isfile(init):  # 以這張為基礎變化
@@ -791,6 +792,7 @@ class Studio:
                            for k, m in cc.T2I.items()],
                 "translate_cached": bool(venv) and cc.cached(venv, cc.TRANSLATE["repo"], cc.TRANSLATE["check"]),
                 "styles": [{"key": k, "name": v[0]} for k, v in prompts.STYLES.items()],
+                "heads": [{"key": k, "name": v[0]} for k, v in prompts.HEADS.items()],
                 "themes": [{"key": k, "name": v["name"]} for k, v in prompts.THEMES.items()],
                 "presets3d": [{"key": k, "name": v[0], "desc": v[1], "sec": self.est_3d(k)[1],
                                "lic": lic(licensing.PRESET_COMPONENT[k])} for k, v in cc.PRESETS_3D.items()],

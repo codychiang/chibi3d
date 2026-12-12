@@ -46,10 +46,12 @@ CHECK_SCRIPT = img_common.CHECK_SCRIPT
 REQUIRED = dict(img_common.REQUIRED, sentencepiece="sentencepiece", sacremoses="sacremoses")
 
 # ---------------------------------------------------------------- 存放位置
-CFG_DIR = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "chibi3d")
+# CHIBI3D_HOME: 測試用, 指到別的資料夾就不會動到使用者自己的設定和作品清單
+CFG_DIR = os.environ.get("CHIBI3D_HOME") or os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "chibi3d")
 CFG_FILE = os.path.join(CFG_DIR, "config.json")
 WORKS_FILE = os.path.join(CFG_DIR, "works.json")
-LOCAL_DIR = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "chibi3d")
+LOCAL_DIR = (os.path.join(os.environ["CHIBI3D_HOME"], "local") if os.environ.get("CHIBI3D_HOME")
+             else os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "chibi3d"))
 DEFAULT_OUT = os.path.join(os.path.expanduser("~"), "Documents", "Chibi3D")
 PREVIEW_DIR_3D = os.path.join(os.environ.get("LOCALAPPDATA", ""), "img2print", "previews")  # img2print 的預覽
 
@@ -91,7 +93,7 @@ PRESETS_3D = {  # key: (名稱, 說明, img2print 參數, 預估用的 EST_SEC �
                  ["hy_base", "hy_shape_fast", "hy_paint"]),
     "preview": ("快速預覽", "混元形狀快速，顏色用圖片投影", ["--mode", "hy", "--hy-quality", "fast", "--no-paint"],
                 ["hy_base", "hy_shape_fast", "hy_project"]),
-    "triposr": ("TripoSR", "較舊的開源模型，形狀較粗，但模型小", ["--mode", "ai"], ["ai"]),
+    "triposr": ("TripoSR（粗略）", "較舊的開源模型：表面凹凸、臉部糊，只適合看大概形狀；要列印請用混元", ["--mode", "ai"], ["ai"]),
 }
 CPU_FACTOR_3D = 8  # 3D 在 CPU 上大約慢幾倍 (粗估; 混元 AI 貼圖在 CPU 上非常慢)
 

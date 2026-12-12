@@ -195,6 +195,7 @@ def main():
     ap.add_argument("--desc", default="", help="角色描述 (中文會先翻成英文)")
     ap.add_argument("--prompt", default="", help="英文角色描述 (有給就不翻譯)")
     ap.add_argument("--style", default="toy", choices=list(prompts.STYLES))
+    ap.add_argument("--head", default="auto", choices=list(prompts.HEADS), help="頭型; auto = 依動物種類")
     ap.add_argument("--model", default="sd-turbo", choices=list(cc.T2I))
     ap.add_argument("--steps", type=int, default=None)
     ap.add_argument("--size", type=int, default=512)
@@ -241,7 +242,7 @@ def main():
         r = prompts.random_character()
         subject = r["en"]
         say(f"  沒有描述，隨機產生：{r['zh']}")
-    pos, neg = prompts.build_prompt(subject, a.style)
+    pos, neg = prompts.build_prompt(subject, a.style, a.head)
     say(f"  提示詞：{pos}")
     name = a.name or prompts.slug(subject)
 
@@ -309,7 +310,7 @@ def main():
         report_image(images[-1])
 
     info = {"desc": a.desc, "subject": subject, "prompt": pos, "negative": neg if m["negative"] else "",
-            "model": a.model, "steps": steps, "size": a.size, "style": a.style, "seed": seed,
+            "model": a.model, "steps": steps, "size": a.size, "style": a.style, "head": a.head, "seed": seed,
             "device": "gpu" if use_cuda else "cpu", "translated": translated, "images": images, "sec": round(time.time() - t0, 1)}
     with open(os.path.join(a.out, f"{name}_prompt_{a.start_index}.json"), "w", encoding="utf-8") as f:
         json.dump(info, f, ensure_ascii=False, indent=1)
