@@ -1084,6 +1084,52 @@ def quit_app() -> None:
     threading.Thread(target=lambda: (time.sleep(0.3), os._exit(0)), daemon=True).start()
 
 
+# ---------------------------------------------------------------- 「直接捏塑」分頁
+class DirectTab:
+    """在背景啟動 chibi3d_direct 的服務 (不開視窗), 介面用 iframe 把它當成第二個分頁。
+    它用 --parent-pid 盯著本程式, 本程式結束它也會結束。"""
+
+    def __init__(self):
+        self.url, self.why, self.proc = None, "", None
+
+    def start(self):
+        if not os.path.isfile(cc.DIRECT_MAIN):
+            self.why = "找不到 chibi3d_direct（要和 chibi3d 放在同一個資料夾裡）"
+            return
+        self.why = "啟動中…"
+        try:
+            self.proc = subprocess.Popen([sys.executable, "-u", cc.DIRECT_MAIN, "--no-window", "--print-url",
+                                          "--parent-pid", str(os.getpid())], cwd=os.path.dirname(cc.DIRECT_MAIN),
+                                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=NO_WINDOW,
+                                         text=True, encoding="utf-8", errors="replace")
+        except OSError as e:
+            self.why = f"無法啟動直接捏塑：{e}"
+            return
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self):
+        for line in self.proc.stdout:
+            line = line.strip()
+            if line.startswith("http://127.0.0.1:"):
+                self.url, self.why = line, ""
+                S.log(f"直接捏塑分頁：{line}")
+        if not self.url:
+            self.why = "直接捏塑的服務沒有啟動成功"
+
+    def stop(self):
+        if self.proc and self.proc.poll() is None:
+            self.proc.terminate()
+
+
+DIRECT = DirectTab()
+
+
+@app.expose
+def get_direct_tab() -> dict:
+    """「直接捏塑」分頁的網址: {"url": 網址或 None, "why": 還不能用的原因}"""
+    return {"url": DIRECT.url, "why": DIRECT.why}
+
+
 # ---------------------------------------------------------------- 啟動
 def find_edge():
     for p in (os.path.expandvars(r"%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe"),
@@ -1101,6 +1147,7 @@ def main():
     clean_old_logs()
     S.log(f"{cc.APP_NAME} {cc.VERSION} 啟動")
     threading.Thread(target=S.check_update, daemon=True).start()
+    DIRECT.start()
     no_window = "--no-window" in sys.argv  # 測試用: 只開服務
     if "--print-url" in sys.argv:
         print(url, flush=True)
@@ -1111,14 +1158,14 @@ def main():
             prof = os.path.join(cc.LOCAL_DIR, "edge-profile")
             g = cc.restored_geometry(0.8)
             size = [f"--window-position={g[0]},{g[1]}", f"--window-size={g[2]},{g[3]}"] if g else []
-            proc = subprocess.Popen([edge, f"--app={url}", f"--user-data-dir={prof}", "--inprivate", *size,
+            proc = subprocess.Popen([edge, f"--app={url}shell.html", f"--user-data-dir={prof}", "--inprivate", *size,
                                      "--start-maximized", "--no-first-run", "--no-default-browser-check",
                                      "--disable-background-timer-throttling", "--disable-renderer-backgrounding",
                                      "--disable-backgrounding-occluded-windows",
                                      "--disable-sync", "--disable-features=Translate,msImplicitSignin"])
         else:
             import webbrowser
-            webbrowser.open(url)
+            webbrowser.open(url + "shell.html")
     # 視窗關掉就結束: Edge 行程結束, 或網頁超過 20 秒沒有回報 (每秒輪詢一次)
     time.sleep(8)
     while True:
@@ -1128,6 +1175,7 @@ def main():
         if time.time() - S.last_ping > 20 and not no_window:
             break
     S.stop()
+    DIRECT.stop()
     os._exit(0)
 
 

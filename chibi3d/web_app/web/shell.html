@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<!-- 標題開頭要是 Chibi3D Studio: 迷你進度視窗用它找主視窗 -->
+<title>Chibi3D Studio</title>
+<link rel="icon" href="favicon.ico">
+<style>
+  :root { --bg: #0b0f1a; --panel: #111727; --line: #212b42; --text: #e8edf6; --muted: #8e9ab0; --pink: #f472b6;
+    --font: "Segoe UI Variable Text", "Segoe UI", "Microsoft JhengHei UI", "Microsoft JhengHei", sans-serif; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 14px/1.45 var(--font); overflow: hidden; }
+  body { display: flex; flex-direction: column; }
+  /* 分頁列 */
+  .tabs { display: flex; align-items: flex-end; gap: 2px; height: 38px; padding: 0 10px; flex: none;
+    background: var(--panel); border-bottom: 1px solid var(--line); }
+  .brand { display: flex; align-items: center; gap: 8px; margin-right: 14px; align-self: center; font-weight: 700; }
+  .brand img { width: 20px; height: 20px; }
+  .tab { border: 0; background: none; color: var(--muted); font: inherit; cursor: pointer; padding: 8px 16px 9px;
+    border-radius: 8px 8px 0 0; border-bottom: 2px solid transparent; }
+  .tab:hover { color: var(--text); background: rgba(255, 255, 255, .04); }
+  .tab.on { color: var(--text); font-weight: 600; border-bottom-color: var(--pink); background: var(--bg); }
+  .tab small { color: var(--muted); font-weight: 400; margin-left: 6px; }
+  /* 兩個分頁疊在一起, 用 visibility 切換: 都保持運作 (進度、3D 檢視器不用重新載入) */
+  .pages { position: relative; flex: 1; }
+  .pages > * { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; visibility: hidden; }
+  .pages > .on { visibility: visible; }
+  .wait { display: flex; align-items: center; justify-content: center; color: var(--muted); }
+</style>
+</head>
+<body>
+<nav class="tabs">
+  <span class="brand"><img src="icon.png" alt="">Chibi3D Studio</span>
+  <button class="tab" data-tab="ai">AI 生圖 → 3D<small>描述 → 概念圖 → 3D</small></button>
+  <button class="tab" data-tab="direct">直接捏塑<small>描述 → 可拆件公仔</small></button>
+</nav>
+<div class="pages">
+  <iframe id="page-ai" title="AI 生圖 → 3D"></iframe>
+  <div id="page-direct" class="wait">直接捏塑啟動中…</div>
+</div>
+<script type="module">
+import { getDirectTab } from "./api.js";
+
+const tabs = [...document.querySelectorAll(".tab")];
+// 原本 index.html 的網址參數 (#3d&sel=…、#about) 照樣傳給「AI 生圖」分頁; #direct 直接開「直接捏塑」
+const hash = location.hash.replace(/^#/, "");
+document.getElementById("page-ai").src = "index.html" + (hash && hash !== "direct" ? "#" + hash : "");
+
+function show(name) {
+  tabs.forEach((b) => b.classList.toggle("on", b.dataset.tab === name));
+  document.querySelectorAll(".pages > *").forEach((p) => p.classList.toggle("on", p.id === "page-" + name));
+  sessionStorage.setItem("tab", name);
+}
+tabs.forEach((b) => (b.onclick = () => show(b.dataset.tab)));
+show(hash === "direct" ? "direct" : sessionStorage.getItem("tab") || "ai");
+
+// 「直接捏塑」是另一個本機服務, 啟動要 1~2 秒: 拿到網址才放 iframe
+async function loadDirect() {
+  let info;
+  try { info = await getDirectTab(); } catch (e) { info = { url: null, why: e.message }; }
+  const box = document.getElementById("page-direct");
+  if (info.url) {
+    const f = document.createElement("iframe");
+    f.id = "page-direct"; f.title = "直接捏塑"; f.src = info.url;
+    f.className = box.className.replace("wait", "");
+    box.replaceWith(f);
+    return;
+  }
+  box.textContent = info.why || "直接捏塑啟動中…";
+  if (!info.why || info.why.endsWith("…")) setTimeout(loadDirect, 700);
+}
+loadDirect();
+</script>
+</body>
+</html>

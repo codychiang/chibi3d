@@ -70,3 +70,7 @@ export const quitApp = () => call("quit_app");
 // ---------- Python 主動通知
 /** 一個工作做完 (成功、失敗或停止): cb({ id, phase, status, name }) */
 export const onJobDone = (cb) => listen("job_done", cb);
+
+// ---------- 分頁
+/** 「直接捏塑」分頁 (chibi3d_direct) 的網址 => { url: 網址或 null, why: 還不能用的原因 } */
+export const getDirectTab = () => call("get_direct_tab");
