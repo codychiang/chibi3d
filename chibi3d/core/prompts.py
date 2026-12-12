@@ -362,6 +362,27 @@ def fit_parts(parts, count, limit=75):
     return join_parts(keep), dropped
 
 
+def face_hint(desc="", subject_en=""):
+    """介面提示用: 描述裡認得出哪種動物 -> 它的中文名 (會用牠的臉型); 認不出或主角是人 -> 空字串"""
+    if subject_en:
+        if not animal_face(subject_en):
+            return ""
+        head = re.split(r"\b(?:wearing|wears|in|with|holding|riding|and)\b|,", subject_en.lower())[0]
+        for zh, en in sorted(ANIMALS, key=lambda x: -len(x[1])):
+            if re.search(r"\b%s" % re.escape(en), head):
+                return zh
+        return "這種動物"
+    d = strip_chibi_words(desc or "")
+    for zh, en in sorted(ANIMALS, key=lambda x: -len(x[0])):  # 長的先比 (小獅子 不要被 獅子 搶走)
+        if zh in d:
+            # 「抱著小豬的女孩」: 動物是手上的東西, 主角是人
+            if any(h in d for h in ("女孩", "男孩", "公主", "王子", "老師", "巫師", "騎士", "人")) and \
+                    re.search(r"(拿|抱|提|牽)著?[^，,]*%s" % re.escape(zh), d):
+                return ""
+            return zh
+    return ""
+
+
 def build_prompt(subject_en, style="toy", head="auto", printable=True):
     """角色描述 (英文) -> 完整提示詞 (正向, 反向)。角色放最前面: Turbo 模型比較重視前面的字。
     動物角色緊接著加上牠的臉型特徵, 並在反向提示詞排除人臉, 免得每種動物都長同一張臉"""

@@ -71,6 +71,9 @@ export const quitApp = () => call("quit_app");
 /** 一個工作做完 (成功、失敗或停止): cb({ id, phase, status, name }) */
 export const onJobDone = (cb) => listen("job_done", cb);
 
+/** 描述裡認得出的動物 (會畫出牠的臉型) => 中文名或 "" */
+export const faceHint = (desc, subject = "") => call("face_hint", { desc, subject });
+
 // ---------- 分頁
 /** 「直接捏塑」分頁 (chibi3d_direct) 的網址 => { url: 網址或 null, why: 還不能用的原因 } */
 export const getDirectTab = () => call("get_direct_tab");

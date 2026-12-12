@@ -8,6 +8,7 @@ import {
   getState, saveSettings, randomCharacter, generate, generateBatch, generateMore, generateVariant, chooseImage,
   makeModel, addBase, stopAll, toggleFavorite, removeWork, exportWork, openFolder, openUrl, chooseOutputFolder,
   chooseVenvFolder, repairEnvironment, finishSetup, checkForUpdate, createReport, setWindowVisible, onJobDone,
+  faceHint,
 } from "./api.js";
 
 // 呼叫 Python 函式: 成功時顯示 okMsg (字串, 或用回傳值組字串的函式), 失敗時顯示 Python 給的錯誤訊息; 最後更新畫面
@@ -241,6 +242,12 @@ function descHint() {
   else if (/[㐀-鿿]/.test(d)) h = S && S.translate_cached ? "中文會先翻成英文（幾秒）" : "中文會先翻成英文（第一次下載翻譯模型約 0.3 GB）";
   else if (!d) h = "空白 = 隨機產生一個角色";
   $("descHint").textContent = h;
+  // 認得出是哪種動物: 告訴使用者會畫出牠的臉型 (打字停 0.3 秒才問一次)
+  clearTimeout(descHint.t);
+  if (!d && !en) return;
+  descHint.t = setTimeout(() => faceHint(d, en).then((zh) => {
+    if (zh && $("txtDesc").value.trim() === d) $("descHint").textContent = `${h}${h ? " · " : ""}🐾 會畫出「${zh}」的臉型`;
+  }).catch(() => {}), 300);
 }
 
 function startGenerate(then3d, lucky = false) {

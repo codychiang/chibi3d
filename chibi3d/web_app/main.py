@@ -914,6 +914,12 @@ def random_character() -> dict:
 
 
 @app.expose
+def face_hint(desc: str = "", subject: str = "") -> str:
+    """描述裡認得出的動物 (會用牠的臉型), 介面提示用; 沒有就回傳空字串"""
+    return prompts.face_hint(desc, subject)
+
+
+@app.expose
 def generate(desc: str = "", subject: str = "", style: str = None, then3d: bool = False) -> str:
     """新作品: 描述 (中英文) 或英文提示詞 -> 概念圖 (then3d: 接著自動轉 3D)。都空白 = 隨機。回傳作品 id"""
     _ready(gen=True, make3d=then3d)
