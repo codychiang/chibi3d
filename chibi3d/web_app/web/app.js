@@ -146,6 +146,7 @@ $("selBaseShape").onchange = (e) => setSetting({ base_shape: e.target.value });
 $("selBaseH").onchange = (e) => setSetting({ base_height: +e.target.value });
 $("chkLoop").onchange = (e) => setSetting({ loop: e.target.checked });
 $("chkPrintable").onchange = (e) => setSetting({ printable: e.target.checked });
+$("chkClean3d").onchange = (e) => setSetting({ clean3d: e.target.checked });
 $("segStyle").onclick = (e) => { const b = e.target.closest("button"); if (b) setSetting({ style: b.dataset.s }); };
 $("segHead").onclick = (e) => { const b = e.target.closest("button"); if (b) setSetting({ head: b.dataset.h }); };
 $("segDev").onclick = (e) => { const b = e.target.closest("button"); if (b) setSetting({ device: b.dataset.d }); };
@@ -348,7 +349,7 @@ function renderSettings() {
       <div class="n">${esc(p.name)}${licTag(p.lic)}<span class="tag sec">約 ${fmtTime(p.sec)}</span></div><div class="d">${esc(p.desc)}${p.lic.ok ? "" : `　⛔ ${esc(p.lic.why)}`}</div></button>`).join("");
   $("chkPick").checked = !!s.auto_pick;
   if (document.activeElement !== $("rngStrength")) { $("rngStrength").value = s.strength; $("strVal").textContent = (+s.strength).toFixed(2); }
-  $("selBaseShape").value = s.base_shape; $("selBaseH").value = String(s.base_height); $("chkLoop").checked = !!s.loop; $("chkPrintable").checked = s.printable !== false;
+  $("selBaseShape").value = s.base_shape; $("selBaseH").value = String(s.base_height); $("chkLoop").checked = !!s.loop; $("chkPrintable").checked = s.printable !== false; $("chkClean3d").checked = s.clean3d !== false;
   $("selBaseH").disabled = s.base_shape === "none";
   $("selMat").value = s.material; $("selInfill").value = String(s.infill);
   if (document.activeElement !== $("txtPrice")) $("txtPrice").value = s.price;
@@ -481,7 +482,7 @@ function renderCenter() {
   showModel(w);
   const r = w && w.result;
   if (!w) setEmpty("還沒有作品", "先產生概念圖");
-  else if (w.status === "running" && w.phase === "3D" && !model) setEmpty("轉成 3D 中…", "完成後會顯示在這裡（可以先看概念圖分頁）", true);
+  else if (w.status === "running" && (w.phase === "3D" || w.phase === "整理") && !model) setEmpty("轉成 3D 中…", "完成後會顯示在這裡（可以先看概念圖分頁）", true);
   else if (!r) setEmpty("這個作品還沒轉成 3D", w.images.length ? "在概念圖分頁選一張，按右下角「選中的圖轉 3D」" : "先產生概念圖");
   else if (model) hideEmpty();
   else setEmpty("載入 3D 模型中…", "", true);
@@ -509,7 +510,7 @@ function renderBusy() {
   const w = S.works.find((x) => x.status === "running");
   $("busy").classList.toggle("hidden", !w);
   if (!w) return;
-  $("busyTitle").textContent = `${{ "3D": "轉成 3D", "底座": "加底座" }[w.phase] || "產生概念圖"} · ${w.progress}% · ${w.msg}`;
+  $("busyTitle").textContent = `${{ "3D": "轉成 3D", "整理": "轉成 3D", "底座": "加底座" }[w.phase] || "產生概念圖"} · ${w.progress}% · ${w.msg}`;
   $("busyBar").style.width = `${w.progress}%`;
   $("busyDetail").textContent = w.detail || "";
   $("busyTime").textContent = `這一步 ${fmtClock(w.step_elapsed)} · 總共 ${fmtClock(w.elapsed)}`;

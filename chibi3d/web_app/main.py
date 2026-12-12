@@ -36,7 +36,8 @@ import worker  # noqa: E402  Python <-> AI 子程序的連線 (run_worker)
 from webrpc import RpcError  # noqa: E402
 
 NO_WINDOW = cc.NO_WINDOW
-WORK_KEYS = ("id", "name", "dir", "desc", "subject", "style", "created", "images", "chosen", "gen", "preset3d", "base", "fav")
+WORK_KEYS = ("id", "name", "dir", "desc", "subject", "style", "created", "images", "chosen", "gen", "preset3d", "base", "fav",
+             "src3d")
 WORK_DIR_RE = re.compile(r"^\d{8}-\d{6}_[a-z0-9_]+$")  # 本程式建立的作品資料夾 (刪除檔案前檢查)
 LOG_DIR = os.path.join(cc.LOCAL_DIR, "logs")  # 每天一個日誌檔, 留 14 天
 REPORT_DIR = os.path.join(cc.LOCAL_DIR, "reports")
@@ -122,7 +123,7 @@ class Studio:
             "strength": p.get("strength", 0.55),
             "base_shape": p.get("base_shape", "round"), "base_height": p.get("base_height", 3),
             "theme": p.get("theme", "all"), "loop": p.get("loop", False), "head": p.get("head", "auto"),
-            "printable": p.get("printable", True),
+            "printable": p.get("printable", True), "clean3d": p.get("clean3d", True),
             "commercial": p.get("commercial", False), "region": p.get("region", "TW"),
             "out": self.cfg.get("out", "") or cc.DEFAULT_OUT,
         }
@@ -132,7 +133,7 @@ class Studio:
             p = self.cfg.setdefault("params", {})
             for k in ("model", "size", "count", "style", "device", "preset3d", "height", "colors",
                       "auto_pick", "batch", "commercial", "region", "infill", "material", "price", "strength",
-                      "base_shape", "base_height", "theme", "loop", "head", "printable"):
+                      "base_shape", "base_height", "theme", "loop", "head", "printable", "clean3d"):
                 if k in s:
                     p[k] = s[k]
             if "steps" in s:  # 每個模型各自記住步數
@@ -204,9 +205,17 @@ class Studio:
         i = w.get("chosen")
         return imgs[i]["path"] if isinstance(i, int) and 0 <= i < len(imgs) else None
 
+    def image_3d(self, w):
+        """真正拿去轉 3D 的圖: 選中那張整理過 (prep3d) 就是 *_clean.png, 不然就是原圖"""
+        img = self.chosen_image(w)
+        s3 = w.get("src3d") or {}
+        if img and s3.get("from") == img and s3.get("path") and os.path.isfile(s3["path"]):
+            return s3["path"]
+        return img
+
     def _refresh_result(self, w):
         """選中那張圖的 3D 結果 (img2print 存在預覽資料夾的 *_result.json)"""
-        p = self.chosen_image(w)
+        p = self.image_3d(w)
         r = cc.sidecar_result(p) if p else None
         w["result"] = r if cc.result_usable(r) else None
 
@@ -280,8 +289,10 @@ class Studio:
             d = w["dir"]
             if os.path.isdir(d) and not WORK_DIR_RE.match(os.path.basename(d)):
                 return False, "這個資料夾不是本程式建立的，只從清單移除，不刪檔案"
-            for im in w.get("images") or []:
-                for f in glob.glob(os.path.join(progress_state.preview_dir(), progress_state.name_key(im["path"]) + "_*")):
+            srcs = [im["path"] for im in w.get("images") or []]
+            srcs += [os.path.splitext(p)[0] + "_clean.png" for p in srcs]  # 轉 3D 前整理過的圖也有自己的預覽快取
+            for src in srcs:
+                for f in glob.glob(os.path.join(progress_state.preview_dir(), progress_state.name_key(src) + "_*")):
                     try:
                         os.remove(f)
                     except OSError:
@@ -452,8 +463,9 @@ class Studio:
             p.terminate()
             self.log("已要求停止…")
 
-    def _run_job(self, w, phase, cmd):
-        """跑一個 AI 子程序 (core/worker.run_worker), 進度寫進作品狀態。成功回傳它的結果, 失敗或停止回傳 None"""
+    def _run_job(self, w, phase, cmd, quiet=False):
+        """跑一個 AI 子程序 (core/worker.run_worker), 進度寫進作品狀態。成功回傳它的結果, 失敗或停止回傳 None。
+        quiet: 只是前置步驟 (例如轉 3D 前的整理), 成功時不通知「工作完成」"""
         self.current = w["id"]
         w.update(status="running", phase=phase, progress=1, msg="啟動中…", detail="啟動程式、載入套件…",
                  t0=time.time(), step_t0=time.time(), upd_t=time.time(), act=None, act_t=0, dl=False, reuse=False,
@@ -505,6 +517,8 @@ class Studio:
                 self.log(f"!! 失敗：{e}" + (f"\n!! 建議：{e.fix}" if e.fix else ""))
         finally:
             self.proc = None
+        if quiet and w["status"] != "idle":  # 前置步驟: 成功或失敗 (失敗會改用原圖繼續) 都不通知; 按停止才通知
+            return result
         self.last_end = {"name": w.get("desc") or w["name"], "status": w["status"], "t": time.time()}
         self.emit("job_done", {"id": w["id"], "phase": phase, "status": w["status"], "name": w.get("desc") or w["name"]})
         return result
@@ -561,7 +575,18 @@ class Studio:
             return
         w["result"] = None
         self.log(f"\n===== 轉成 3D：{os.path.basename(img)} =====")
-        cmd = [cc.venv_python(self.cfg["venv"]), "-u", cc.WORKER_3D, img, "--out", w["dir"], "--height",
+        src = img
+        if s["clean3d"]:  # 先整理概念圖: 拿掉旁邊多的角色和雜物、主角置中 (幾秒)
+            pr = self._run_job(w, "整理", [cc.venv_python(self.cfg["venv"]), "-u", cc.PREP_WORKER, img], quiet=True)
+            if pr and os.path.isfile(pr.get("path", "")):
+                src = pr["path"]
+            elif w.get("status") == "idle":  # 按了停止
+                self.save()
+                return
+            else:
+                self.log("  · 整理概念圖失敗，改用原圖轉 3D")
+        w["src3d"] = {"from": img, "path": src} if src != img else None
+        cmd = [cc.venv_python(self.cfg["venv"]), "-u", cc.WORKER_3D, src, "--out", w["dir"], "--height",
                str(s["height"]), "--colors", str(s["colors"]), "--thumb", "300"] + cc.PRESETS_3D[s["preset3d"]][2]
         if s["device"] == "cpu":
             cmd.append("--cpu")
@@ -724,7 +749,7 @@ class Studio:
     def run_base(self, w):
         """3D 後處理: 加底座 / 掛環 (core/addbase.py, 讀 img2print 的快取, 幾十秒)"""
         s = self.settings()
-        img = self.chosen_image(w)
+        img = self.image_3d(w)  # img2print 的快取是用「真正轉 3D 的那張圖」命名的
         if not img or not w.get("result"):
             w.update(status="error", msg="要先轉成 3D 才能加底座")
             return

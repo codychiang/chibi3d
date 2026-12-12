@@ -261,15 +261,15 @@ def main():
     # CLIP 只讀前 75 個 token: 太長就從最不重要的段落拿掉 (畫質 -> 列印友善 -> 頭型 -> 風格 -> 臉型)
     tok = getattr(pipe, "tokenizer", None)
     limit = (tok.model_max_length - 2) if tok is not None else 75
-    count = (lambda s: len(tok(s).input_ids) - 2) if tok is not None else (lambda s: 0)
-    pos, dropped = prompts.fit_parts(parts, count, limit)
-    tokens = count(pos)
+    ntok = (lambda s: len(tok(s).input_ids) - 2) if tok is not None else (lambda s: 0)
+    pos, dropped = prompts.fit_parts(parts, ntok, limit)
+    tokens = ntok(pos)
     say(f"  提示詞（{tokens}/{limit} token）：{pos}")
     if dropped:
         say(f"  ⚠ 提示詞太長，省略了：{' / '.join(dropped)}")
     if tokens > limit:
         say("  ⚠ 角色描述本身就超過上限，後面的字會被模型忽略；請把描述寫短一點")
-    if m["negative"] and tok is not None and count(neg) > limit:  # 反向提示詞: 截掉後面的通用項 (重要的在前面)
+    if m["negative"] and tok is not None and ntok(neg) > limit:  # 反向提示詞: 截掉後面的通用項 (重要的在前面)
         neg = tok.decode(tok(neg).input_ids[1:limit + 1]).rsplit(",", 1)[0]
     init = None
     strength = max(0.2, min(0.9, a.strength))
@@ -284,7 +284,8 @@ def main():
     session = None
     if not a.no_score:
         detail("【載入】評分用的去背模型…")
-        session = models.download_rembg(report=detail)
+        import prep3d  # 評分只要粗略輪廓: 用小型去背模型 (CPU 約 1 秒; 預設的 BRIA 要 45 秒以上)
+        session = prep3d.mask_session(report=detail)
 
     run_steps = max(1, int(steps * strength)) if init is not None else steps
     step(4, f"以 {os.path.basename(a.init_image)} 為基礎變化 {count} 張 (變化程度 {strength:.2f})" if init is not None

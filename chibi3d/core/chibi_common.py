@@ -28,6 +28,7 @@ DIRECT_MAIN = os.path.normpath(os.path.join(APP_DIR, "..", "chibi3d_direct", "we
 GEN_WORKER = os.path.join(CORE_DIR, "chibi_gen.py")  # 文字 -> Q 版概念圖 (venv)
 WORKER_3D = os.path.join(IMG_CORE, "img2print.py")  # 圖 -> 3D 列印模型 (venv, imgTo3d)
 BASE_WORKER = os.path.join(CORE_DIR, "addbase.py")  # 3D 後處理: 加底座 (venv)
+PREP_WORKER = os.path.join(CORE_DIR, "prep3d.py")  # 轉 3D 前整理概念圖: 只留主角、置中 (venv)
 
 sys.path.insert(0, IMG_CORE)
 import app_common as img_common  # noqa: E402  imgTo3d/core/app_common.py
