@@ -196,6 +196,7 @@ def main():
     ap.add_argument("--prompt", default="", help="英文角色描述 (有給就不翻譯)")
     ap.add_argument("--style", default="toy", choices=list(prompts.STYLES))
     ap.add_argument("--head", default="auto", choices=list(prompts.HEADS), help="頭型; auto = 依動物種類")
+    ap.add_argument("--no-printable", action="store_true", help="不加「列印友善」(粗手腳、姿勢緊湊)")
     ap.add_argument("--model", default="sd-turbo", choices=list(cc.T2I))
     ap.add_argument("--steps", type=int, default=None)
     ap.add_argument("--size", type=int, default=512)
@@ -242,12 +243,24 @@ def main():
         r = prompts.random_character()
         subject = r["en"]
         say(f"  沒有描述，隨機產生：{r['zh']}")
-    pos, neg = prompts.build_prompt(subject, a.style, a.head)
-    say(f"  提示詞：{pos}")
+    printable = not a.no_printable
+    parts = prompts.prompt_parts(subject, a.style, a.head, printable)
+    neg = prompts.negative_for(subject, printable)
     name = a.name or prompts.slug(subject)
 
     step(3, f"載入生圖模型 {m['name']} ({'GPU' if use_cuda else 'CPU'})")
     pipe, offload = load_pipe(a.model, use_cuda, vram_gb)
+    # CLIP 只讀前 75 個 token: 太長就從最不重要的段落拿掉 (畫質 -> 列印友善 -> 頭型 -> 風格 -> 臉型)
+    tok = getattr(pipe, "tokenizer", None)
+    limit = (tok.model_max_length - 2) if tok is not None else 75
+    count = (lambda s: len(tok(s).input_ids) - 2) if tok is not None else (lambda s: 0)
+    pos, dropped = prompts.fit_parts(parts, count, limit)
+    tokens = count(pos)
+    say(f"  提示詞（{tokens}/{limit} token）：{pos}")
+    if dropped:
+        say(f"  ⚠ 提示詞太長，省略了：{' / '.join(dropped)}")
+    if tokens > limit:
+        say("  ⚠ 角色描述本身就超過上限，後面的字會被模型忽略；請把描述寫短一點")
     init = None
     strength = max(0.2, min(0.9, a.strength))
     if a.init_image:  # img2img: 共用同一組模型, 不用重新載入
@@ -310,7 +323,8 @@ def main():
         report_image(images[-1])
 
     info = {"desc": a.desc, "subject": subject, "prompt": pos, "negative": neg if m["negative"] else "",
-            "model": a.model, "steps": steps, "size": a.size, "style": a.style, "head": a.head, "seed": seed,
+            "model": a.model, "steps": steps, "size": a.size, "style": a.style, "head": a.head, "printable": printable, "seed": seed,
+            "tokens": tokens, "token_limit": limit, "dropped": dropped,
             "device": "gpu" if use_cuda else "cpu", "translated": translated, "images": images, "sec": round(time.time() - t0, 1)}
     with open(os.path.join(a.out, f"{name}_prompt_{a.start_index}.json"), "w", encoding="utf-8") as f:
         json.dump(info, f, ensure_ascii=False, indent=1)

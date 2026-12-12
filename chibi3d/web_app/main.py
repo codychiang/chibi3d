@@ -122,6 +122,7 @@ class Studio:
             "strength": p.get("strength", 0.55),
             "base_shape": p.get("base_shape", "round"), "base_height": p.get("base_height", 3),
             "theme": p.get("theme", "all"), "loop": p.get("loop", False), "head": p.get("head", "auto"),
+            "printable": p.get("printable", True),
             "commercial": p.get("commercial", False), "region": p.get("region", "TW"),
             "out": self.cfg.get("out", "") or cc.DEFAULT_OUT,
         }
@@ -131,7 +132,7 @@ class Studio:
             p = self.cfg.setdefault("params", {})
             for k in ("model", "size", "count", "style", "device", "preset3d", "height", "colors",
                       "auto_pick", "batch", "commercial", "region", "infill", "material", "price", "strength",
-                      "base_shape", "base_height", "theme", "loop", "head"):
+                      "base_shape", "base_height", "theme", "loop", "head", "printable"):
                 if k in s:
                     p[k] = s[k]
             if "steps" in s:  # 每個模型各自記住步數
@@ -522,7 +523,7 @@ class Studio:
         cmd = [cc.venv_python(self.cfg["venv"]), "-u", cc.GEN_WORKER, "--out", w["dir"], "--name", w["name"],
                "--model", s["model"], "--steps", str(self.steps_for(s["model"])), "--size", str(s["size"]),
                "--count", str(s["count"]), "--style", w.get("style") or s["style"], "--head", s["head"],
-               "--device", s["device"],
+               "--device", s["device"]] + ([] if s["printable"] else ["--no-printable"]) + [
                "--start-index", str(start + 1)]
         cmd += ["--prompt", w["subject"]] if w.get("subject") else ["--desc", w["desc"]]
         if init and os.path.isfile(init):  # 以這張為基礎變化
@@ -531,7 +532,7 @@ class Studio:
         if r:
             w["subject"] = r.get("subject") or w.get("subject")
             w["gen"] = {k: r.get(k) for k in ("prompt", "negative", "model", "steps", "size", "seed", "device", "sec",
-                                              "translated")}
+                                              "translated", "head", "printable", "tokens", "token_limit", "dropped")}
             w["msg"] = f"已產生 {len(w['images'])} 張概念圖" + ("" if then3d else "，選一張轉成 3D")
             if start == 0 and w["name"] == "chibi" and w.get("subject"):
                 self._rename(w, prompts.slug(w["subject"]))

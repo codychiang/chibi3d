@@ -145,6 +145,7 @@ $("btnBaseView").onclick = () => { showBase = !showBase; loadedKey = ""; renderC
 $("selBaseShape").onchange = (e) => setSetting({ base_shape: e.target.value });
 $("selBaseH").onchange = (e) => setSetting({ base_height: +e.target.value });
 $("chkLoop").onchange = (e) => setSetting({ loop: e.target.checked });
+$("chkPrintable").onchange = (e) => setSetting({ printable: e.target.checked });
 $("segStyle").onclick = (e) => { const b = e.target.closest("button"); if (b) setSetting({ style: b.dataset.s }); };
 $("segHead").onclick = (e) => { const b = e.target.closest("button"); if (b) setSetting({ head: b.dataset.h }); };
 $("segDev").onclick = (e) => { const b = e.target.closest("button"); if (b) setSetting({ device: b.dataset.d }); };
@@ -247,6 +248,19 @@ function startGenerate(then3d, lucky = false) {
 $("btnGo3d").onclick = () => startGenerate(true);
 $("btnGen").onclick = () => startGenerate(false);
 $("btnLucky").onclick = () => startGenerate(true, true);
+// Ctrl+Enter: 在描述框裡直接「一鍵生成 Q 版 3D」(Shift 一起按 = 只產生概念圖)
+$("txtDesc").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); startGenerate(!e.shiftKey); }
+});
+// 在兩個分頁的外殼 (shell.html) 裡: 描述可以交給「直接捏塑」分頁
+if (window.parent !== window) {
+  $("btnToDirect").classList.remove("hidden");
+  $("btnToDirect").onclick = () => {
+    const text = $("txtDesc").value.trim();
+    if (!text) return toast("先寫一段描述");
+    window.parent.postMessage({ type: "chibi3d:to-direct", text }, location.origin);
+  };
+}
 $("btnMake3d").onclick = () => act(makeModel(selId));
 $("btnMore").onclick = () => { tab = "img"; act(generateMore(selId)); };
 $("btnStop").onclick = () => act(stopAll());
@@ -332,7 +346,7 @@ function renderSettings() {
       <div class="n">${esc(p.name)}${licTag(p.lic)}<span class="tag sec">約 ${fmtTime(p.sec)}</span></div><div class="d">${esc(p.desc)}${p.lic.ok ? "" : `　⛔ ${esc(p.lic.why)}`}</div></button>`).join("");
   $("chkPick").checked = !!s.auto_pick;
   if (document.activeElement !== $("rngStrength")) { $("rngStrength").value = s.strength; $("strVal").textContent = (+s.strength).toFixed(2); }
-  $("selBaseShape").value = s.base_shape; $("selBaseH").value = String(s.base_height); $("chkLoop").checked = !!s.loop;
+  $("selBaseShape").value = s.base_shape; $("selBaseH").value = String(s.base_height); $("chkLoop").checked = !!s.loop; $("chkPrintable").checked = s.printable !== false;
   $("selBaseH").disabled = s.base_shape === "none";
   $("selMat").value = s.material; $("selInfill").value = String(s.infill);
   if (document.activeElement !== $("txtPrice")) $("txtPrice").value = s.price;
@@ -453,7 +467,10 @@ function renderCenter() {
     const g = w && w.gen;
     $("prompt").classList.toggle("hidden", !g);
     if (g && changed("prompt", w.id, g))
-      $("prompt").innerHTML = `<b>提示詞</b>　${esc(g.prompt)}<br><b>模型</b> ${esc(g.model)} · ${g.steps} 步 · ${g.size}px · seed ${g.seed} · ${g.device === "cpu" ? "CPU" : "GPU"} · ${g.sec} 秒`;
+      $("prompt").innerHTML = `<b>提示詞</b>${g.tokens ? ` <span class="${g.tokens > g.token_limit ? "warn" : "muted"}">${g.tokens}/${g.token_limit} token</span>` : ""}　${esc(g.prompt)}<br>`
+        + (g.dropped && g.dropped.length ? `<span class="warn">⚠ 太長，省略了：${esc(g.dropped.join("、"))}</span><br>` : "")
+        + (g.tokens > g.token_limit ? `<span class="warn">⚠ 角色描述超過模型上限，後面的字被忽略了，請寫短一點</span><br>` : "")
+        + `<b>模型</b> ${esc(g.model)} · ${g.steps} 步 · ${g.size}px · seed ${g.seed} · ${g.device === "cpu" ? "CPU" : "GPU"} · ${g.sec} 秒`;
     return;
   }
   // 3D 分頁

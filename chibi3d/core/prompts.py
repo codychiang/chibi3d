@@ -256,16 +256,51 @@ def animal_face(subject_en):
     return ""
 
 
-def build_prompt(subject_en, style="toy", head="auto"):
-    """角色描述 (英文) -> 完整提示詞 (正向, 反向)。角色放最前面: Turbo 模型比較重視前面的字。
-    動物角色緊接著加上牠的臉型特徵, 並在反向提示詞排除人臉, 免得每種動物都長同一張臉"""
-    s = STYLES.get(style, STYLES["toy"])[1]
+# 列印友善: 細長的腳、尾巴、配件印出來容易斷, 也容易被 3D 模型做成細棒子
+PRINTABLE = "thick sturdy legs, chunky limbs, compact pose"
+PRINTABLE_NEG = "thin legs, thin limbs, long thin tail, spindly"
+
+
+def prompt_parts(subject_en, style="toy", head="auto", printable=True):
+    """提示詞拆成幾段: [(重要度, 文字)], 依出現順序排。重要度越小越重要。
+    CLIP 只讀前 75 個 token, 太長時生圖程式會從最不重要的開始拿掉 (fit_parts), 其餘順序不變"""
     subject_en = re.sub(r"\s+", " ", (subject_en or "").strip().strip(",.")) or "a cute animal"
     face = animal_face(subject_en)
     shape = HEADS.get(head, HEADS["auto"])[1]
-    extra = ", ".join(x for x in (face, shape) if x)
-    neg = NEGATIVE + (", human face, human nose, human ears, hair" if face else "")
-    return f"{subject_en}, {extra + ', ' if extra else ''}{CHIBI}, {s}, {QUALITY}", neg
+    parts = [(0, subject_en), (2, face), (4, shape), (1, CHIBI), (5, PRINTABLE if printable else ""),
+             (3, STYLES.get(style, STYLES["toy"])[1]), (6, QUALITY)]
+    return [(p, x) for p, x in parts if x]
+
+
+def negative_for(subject_en, printable=True):
+    neg = NEGATIVE
+    if animal_face(subject_en):
+        neg += ", human face, human nose, human ears, hair"
+    if printable:
+        neg += ", " + PRINTABLE_NEG
+    return neg
+
+
+def join_parts(parts):
+    return ", ".join(x for _, x in parts)
+
+
+def fit_parts(parts, count, limit=75):
+    """count(文字) -> token 數。超過 limit 就從最不重要的段落開始拿掉。回傳 (提示詞, 拿掉的段落清單)"""
+    keep, dropped = list(parts), []
+    while count(join_parts(keep)) > limit and len(keep) > 1:
+        worst = max(keep, key=lambda p: p[0])
+        if worst[0] == 0:
+            break
+        keep.remove(worst)
+        dropped.append(worst[1])
+    return join_parts(keep), dropped
+
+
+def build_prompt(subject_en, style="toy", head="auto", printable=True):
+    """角色描述 (英文) -> 完整提示詞 (正向, 反向)。角色放最前面: Turbo 模型比較重視前面的字。
+    動物角色緊接著加上牠的臉型特徵, 並在反向提示詞排除人臉, 免得每種動物都長同一張臉"""
+    return join_parts(prompt_parts(subject_en, style, head, printable)), negative_for(subject_en, printable)
 
 
 def slug(text, n=4):

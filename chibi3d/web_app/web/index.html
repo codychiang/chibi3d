@@ -74,8 +74,10 @@
           <select id="selHistory" class="history" title="最近用過的描述"><option value="">🕘 最近</option></select>
         </div>
         <div class="hint" id="descHint"></div>
+        <button id="btnToDirect" class="link hidden" title="不經過 2D 圖，用程式直接捏出可拆件公仔">🧱 這段描述改用「直接捏塑」做 →</button>
         <div class="field"><label>風格</label><div class="seg small" id="segStyle"></div></div>
         <div class="field"><label title="動物角色：自動 = 依動物種類畫出牠的臉（豬鼻、狐狸尖嘴、鳥嘴…）">頭型</label><div class="seg small" id="segHead"></div></div>
+        <label class="switch"><input type="checkbox" id="chkPrintable"><span></span>列印友善（粗壯手腳、姿勢緊湊，不容易斷）</label>
         <details class="adv" id="advPrompt">
           <summary>英文提示詞（進階）</summary>
           <input id="txtSubject" placeholder="直接寫英文角色描述，就不用翻譯">

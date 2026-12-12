@@ -69,6 +69,15 @@ async function loadDirect() {
   if (!info.why || info.why.endsWith("…")) setTimeout(loadDirect, 700);
 }
 loadDirect();
+
+// 「AI 生圖」分頁按「改用直接捏塑」: 切過去並把描述填進它的描述框
+window.addEventListener("message", (e) => {
+  if (e.origin !== location.origin || !e.data || e.data.type !== "chibi3d:to-direct") return;
+  const f = document.getElementById("page-direct");
+  if (f.tagName !== "IFRAME") return;  // 還沒啟動好
+  show("direct");
+  f.contentWindow.postMessage({ type: "chibi3d:describe", text: e.data.text }, new URL(f.src).origin);
+});
 </script>
 </body>
 </html>
