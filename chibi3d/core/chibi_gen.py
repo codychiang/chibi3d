@@ -205,6 +205,8 @@ def main():
     ap.add_argument("--style", default="toy", choices=list(prompts.STYLES))
     ap.add_argument("--head", default="auto", choices=list(prompts.HEADS), help="頭型; auto = 依動物種類")
     ap.add_argument("--no-printable", action="store_true", help="不加「列印友善」(粗手腳、姿勢緊湊)")
+    ap.add_argument("--animal", default="natural", choices=list(prompts.ANIMAL_STYLES),
+                    help="動物的姿態: natural = 真的動物 (四隻腳、斜前方), anthro = 擬人 (兩腳站立)")
     ap.add_argument("--model", default="sd-turbo", choices=list(cc.T2I))
     ap.add_argument("--steps", type=int, default=None)
     ap.add_argument("--size", type=int, default=512)
@@ -248,12 +250,12 @@ def main():
             translated = True
             say(f"  翻譯：{a.desc} -> {subject}")
     if not subject:
-        r = prompts.random_character()
+        r = prompts.random_character(animal=a.animal)
         subject = r["en"]
         say(f"  沒有描述，隨機產生：{r['zh']}")
     printable = not a.no_printable
-    parts = prompts.prompt_parts(subject, a.style, a.head, printable)
-    neg = prompts.negative_for(subject, printable)
+    parts = prompts.prompt_parts(subject, a.style, a.head, printable, a.animal)
+    neg = prompts.negative_for(subject, printable, a.animal)
     name = a.name or prompts.slug(subject)
 
     step(3, f"載入生圖模型 {m['name']} ({'GPU' if use_cuda else 'CPU'})")
@@ -334,7 +336,7 @@ def main():
         report_image(images[-1])
 
     info = {"desc": a.desc, "subject": subject, "prompt": pos, "negative": neg if m["negative"] else "",
-            "model": a.model, "steps": steps, "size": a.size, "style": a.style, "head": a.head, "printable": printable, "seed": seed,
+            "model": a.model, "steps": steps, "size": a.size, "style": a.style, "head": a.head, "printable": printable, "animal": a.animal, "seed": seed,
             "tokens": tokens, "token_limit": limit, "dropped": dropped,
             "device": "gpu" if use_cuda else "cpu", "translated": translated, "images": images, "sec": round(time.time() - t0, 1)}
     with open(os.path.join(a.out, f"{name}_prompt_{a.start_index}.json"), "w", encoding="utf-8") as f:

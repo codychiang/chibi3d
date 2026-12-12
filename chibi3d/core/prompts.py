@@ -64,6 +64,13 @@ STYLES = {
 # 注意: CLIP 文字編碼器只讀前 75 個 token, 後面的字會被直接丟掉。
 # 所以固定部分要短 (約 30 token), 把位置留給角色和臉型; 角色放最前面。
 CHIBI = "chibi, big head, tiny body, full body, front view, solo, plain white background"
+# 動物 (自然姿態): 不要「小身體、站立、正面」, 那會畫成兩腳站的人形 + 尾巴; 斜前方 3/4 視角看得出厚度, 轉 3D 才不會扁
+CHIBI_ANIMAL = "chibi, big head, round chubby body, on all fours, full body, three-quarter view, solo, plain white background"
+# 沒有四隻腳的 (鳥、海洋生物、海豹): 不要 on all fours
+CHIBI_CREATURE = "chibi, big head, round chubby body, full body, three-quarter view, solo, plain white background"
+_NO_FOUR_LEGS = r"penguin|owl|duck|duckling|chick|chicken|hen|bird|parrot|shark|whale|dolphin|fish|octopus|squid|seal|walrus"
+# 動物姿態: natural = 真的動物 (四隻腳、坐 / 站 / 趴); anthro = 擬人 (兩腳站立、穿衣服、拿東西)
+ANIMAL_STYLES = {"natural": ("自然（四隻腳）", ""), "anthro": ("擬人（站立）", "")}
 QUALITY = "high quality"
 # 反向提示詞: 只有用 guidance 的模型 (DreamShaper) 會讀; Turbo 模型 guidance = 0, 完全不看反向提示詞。
 # 同樣只讀前 75 個 token, 所以重要的放前面 (negative_for 會把角色專屬的排除項放在最前面)
@@ -148,13 +155,42 @@ FUR_COLORS = {
 }
 
 
-def random_character(rng=None, theme="all"):
-    """回傳 {"zh": 中文描述, "en": 英文描述}; theme: THEMES 的 key"""
+# 自然姿態的動物: 動物的姿勢, 和不用手的配件 / 衣物 (拿東西、揮手會讓它變成兩腳站的人形)
+ANIMAL_POSES = [("坐著", "sitting"), ("四腳站著", "standing"), ("趴著", "lying down"), ("歪著頭", "tilting its head")]
+_HANDS = ("拿", "抱", "提", "雙", "揮", "比", "叉")
+ANIMAL_WEAR = [("雨衣", "raincoat"), ("毛衣", "knitted sweater"), ("連帽衣", "hoodie"), ("斗篷", "cape"),
+               ("圍兜", "bib")]
+
+
+def _natural_character(r, t, sub):
+    """自然姿態的動物: 「戴著草帽的三花Q版貓咪，坐著，眨眼」"""
+    accs = [a for a in t.get("accessories", ACCESSORIES) if not a[0].startswith(_HANDS)] or \
+        [a for a in ACCESSORIES if not a[0].startswith(_HANDS)]
+    acc, pose, expr, col = r.choice(accs), r.choice(ANIMAL_POSES), r.choice(EXPRESSIONS), r.choice(t.get("colors", COLORS))
+    fur = r.choice(FUR_COLORS[sub[1]]) if sub[1] in FUR_COLORS and r.random() < 0.6 else None
+    name_zh = f"{fur[0] if fur else ''}Q版{sub[0]}"
+    name_en = f"{fur[1] + ' ' if fur else ''}{sub[1]}"
+    if r.random() < 0.4:  # 有時候穿一件衣服 (動物也穿得下的)
+        wear = r.choice(ANIMAL_WEAR)
+        zh = f"穿著{col[0]}{wear[0]}、{acc[0]}的{name_zh}，{pose[0]}，{expr[0]}"
+        en_wear = f" wearing a {col[1]} {wear[1]},"
+    else:
+        zh = f"{acc[0]}的{name_zh}，{pose[0]}，{expr[0]}"
+        en_wear = ""
+    art = "an" if name_en[0] in "aeiou" else "a"
+    en = f"{art} {name_en}{en_wear} {acc[1]}, {pose[1]}, {expr[1]}"
+    return {"zh": zh, "en": re.sub(r"\s+", " ", en)}
+
+
+def random_character(rng=None, theme="all", animal="natural"):
+    """回傳 {"zh": 中文描述, "en": 英文描述}; theme: THEMES 的 key; animal: natural / anthro (動物的姿態)"""
     r = rng or random.Random()
     t = THEMES.get(theme) or THEMES["all"]
     sub, out, col, acc, pose = (r.choice(t.get("subjects", SUBJECTS)), r.choice(t.get("outfits", OUTFITS)),
                                 r.choice(t.get("colors", COLORS)), r.choice(t.get("accessories", ACCESSORIES)),
                                 r.choice(POSES))
+    if animal == "natural" and animal_face(sub[1]):
+        return _natural_character(r, t, sub)
     if acc[0][:1] in "拿抱提雙":  # 配件要用手: 姿勢就不要再用手 (不然「拿著劍 + 雙手叉腰」畫不出來)
         pose = r.choice([p for p in POSES if p[0] in ("開心地站著", "微笑站好", "害羞地站著")])
     expr = r.choice(EXPRESSIONS)
@@ -322,23 +358,43 @@ def animal_face(subject_en):
 
 # 列印友善: 細長的腳、尾巴、配件印出來容易斷, 也容易被 3D 模型做成細棒子
 PRINTABLE = "thick sturdy legs, chunky limbs, compact pose"
+PRINTABLE_ANIMAL = "thick short legs, compact pose"
 PRINTABLE_NEG = "thin legs, spindly limbs"
 
 
-def prompt_parts(subject_en, style="toy", head="auto", printable=True):
+def is_natural_animal(subject_en, animal="natural"):
+    """自然姿態的動物: 是動物, 選了 natural, 而且描述沒有要它做人的動作 (拿東西、揮手…)"""
+    if animal != "natural" or not animal_face(subject_en):
+        return False
+    return not re.search(r"\b(holding|holds|hugging|waving|peace sign|hands on hips|riding|carrying)\b",
+                         (subject_en or "").lower())
+
+
+def prompt_parts(subject_en, style="toy", head="auto", printable=True, animal="natural"):
     """提示詞拆成幾段: [(重要度, 文字)], 依出現順序排。重要度越小越重要。
     CLIP 只讀前 75 個 token, 太長時生圖程式會從最不重要的開始拿掉 (fit_parts), 其餘順序不變"""
     subject_en = re.sub(r"\s+", " ", (subject_en or "").strip().strip(",.")) or "a cute animal"
     face = animal_face(subject_en)
     shape = HEADS.get(head, HEADS["auto"])[1]
-    parts = [(0, subject_en), (2, face), (4, shape), (1, CHIBI), (5, PRINTABLE if printable else ""),
-             (3, STYLES.get(style, STYLES["toy"])[1]), (6, QUALITY)]
+    natural = is_natural_animal(subject_en, animal)
+    style_txt = STYLES.get(style, STYLES["toy"])[1]
+    if natural:
+        # 自然姿態的動物本來就是動物臉, 臉型描述放最後 (太長時先拿掉); 風格提前: 不然常畫成平面插畫, 轉 3D 會扁
+        head_word = re.split(r"\b(?:wearing|wears|in|with|holding)\b|,", subject_en.lower())[0]
+        body = CHIBI_CREATURE if re.search(r"\b(?:%s)s?\b" % _NO_FOUR_LEGS, head_word) else CHIBI_ANIMAL
+        parts = [(0, subject_en), (1, body), (2, style_txt), (4, shape),
+                 (3, PRINTABLE_ANIMAL if printable else ""), (6, face), (5, QUALITY)]
+    else:
+        parts = [(0, subject_en), (2, face), (4, shape), (1, CHIBI), (5, PRINTABLE if printable else ""),
+                 (3, style_txt), (6, QUALITY)]
     return [(p, x) for p, x in parts if x]
 
 
-def negative_for(subject_en, printable=True):
+def negative_for(subject_en, printable=True, animal="natural"):
     """角色專屬的排除項放前面 (超過 75 token 時被截掉的是後面的通用項)"""
     first = []
+    if is_natural_animal(subject_en, animal):
+        first.append("anthropomorphic, standing on two legs, human body")
     if animal_face(subject_en):
         first.append("human face, human ears, hair")
     if printable:
@@ -383,10 +439,10 @@ def face_hint(desc="", subject_en=""):
     return ""
 
 
-def build_prompt(subject_en, style="toy", head="auto", printable=True):
+def build_prompt(subject_en, style="toy", head="auto", printable=True, animal="natural"):
     """角色描述 (英文) -> 完整提示詞 (正向, 反向)。角色放最前面: Turbo 模型比較重視前面的字。
     動物角色緊接著加上牠的臉型特徵, 並在反向提示詞排除人臉, 免得每種動物都長同一張臉"""
-    return join_parts(prompt_parts(subject_en, style, head, printable)), negative_for(subject_en, printable)
+    return join_parts(prompt_parts(subject_en, style, head, printable, animal)), negative_for(subject_en, printable, animal)
 
 
 def slug(text, n=4):

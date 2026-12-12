@@ -150,6 +150,7 @@ $("chkPrintable").onchange = (e) => setSetting({ printable: e.target.checked });
 $("chkClean3d").onchange = (e) => setSetting({ clean3d: e.target.checked });
 $("segStyle").onclick = (e) => { const b = e.target.closest("button"); if (b) setSetting({ style: b.dataset.s }); };
 $("segHead").onclick = (e) => { const b = e.target.closest("button"); if (b) setSetting({ head: b.dataset.h }); };
+$("segAnimal").onclick = (e) => { const b = e.target.closest("button"); if (b) setSetting({ animal: b.dataset.a }); };
 $("segDev").onclick = (e) => { const b = e.target.closest("button"); if (b) setSetting({ device: b.dataset.d }); };
 $("models").onclick = (e) => {
   const b = e.target.closest(".card"); if (!b) return;
@@ -335,6 +336,8 @@ function renderSettings() {
   const s = S.settings;
   if (changed("styles", S.styles, s.style))
     $("segStyle").innerHTML = S.styles.map((x) => `<button data-s="${x.key}" class="${x.key === s.style ? "on" : ""}">${esc(x.name)}</button>`).join("");
+  if (changed("animals", S.animals, s.animal))
+    $("segAnimal").innerHTML = (S.animals || []).map((x) => `<button data-a="${x.key}" class="${x.key === s.animal ? "on" : ""}">${esc(x.name)}</button>`).join("");
   if (changed("heads", S.heads, s.head))
     $("segHead").innerHTML = (S.heads || []).map((x) => `<button data-h="${x.key}" class="${x.key === s.head ? "on" : ""}">${esc(x.name)}</button>`).join("");
   [...$("segDev").children].forEach((b) => b.classList.toggle("on", b.dataset.d === s.device));

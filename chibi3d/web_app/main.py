@@ -124,6 +124,7 @@ class Studio:
             "base_shape": p.get("base_shape", "round"), "base_height": p.get("base_height", 3),
             "theme": p.get("theme", "all"), "loop": p.get("loop", False), "head": p.get("head", "auto"),
             "printable": p.get("printable", True), "clean3d": p.get("clean3d", True),
+            "animal": p.get("animal", "natural"),
             "commercial": p.get("commercial", False), "region": p.get("region", "TW"),
             "out": self.cfg.get("out", "") or cc.DEFAULT_OUT,
         }
@@ -133,7 +134,7 @@ class Studio:
             p = self.cfg.setdefault("params", {})
             for k in ("model", "size", "count", "style", "device", "preset3d", "height", "colors",
                       "auto_pick", "batch", "commercial", "region", "infill", "material", "price", "strength",
-                      "base_shape", "base_height", "theme", "loop", "head", "printable", "clean3d"):
+                      "base_shape", "base_height", "theme", "loop", "head", "printable", "clean3d", "animal"):
                 if k in s:
                     p[k] = s[k]
             if "steps" in s:  # 每個模型各自記住步數
@@ -536,7 +537,7 @@ class Studio:
         self.log(f"\n===== 產生概念圖：{w['desc'] or w['subject']} =====")
         cmd = [cc.venv_python(self.cfg["venv"]), "-u", cc.GEN_WORKER, "--out", w["dir"], "--name", w["name"],
                "--model", s["model"], "--steps", str(self.steps_for(s["model"])), "--size", str(s["size"]),
-               "--count", str(s["count"]), "--style", w.get("style") or s["style"], "--head", s["head"],
+               "--count", str(s["count"]), "--style", w.get("style") or s["style"], "--head", s["head"], "--animal", s["animal"],
                "--device", s["device"]] + ([] if s["printable"] else ["--no-printable"]) + [
                "--start-index", str(start + 1)]
         cmd += ["--prompt", w["subject"]] if w.get("subject") else ["--desc", w["desc"]]
@@ -819,6 +820,7 @@ class Studio:
                 "translate_cached": bool(venv) and cc.cached(venv, cc.TRANSLATE["repo"], cc.TRANSLATE["check"]),
                 "styles": [{"key": k, "name": v[0]} for k, v in prompts.STYLES.items()],
                 "heads": [{"key": k, "name": v[0]} for k, v in prompts.HEADS.items()],
+                "animals": [{"key": k, "name": v[0]} for k, v in prompts.ANIMAL_STYLES.items()],
                 "themes": [{"key": k, "name": v["name"]} for k, v in prompts.THEMES.items()],
                 "presets3d": [{"key": k, "name": v[0], "desc": v[1], "sec": self.est_3d(k)[1],
                                "lic": lic(licensing.PRESET_COMPONENT[k])} for k, v in cc.PRESETS_3D.items()],
@@ -913,7 +915,7 @@ def save_settings(changes: dict) -> None:
 @app.expose
 def random_character() -> dict:
     """依目前的主題隨機一個角色: {"zh": 中文描述, "en": 英文描述}"""
-    return prompts.random_character(theme=S.settings()["theme"])
+    return prompts.random_character(theme=S.settings()["theme"], animal=S.settings()["animal"])
 
 
 @app.expose
@@ -930,7 +932,7 @@ def generate(desc: str = "", subject: str = "", style: str = None, then3d: bool 
     if desc:
         S.add_history(desc)
     if not desc and not subject:
-        r = prompts.random_character(theme=S.settings()["theme"])
+        r = prompts.random_character(theme=S.settings()["theme"], animal=S.settings()["animal"])
         desc, subject = r["zh"], r["en"]
     w = S.new_work(desc, subject, style or S.settings()["style"])
     _enqueue("gen", w, then3d=bool(then3d))
@@ -944,7 +946,7 @@ def generate_batch(count: int = 3, then3d: bool = True) -> list:
     count = max(1, min(20, int(count)))
     seen, ids = set(), []
     while len(ids) < count:
-        r = prompts.random_character(theme=S.settings()["theme"])
+        r = prompts.random_character(theme=S.settings()["theme"], animal=S.settings()["animal"])
         if r["en"] in seen:
             continue
         seen.add(r["en"])
