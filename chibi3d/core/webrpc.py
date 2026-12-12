@@ -52,7 +52,7 @@ class WebApp:
         self.file_routes = {}
         self.subscribers = []  # 每個 SSE 連線一個 queue
         self.lock = threading.Lock()
-        self.on_request = None  # 每個請求都會呼叫 (例如記錄「網頁還活著」)
+        self.on_request = None  # 每個請求都會呼叫 on_request(路徑) (例如記錄「網頁還活著」)
         self.log = log or (lambda s: None)
         self.url = ""
 
@@ -129,7 +129,7 @@ class WebApp:
 
             def do_GET(self):
                 if app.on_request:
-                    app.on_request()
+                    app.on_request(urlparse(self.path).path)
                 u = urlparse(self.path)
                 if u.path == "/rpc/_events":
                     return self._events()
@@ -148,7 +148,7 @@ class WebApp:
 
             def do_POST(self):
                 if app.on_request:
-                    app.on_request()
+                    app.on_request(urlparse(self.path).path)
                 u = urlparse(self.path)
                 if not u.path.startswith("/rpc/"):
                     return self.send_error(404)

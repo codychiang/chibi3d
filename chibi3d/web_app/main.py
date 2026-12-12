@@ -861,7 +861,10 @@ def allowed_file(path):
 # 每個函式在 web/api.js 都有一個同樣意思的 JS 函式 (例如 make_model <-> makeModel)。
 # 出錯就 raise RpcError("給使用者看的話"), 網頁端會變成例外。
 app = webrpc.WebApp(WEB, log=S.log)
-app.on_request = lambda: setattr(S, "last_ping", time.time())
+# 「網頁還活著」: 只算主視窗的請求。迷你進度視窗每秒也會來問進度, 算進去的話
+# 主視窗關掉後只要迷你視窗還在, 本程式就永遠不會結束 (背景一直跑, 卻看不到視窗)
+MINI_CALLS = ("/rpc/get_mini_state", "/rpc/dismiss_mini")
+app.on_request = lambda path="": None if path in MINI_CALLS else setattr(S, "last_ping", time.time())
 app.file_route("/file", allowed_file)
 S.emit = app.emit  # Studio 做完工作時通知網頁 (job_done 事件)
 
