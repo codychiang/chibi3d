@@ -101,7 +101,8 @@ def translate(text):
                 continue
             detail(f"【AI 運算】翻譯：{line}")
             gen = model.generate(**tok([line], return_tensors="pt"), max_new_tokens=120, num_beams=4)
-            out.append(prompts.glossary_fix(line, tok.decode(gen[0], skip_special_tokens=True).strip()))
+            en = prompts.one_character(tok.decode(gen[0], skip_special_tokens=True).strip())  # Pigs -> a pig
+            out.append(prompts.glossary_fix(line, en))
     return ", ".join(out)
 
 

@@ -132,6 +132,63 @@ def glossary_fix(zh, en):
     return en.rstrip(". ") + (", " + ", ".join(add) if add else "")
 
 
+# 翻譯模型固定會翻錯的詞, 直接換掉 (只用在翻譯出來的句子)
+MISTRANSLATE = {"chai dog": "shiba inu dog", "chai dogs": "shiba inu dog", "firewood dog": "shiba inu dog"}
+# 本來就是複數形的東西, 不能改單數
+_PLURAL_ONLY = {"glasses", "sunglasses", "goggles", "boots", "shoes", "pants", "shorts", "trousers", "gloves",
+                "mittens", "overalls", "clothes", "earmuffs", "headphones", "ears", "wings", "whiskers", "paws",
+                "cheeks", "eyes", "horns", "antlers", "sneakers", "slippers", "socks", "pajamas", "jeans", "armor",
+                "dress", "glass", "grass", "boss", "bus", "octopus", "platypus", "walrus", "cactus", "hibiscus"}
+_PREPS = r"in|with|wearing|wears|holding|holds|hold|carrying|riding|on|and|of"
+
+
+def _singular(word):
+    w = word.lower()
+    if len(w) < 4 or w in _PLURAL_ONLY or not w.endswith("s") or w.endswith("ss") or w.endswith("us"):
+        return None
+    if w.endswith("ies"):
+        s = word[:-3] + "y"
+    elif re.search(r"(ches|shes|xes|sses|oes)$", w):
+        s = word[:-2]
+    elif w.endswith("ves") and w not in ("gloves",):
+        s = word[:-3] + "f"       # wolves -> wolf, scarves -> scarf
+    else:
+        s = word[:-1]
+    return s
+
+
+def one_character(en):
+    """翻譯模型常把「戴草帽的小豬」翻成複數 Pigs in straw hats, 生出來就是一群豬。
+    把開頭的角色和介系詞後面的物品改成單數加 a: a pig in a straw hat"""
+    low = en.lower()
+    for bad, good in MISTRANSLATE.items():
+        low_i = low.find(bad)
+        if low_i >= 0:
+            en = en[:low_i] + good + en[low_i + len(bad):]
+            low = en.lower()
+    parts = re.split(r"(\s*,\s*|\s+(?:%s)\s+)" % _PREPS, en)   # 保留分隔字
+    out = []
+    for i, p in enumerate(parts):
+        if i % 2 == 1 or not p.strip():
+            out.append(p)
+            continue
+        words = p.split()
+        if i == 0 and words[0][1:].islower():          # 句首大寫改小寫 (Pigs -> pigs), 縮寫不動
+            words[0] = words[0].lower()
+        last = re.sub(r"\W+$", "", words[-1])
+        s = _singular(last)
+        if s:
+            words[-1] = words[-1].replace(last, s)
+            if words[0].lower() in ("the", "some", "two", "three", "many", "several"):
+                words = words[1:]
+            if words[0].lower() not in ("a", "an", "one"):
+                words.insert(0, "an" if words[0][0].lower() in "aeiou" else "a")
+        elif i == 0 and words[0].lower() == "the":     # The teacher -> a teacher
+            words[0] = "a"
+        out.append(" ".join(words))
+    return "".join(out)
+
+
 def build_prompt(subject_en, style="toy"):
     """角色描述 (英文) -> 完整提示詞 (正向, 反向)。角色放最前面: Turbo 模型比較重視前面的字"""
     s = STYLES.get(style, STYLES["toy"])[1]
