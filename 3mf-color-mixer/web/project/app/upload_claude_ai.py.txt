@@ -51,6 +51,7 @@ README = f"""3MF 混色調色盤：完整專案
   web/index.html      網頁本體。直接雙擊就能用（調色、3D 預覽、匯出）。
                       或執行 python app/main.py，用本機伺服器開（多一個「上傳」按鈕）。
   start.bat           開啟上傳 app：看網頁改了哪些檔案、本機預覽、上傳到 claude.ai。
+  app/servers.py      關閉所有本機網頁伺服器（python app/servers.py）。
                       需要 Python 和已登入的 Claude Code；上傳到的是 app/upload_claude_ai.py
                       裡設定的那個 claude.ai 網頁（只有它的擁有者能上傳）。
   app/                本機程式（上傳 app、本機網頁伺服器）。

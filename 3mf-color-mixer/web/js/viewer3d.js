@@ -28,13 +28,23 @@ function upd3D(){V.dirty=true;req()}
 async function show3D(fit){
  try{await init3D()}catch(e){return}
  const T=THREE,d=doc;
- if(d.mesh&&d.mesh.big&&!d.mesh.go){if(V.obj){V.scene.remove(V.obj.o);V.obj=null}
-  vmsg('');const m=$('#vmsg');m.hidden=false;m.innerHTML=`<div>這個模型有 ${d.mesh.count.toLocaleString()} 個三角形，顯示可能會比較慢。<br><br><button class="btn" id="vgo">載入 3D</button></div>`;
+ /* 800 萬個三角形以上可能讓瀏覽器記憶體不夠：不自動顯示，使用者按「載入 3D 預覽」才建 */
+ if(d.mesh&&d.mesh.count>8e6&&!d.mesh.go){if(V.obj){V.scene.remove(V.obj.o);V.obj=null}
+  vmsg('');const m=$('#vmsg');m.hidden=false;
+  m.innerHTML=`<div>這個模型有 ${d.mesh.count.toLocaleString()} 個三角形，非常大，顯示時瀏覽器可能變慢或記憶體不夠，所以沒有自動顯示。<br>要看 3D 預覽請按下面的按鈕（不看也可以照常調顏色、匯出）。<br><br><button class="btn pri" id="vgo">載入 3D 預覽</button></div>`;
   $('#vgo').onclick=()=>{d.mesh.go=true;show3D(true)};req();return}
- let o=V.cache.get(d);if(!o){o=d.mesh?buildMesh(T,d.mesh):buildTower(T,d);V.cache.set(d,o)}
+ let o=V.cache.get(d),big=false;
+ /* 30 萬個三角形以上：顯示「載入 3D 預覽」對話框和進度，分段建模型 (每段之後讓畫面更新進度條) */
+ if(!o&&d.mesh&&d.mesh.count>3e5){big=true;if(V.obj){V.scene.remove(V.obj.o);V.obj=null}vmsg('');
+  const lab=`載入 3D 預覽…（${d.mesh.count.toLocaleString()} 個三角形）`;
+  if(!d.mesh.bp)d.mesh.bp=buildMeshAsync(T,d.mesh,p=>busy(lab,.02+.86*p));  /* 同一份模型只建一次 (建的時候又呼叫 show3D 就等同一個) */
+  try{o=await d.mesh.bp}catch(e){busy(false);vmsg('3D 預覽載入失敗：'+(e.message||e));return}
+  if(doc!==d){return}V.cache.set(d,o);busy('顯示 3D 預覽…',.92);await paintTick()}
+ if(!o){o=d.mesh?buildMesh(T,d.mesh):buildTower(T,d);V.cache.set(d,o)}
  if(V.obj!==o){if(V.obj)V.scene.remove(V.obj.o);V.scene.add(o.o);V.obj=o;fit=true}
- vmsg('');$('#vcap').textContent=d.mesh?`${d.mesh.count.toLocaleString()} 個三角形 · 拖曳旋轉、滾輪縮放`:'範例色卡塔 · 拖曳旋轉、滾輪縮放';
+ vmsg('');$('#vcap').textContent=d.mesh?`${d.mesh.count.toLocaleString()} 個三角形 · 拖曳旋轉、滾輪縮放、雙擊拉近（雙擊空白處看全部）`:'範例色卡塔 · 拖曳旋轉、滾輪縮放';
  if(fit)fit3D();V.dirty=true;req();
+ if(big){recolor();V.r.render(V.scene,V.cam);busy(false)}  /* 第一次畫 (資料送到顯示卡) 也算在載入裡，畫完才關對話框 */
 }
 function fit3D(){if(!V.obj)return;const T=THREE,box=new T.Box3().setFromObject(V.obj.o),sp=box.getBoundingSphere(new T.Sphere());
  const dist=sp.radius/Math.sin(V.cam.fov*Math.PI/360)*1.08,dir=new T.Vector3(.55,.42,1).normalize();
@@ -51,6 +61,18 @@ function recolor(){if(!V.obj)return;const C=slotColors();
  else V.obj.upd(C)}
 function buildMesh(T,m){const g=new T.BufferGeometry();g.setAttribute('position',new T.BufferAttribute(m.pos,3));
  const col=new T.BufferAttribute(new Float32Array(m.pos.length),3);g.setAttribute('color',col);g.computeVertexNormals();
+ const mesh=new T.Mesh(g,new T.MeshStandardMaterial({vertexColors:true,roughness:.62,metalness:0}));mesh.rotation.x=-Math.PI/2;
+ return {kind:'mesh',o:mesh,col,tri:m.tri}}
+/* 大模型分段建：法向量自己算 (跟 computeVertexNormals 對非索引幾何的結果一樣：每個面一個法向量)，每 15 萬個三角形回報一次進度、讓畫面更新 */
+const paintTick=()=>new Promise(r=>requestAnimationFrame(()=>setTimeout(r)));
+async function buildMeshAsync(T,m,prog){const p=m.pos,n=m.count,nr=new Float32Array(p.length),C=150000;prog(0);await paintTick();
+ for(let s=0;s<n;s+=C){const e=Math.min(n,s+C);
+  for(let i=s;i<e;i++){const j=i*9,ux=p[j+3]-p[j],uy=p[j+4]-p[j+1],uz=p[j+5]-p[j+2],wx=p[j+6]-p[j],wy=p[j+7]-p[j+1],wz=p[j+8]-p[j+2];
+   let x=uy*wz-uz*wy,y=uz*wx-ux*wz,z=ux*wy-uy*wx;const l=Math.hypot(x,y,z);if(l>0){x/=l;y/=l;z/=l}
+   nr[j]=nr[j+3]=nr[j+6]=x;nr[j+1]=nr[j+4]=nr[j+7]=y;nr[j+2]=nr[j+5]=nr[j+8]=z}
+  prog(e/n);await paintTick()}
+ const g=new T.BufferGeometry();g.setAttribute('position',new T.BufferAttribute(p,3));g.setAttribute('normal',new T.BufferAttribute(nr,3));
+ const col=new T.BufferAttribute(new Float32Array(p.length),3);g.setAttribute('color',col);
  const mesh=new T.Mesh(g,new T.MeshStandardMaterial({vertexColors:true,roughness:.62,metalness:0}));mesh.rotation.x=-Math.PI/2;
  return {kind:'mesh',o:mesh,col,tri:m.tri}}
 function buildTower(T,d){const grp=new T.Group(),n=d.slots.length,parts=[];

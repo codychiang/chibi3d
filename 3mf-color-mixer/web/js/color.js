@@ -11,8 +11,10 @@ const dot=(a,b)=>{let s=0;for(let i=0;i<a.length;i++)s+=a[i]*b[i];return s};
 function refl(h){const l=hx(h).map(v=>unc(v/255)),w=Math.min(...l),[r0,g0,b0]=l.map(v=>v-w);
  const c=Math.min(g0,b0),m=Math.min(r0,b0),y=Math.min(r0,g0),r=Math.max(0,Math.min(r0-b0,r0-g0)),g=Math.max(0,Math.min(g0-b0,g0-r0)),b=Math.max(0,Math.min(b0-g0,b0-r0));
  const R=[];for(let i=0;i<38;i++)R.push(Math.max(1e-8,w+c*SP.C[i]+m*SP.M[i]+y*SP.Y[i]+r*SP.R[i]+g*SP.G[i]+b*SP.B[i]));return R}
-function mix(hexes,ws){
+/* 混色顏色：有 fmixer.js 就用跟 Bambu Studio 一樣的模型 (pal = 全部成分都是 Bambu PLA Palette)；下面是舊的光譜模型 (備用) */
+function mix(hexes,ws,pal){
  if(!hexes.length)return '#808080';
+ if(typeof FMix!=='undefined')return FMix.mix(hexes,ws,pal);
  const Rs=hexes.map(refl),ls=Rs.map(R=>dot(R,SP.cY));let c=ls.map((l,i)=>l*ws[i]*ws[i]);const s=c.reduce((a,b)=>a+b,0)||1;c=c.map(v=>v/s);
  const R=[];for(let i=0;i<38;i++){let ks=0;Rs.forEach((Ri,j)=>ks+=c[j]*(1-Ri[i])**2/(2*Ri[i]));R.push(1+ks-Math.sqrt(ks*ks+2*ks))}
  const xyz=[dot(R,SP.cX),dot(R,SP.cY),dot(R,SP.cZ)];
@@ -20,10 +22,14 @@ function mix(hexes,ws){
  const avg=[0,1,2].map(k=>hexes.reduce((a,h,j)=>a+hx(h)[k]*ws[j],0));
  return toHex(spec.map((v,k)=>.6*v+.4*avg[k]));   // blend tuned against Bambu's stored mix colours
 }
-const mixOf=(S,s)=>s.mixed?mix(s.comps.map(i=>S[i].hex),s.ratios):s.hex;
+const mixOf=(S,s)=>s.mixed?mix(s.comps.map(i=>S[i].hex),s.ratios,s.comps.length>0&&s.comps.every(i=>S[i]&&S[i].pal)):s.hex;
+/* 色塊背景：有透明度 (8 碼顏色最後兩碼，例如支撐的 #FFFFFF00) 時底下畫棋盤格 */
+const swBg=(hex,alpha)=>{const a=alpha?parseInt(alpha,16)/255:1;if(!(a<1))return hex;const [r,g,b]=hx(hex);
+ return `linear-gradient(rgba(${r},${g},${b},${a.toFixed(2)}),rgba(${r},${g},${b},${a.toFixed(2)})),repeating-conic-gradient(#c8c8c8 0 25%,#fff 0 50%) 50%/8px 8px`};
 const isDark=h=>{const [r,g,b]=hx(h);return .2126*r+.7152*g+.0722*b<64};
 function hname(h){const [r,g,b]=hx(h).map(v=>v/255),mx=Math.max(r,g,b),mn=Math.min(r,g,b),l=(mx+mn)/2,d=mx-mn,s=d?d/(1-Math.abs(2*l-1)):0;
  if(l>.93&&s<.35)return '白';if(l<.12)return '黑';if(s<.14)return l>.6?'淺灰':l<.35?'深灰':'灰';
  let hu=d?(mx===r?((g-b)/d)%6:mx===g?(b-r)/d+2:(r-g)/d+4)*60:0;if(hu<0)hu+=360;
+ if(hu>=5&&hu<42&&l>.75&&s<.85)return '膚色';  /* 淺、不太鮮豔的橘紅～橘：Bambu 膚色 #ECC3B2、模型裡的各種膚色都叫膚色 */
  const n=hu<8?'紅':hu<22?'橘紅':hu<42?'橘':hu<68?'黃':hu<165?'綠':hu<215?'青':hu<240?'藍':hu<290?'紫':hu<345?'洋紅':'紅';
  return (l>.72?'淺':l<.3?'深':'')+n}

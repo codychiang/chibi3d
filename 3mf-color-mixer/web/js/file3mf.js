@@ -5,7 +5,7 @@ $('#file').onchange=e=>{const f=e.target.files[0];if(f)load(f);e.target.value=''
 let dc=0;addEventListener('dragenter',e=>{if([...e.dataTransfer.types].includes('Files')){dc++;$('#drop').classList.add('on')}});
 addEventListener('dragleave',()=>{if(--dc<=0){dc=0;$('#drop').classList.remove('on')}});
 addEventListener('dragover',e=>e.preventDefault());
-addEventListener('drop',e=>{e.preventDefault();dc=0;$('#drop').classList.remove('on');const f=e.dataTransfer.files[0];if(f)load(f)});
+addEventListener('drop',e=>{e.preventDefault();dc=0;$('#drop').classList.remove('on');const f=e.dataTransfer.files[0];if(!f)return;if(typeof Decal!=='undefined'&&Decal.isImg(f))return Decal.fromFile(f);load(f)});  /* 圖片 = 貼圖，其他當 3mf 開 */
 
 async function isBlend(file){
  if(/\.blend$/i.test(file.name))return true;
@@ -27,10 +27,11 @@ async function load(file,opts){
    slots=cols.map((c,i)=>{const mixed=isM[i]==='1';let comps=[],ratios=[];
     if(mixed){comps=String(mc[i]).split(',').map(x=>parseInt(x,10)-1).filter(x=>x>=0&&x<n);ratios=String(mr[i]).split(',').map(Number);
      if(ratios.length!==comps.length||ratios.some(isNaN))ratios=comps.map(()=>1/comps.length);const t=ratios.reduce((a,b)=>a+b,0)||1;ratios=ratios.map(x=>x/t)}
-    return {hex:validHex(c||'')?normHex(c):'#808080',mixed,comps,ratios}});
+    const cm=/^#?([0-9a-f]{6})([0-9a-f]{2})?$/i.exec(String(c||'').trim());  /* 8 碼 = 最後兩碼是透明度 (Bambu 的透明線材、支撐槽) */
+    return {hex:cm?'#'+cm[1].toUpperCase():'#808080',...(cm&&cm[2]?{alpha:cm[2].toUpperCase()}:{}),mixed,comps,ratios,...(/PLA Palette/i.test(fs[i]||'')?{pal:true}:{})}});
    info={printer:cfg.printer_model||'',layer:cfg.layer_height||''};
   }else{/* 一般 3MF（例如 img2print 產生的）：耗材在模型檔的 <basematerials> */
-   const mp=mainModel(z);if(!mp)throw new Error('找不到 3D/3dmodel.model，這可能不是 3mf 檔');
+   const mp=mainModel(z);if(!mp)throw new Error('壓縮檔裡找不到 3D 模型（3D/3dmodel.model），這可能不是 3MF 檔，或檔案已損毀');
    const txt=cache[mp]=await z.file(mp).async('string',m=>busy('讀取模型…',.05+.1*m.percent/100));
    const bm=readBaseMaterials(txt);
    if(!bm)throw new Error('這個 3mf 沒有耗材顏色設定（沒有 Metadata/project_settings.config，模型裡也沒有 basematerials）');
@@ -50,11 +51,26 @@ async function load(file,opts){
   else if(prev&&JSON.stringify(prev.orig)===JSON.stringify(doc.orig)&&JSON.stringify(prev.slots)!==JSON.stringify(doc.orig))
    toast(`已載入 ${n} 個耗材。這個檔案有上次沒匯出的編輯`,'套用上次編輯',()=>{snap();doc.slots=prev.slots;commit()});
   else toast(gen?`已載入 ${n} 個耗材（一般 3MF，不是 Bambu 專案檔，所以沒有混色，只能調整顏色）`:mixedN?`已載入 ${n} 個耗材，其中 ${mixedN} 個是混色`:`已載入 ${n} 個耗材。這個檔案沒有混色耗材，只能調整顏色`);
- }catch(err){toast('無法讀取：'+(err.message||err))}
+ }catch(err){toast(await loadErr(err,file))}
  busy(false);
 }
+/* 開檔失敗時，把技術性的錯誤翻成使用者看得懂、知道下一步怎麼做的說明 */
+async function loadErr(err,file){
+ const m=String(err&&err.message||err||''),nm=file&&file.name||'這個檔案',ext=(nm.match(/\.([a-z0-9]+)$/i)||[,''])[1].toLowerCase();
+ if(/[\u4e00-\u9fff]/.test(m))return '無法讀取 '+nm+'：'+m;  /* 我們自己丟的錯誤，本來就是中文說明 */
+ let h='';try{h=String.fromCharCode(...new Uint8Array(await file.slice(0,8).arrayBuffer()))}catch(e){}
+ if(file&&file.size===0)return nm+' 是空的（0 位元組），可能下載或複製還沒完成。請重新下載後再開。';
+ if(ext==='stl'||/^solid/i.test(h))return nm+' 是 STL 檔，裡面只有形狀、沒有耗材顏色。請先用 Bambu Studio 開啟、設定耗材後另存成 .3mf 再來。';
+ if(['obj','step','stp','amf','gcode','png','jpg','jpeg'].includes(ext))return nm+' 是 .'+ext+' 檔，這裡只能開 .3mf（或 .blend）。請先用 Bambu Studio 開啟後另存成 .3mf。';
+ if(!h.startsWith('PK'))return nm+' 不是 3MF 檔。3MF 其實是 zip 壓縮檔，但這個檔案不是；可能副檔名被改過，或檔案已經損毀。';
+ if(err instanceof SyntaxError)return nm+' 裡的專案設定（Metadata/project_settings.config）壞掉了，無法解析。請用 Bambu Studio 開啟後重新存檔。';
+ if(err instanceof RangeError||/memory|allocation/i.test(m))return nm+' 太大，瀏覽器記憶體不夠。請關掉其他分頁後再試一次。';
+ if(/zip|central directory|end of data|corrupt|crc|compression|deflate/i.test(m))return nm+' 不完整或已損毀（可能下載中斷）。請重新下載，或從 Bambu Studio 重新匯出一次。';
+ return '無法讀取 '+nm+'：'+m;
+}
 const at=(a,k)=>{const i=a.indexOf(' '+k+'="');if(i<0)return null;const j=i+k.length+3;return a.slice(j,a.indexOf('"',j))};
-function pstate(v){for(let i=v.length-1;i>=0;i--){const x=parseInt(v[i],16);if(x&3)continue;let st=x>>2;if(st===3)st=(parseInt(v[i-1],16)||0)+3;return st}return 0}
+/* 狀態 3 以上：C 後面每個 F 加 15，最後一個 nibble 再加上去 (Bambu 支援 18 個以上耗材的記法，例如 DFFC = 3+15+15+13 = 46) */
+function pstate(v){for(let i=v.length-1;i>=0;i--){const x=parseInt(v[i],16);if(x&3)continue;let st=x>>2;if(st===3){let j=i-1,y=0;while(j>=0&&(y=parseInt(v[j],16))===15){st+=15;j--}if(j>=0)st+=y|0}return st}return 0}
 const tf=s=>{const a=(s||'').trim().split(/\s+/).map(Number);return a.length===12&&!a.some(isNaN)?a:[1,0,0,0,1,0,0,0,1,0,0,0]};
 const tmul=(A,B)=>{const r=[];for(let i=0;i<4;i++)for(let j=0;j<3;j++)r.push((i<3?A[i*3]*B[j]+A[i*3+1]*B[3+j]+A[i*3+2]*B[6+j]:A[9]*B[j]+A[10]*B[3+j]+A[11]*B[6+j]+B[9+j]));return r};
 /* 沒塗色的三角形用物件/零件設定的耗材（model_settings.config 的 extruder），不是一律用耗材 1 */
@@ -87,7 +103,7 @@ async function parseModel(z,n,ext={obj:{},part:{}},cache={},bmId=null){
   const fp=files[f],txt=cache[fp]??await z.file(fp).async('string',m=>busy('分析模型…',.15+.75*(f+m.percent/200)/files.length));delete cache[fp];
   if(fp===main){const ir=/<item\b([^>]*)>/g;let m;while((m=ir.exec(txt)))items.push({id:at(m[1],'objectid'),t:tf(at(m[1],'transform'))})}
   const or=/<object\b([^>]*)>([\s\S]*?)<\/object>/g;let om,k=0;
-  while((om=or.exec(txt))){const id=at(om[1],'id'),body=om[2],key=fp+'#'+id,o={nm:unx(at(om[1],'name'))};
+  while((om=or.exec(txt))){const id=at(om[1],'id'),body=om[2],key=fp+'#'+id,o={nm:unx(at(om[1],'name')),fp,id};
    /* 一般 3MF：物件的 pid 指到材質表時，三角形的 p1（沒有就用物件的 pindex）是材質編號（0 起算） */
    const useBM=bmId!=null&&at(om[1],'pid')===bmId,opi=useBM?at(om[1],'pindex'):null;
    if(body.includes('<mesh')){const vs=[],ts=[],ss=[];const vr=/<vertex\b([^>]*)>/g,tr=/<triangle\b([^>]*)>/g;let m;
@@ -105,16 +121,25 @@ async function parseModel(z,n,ext={obj:{},part:{}},cache={},bmId=null){
  const ok=e=>e>=1&&e<=n,parts=[],info={},
   head=(top,e)=>info[top]||(info[top]={name:(ext.obj[top]||{}).name||objs[main+'#'+top]?.nm||'物件 '+top,e,parts:{}}),
   slot=(top,pid,o,e,own)=>{const h=info[top],k=pid??'_';return h.parts[k]||(h.parts[k]={name:((ext.part[top]||{})[pid]||{}).name||o.nm||(pid?'元件 '+pid:h.name),e,own,base:0,paint:Array(n).fill(0)})},
-  emit=(key,M,depth,def,top,pid,own)=>{const o=objs[key];if(!o||depth>8)return;if(o.t)parts.push([o,M,def,slot(top,pid,o,def,own)]);
-  if(o.c)o.c.forEach(c=>{const pp=(ext.part[top]||{})[c.id]||{};if(pp.sub&&pp.sub!=='normal_part')return;const e=pp.e|0;emit(c.key,tmul(c.t,M),depth+1,ok(e)?e:def,top,depth?pid:c.id,depth?own:ok(e))})};
- if(items.length)items.forEach(it=>{const e=(ext.obj[it.id]||{}).e|0,d=ok(e)?e:1;head(it.id,d);emit(main+'#'+it.id,it.t,0,d,it.id,null,false)});
- if(!parts.length)for(const k in objs)if(objs[k].t){const id=k.split('#').pop(),e=(ext.obj[id]||{}).e|0,d=ok(e)?e:1;head(id,d);parts.push([objs[k],tf(),d,slot(id,null,objs[k],d,false)])}
+  emit=(key,M,depth,def,top,pid,own,ii)=>{const o=objs[key];if(!o||depth>8)return;if(o.t)parts.push([o,M,def,slot(top,pid,o,def,own),ii]);
+  if(o.c)o.c.forEach(c=>{const pp=(ext.part[top]||{})[c.id]||{};if(pp.sub&&pp.sub!=='normal_part')return;const e=pp.e|0;emit(c.key,tmul(c.t,M),depth+1,ok(e)?e:def,top,depth?pid:c.id,depth?own:ok(e),ii)})};
+ if(items.length)items.forEach((it,ii)=>{const e=(ext.obj[it.id]||{}).e|0,d=ok(e)?e:1;head(it.id,d);emit(main+'#'+it.id,it.t,0,d,it.id,null,false,ii)});
+ if(!parts.length)for(const k in objs)if(objs[k].t){const id=k.split('#').pop(),e=(ext.obj[id]||{}).e|0,d=ok(e)?e:1;head(id,d);parts.push([objs[k],tf(),d,slot(id,null,objs[k],d,false),parts.length])}
  const count=parts.reduce((a,[o])=>a+o.s.length,0),pos=new Float32Array(count*9),tri=new Uint8Array(count);let q=0,r=0;
- for(const [o,M,def,ps] of parts){const v=o.v,t=o.t;
-  for(let i=0;i<o.s.length;i++){const raw=o.s[i],s=raw===DEF?def-1:raw;if(raw===DEF)ps.base++;else ps.paint[s]++;tri[r++]=s;cnt[s]++;for(let c=0;c<3;c++){const b=t[i*3+c]*3,x=v[b],y=v[b+1],zz=v[b+2];
-   pos[q++]=x*M[0]+y*M[3]+zz*M[6]+M[9];pos[q++]=x*M[1]+y*M[4]+zz*M[7]+M[10];pos[q++]=x*M[2]+y*M[5]+zz*M[8]+M[11]}}}
+ /* 塗色用：每個畫出來的三角形是哪個原始物件的第幾個三角形 (同一個物件可能被放好幾次，都要一起改)、
+    沒塗色時用哪個耗材 (base)、原本有沒有塗色 (painted) */
+ const area=new Float32Array(count),srcObj=new Int32Array(count),srcIdx=new Uint32Array(count),base=new Uint8Array(count),painted=new Uint8Array(count),item=new Int32Array(count),pobjs=[],pidx=new Map();
+ for(const [o,M,def,ps,ii] of parts){const v=o.v,t=o.t;
+  let oi=pidx.get(o);if(oi===undefined){oi=pobjs.length;pidx.set(o,oi);pobjs.push({fp:o.fp,id:o.id,n:o.s.length,ranges:[],nm:ps.name})}
+  pobjs[oi].ranges.push(r);
+  for(let i=0;i<o.s.length;i++){const raw=o.s[i],s=raw===DEF?def-1:raw,q0=q;
+   srcObj[r]=oi;srcIdx[r]=i;item[r]=ii|0;base[r]=def-1;painted[r]=raw===DEF?0:1;tri[r]=s;for(let c=0;c<3;c++){const b=t[i*3+c]*3,x=v[b],y=v[b+1],zz=v[b+2];
+   pos[q++]=x*M[0]+y*M[3]+zz*M[6]+M[9];pos[q++]=x*M[1]+y*M[4]+zz*M[7]+M[10];pos[q++]=x*M[2]+y*M[5]+zz*M[8]+M[11]}
+   /* 用量用表面積算 (三角形大小差很多，數個數會高估細節多的地方)：放到列印座標後的面積 mm² */
+   const ux=pos[q0+3]-pos[q0],uy=pos[q0+4]-pos[q0+1],uz=pos[q0+5]-pos[q0+2],wx=pos[q0+6]-pos[q0],wy=pos[q0+7]-pos[q0+1],wz=pos[q0+8]-pos[q0+2];
+   const ar=Math.hypot(uy*wz-uz*wy,uz*wx-ux*wz,ux*wy-uy*wx)/2;area[r++]=ar;cnt[s]+=ar;if(raw===DEF)ps.base+=ar;else ps.paint[s]+=ar}}
  const objList=Object.values(info).map(h=>({name:h.name,e:h.e,parts:Object.values(h.parts)})).filter(h=>h.parts.length);
- return {usage:cnt,mesh:{pos,tri,count,big:count>2e6},objs:objList};
+ return {usage:cnt,mesh:{pos,tri,area,count,big:count>2e6,src:{obj:srcObj,idx:srcIdx,base,painted,item,objs:pobjs}},objs:objList};
 }
 function afterLoad(){
  const ids=['hedgehog','cmykw'].concat(srcs.file||cur==='file'?['file']:[]);
@@ -128,7 +153,7 @@ function afterLoad(){
 
 /* ---------- export ---------- */
 function fields(){const S=doc.slots;return{
- filament_colour:S.map(s=>s.hex),
+ filament_colour:S.map(s=>s.hex+(s.alpha||'')),
  filament_mixed_components:S.map(s=>s.mixed?s.comps.map(c=>c+1).join(','):''),
  filament_mixed_sublayer_ratios:S.map(s=>{if(!s.mixed)return '';const r=s.ratios.map(v=>Math.round(v*1e4));r[r.length-1]+=1e4-r.reduce((a,b)=>a+b,0);return r.map(v=>(v/1e4).toFixed(4)).join(',')})}}
 /* 一般 3MF 匯出：只改材質表裡每個 <base> 的 displaycolor（保留原本的透明度），模型不動 */
@@ -153,22 +178,25 @@ async function saveBlob(blob,base){
  const dl=dlP?await Promise.race([dlP,new Promise(r=>setTimeout(()=>r(null),wait))]):null;
  busy(false);
  if(dl){
-  try{await dl.save({filename:base+'.3mf.zip',data:blob});toast('已儲存。下載後把檔名最後的 .zip 刪掉，變回 .3mf 就能用 Bambu Studio 打開')}
-  catch(err){const c=err&&err.code;toast(DL_MSG[c]||'這裡無法下載檔案，可以改用「複製設定」把顏色貼回 Bambu Studio')}
+  try{await dl.save({filename:base+'.3mf.zip',data:blob});toast('已儲存。下載後把檔名最後的 .zip 刪掉，變回 .3mf 就能用 Bambu Studio 打開');return true}
+  catch(err){const c=err&&err.code;toast(DL_MSG[c]||'這裡無法下載檔案，可以改用「複製設定」把顏色貼回 Bambu Studio');return false}
  }else if(IN_FRAME){
-  toast('這個檢視不能下載檔案，可以改用「複製設定」把顏色貼回 Bambu Studio');
+  toast('這個檢視不能下載檔案，可以改用「複製設定」把顏色貼回 Bambu Studio');return false
  }else{
   const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=base+'.3mf';document.body.append(a);a.click();a.remove();
-  setTimeout(()=>URL.revokeObjectURL(a.href),60000);toast('已匯出 '+base+'.3mf');
+  setTimeout(()=>URL.revokeObjectURL(a.href),60000);toast('已匯出 '+base+'.3mf');return true
  }
 }
 $('#export').onclick=async()=>{
  if(!zip)return;
+ if(typeof paintPreflight==='function'&&await paintPreflight()==='cancel')return;  /* 匯出前檢查 (paint3d.js) */
  busy('產生 3mf…',.02);
  try{
+  const painted=typeof paintExport==='function'?await paintExport():0;/* 3D 塗色 (paint3d.js) 寫進模型檔 */
   if(doc.gen)await patchBaseMaterials(doc.gen);
   else{
    const cfg=clone(cfgObj),f=fields();cfg.filament_colour=f.filament_colour;
+   if(typeof ExpOpts!=='undefined')Blend2MF.applyPrintOpts(cfg,ExpOpts.opts());  /* 匯出選項：支撐、省料 */
    if(Array.isArray(cfg.filament_multi_colour)&&cfg.filament_multi_colour.length===f.filament_colour.length)cfg.filament_multi_colour=f.filament_colour.slice();
    if('filament_mixed_components' in cfg)cfg.filament_mixed_components=f.filament_mixed_components;
    if('filament_mixed_sublayer_ratios' in cfg)cfg.filament_mixed_sublayer_ratios=f.filament_mixed_sublayer_ratios;
@@ -176,9 +204,10 @@ $('#export').onclick=async()=>{
    zip.file(cfgPath,txt,{createFolders:false});
   }
   const blob=await zip.generateAsync({type:'blob',compression:'DEFLATE',compressionOptions:{level:6},mimeType:'application/vnd.ms-package.3dmanufacturing-3dmodel+xml'},m=>busy('產生 3mf…',m.percent/100));
-  const base=doc.name.replace(/\.3mf$/i,'')+'-edited';
+  const base=doc.name.replace(/\.3mf$/i,'').replace(/-edited(\(\d+\))?$/,'')+'-edited';  /* 再匯出一次不會變成 -edited-edited */
   busy(false);
-  await saveBlob(blob,base);
+  const saved=await saveBlob(blob,base);
+  if(saved&&typeof pexported==='function')pexported(painted);/* 匯出成功：清掉暫存的塗色、告訴使用者寫了多少 */
  }catch(err){busy(false);toast('匯出失敗：'+(err.message||err))}
 };
 $('#copy').onclick=()=>{const f=fields(),t=JSON.stringify(f,null,4);$('#dlgT').value=t.slice(1,-1).replace(/^\n|\n$/g,'');$('#dlg').showModal()};

@@ -10,7 +10,9 @@ let doc=null,zip=null,cfgPath='',cfgObj=null,cfgNL='\n',cfgTail='',sel=0,hist=[]
 const srcs={};
 const clone=o=>JSON.parse(JSON.stringify(o));
 const pred=s=>mixOf(doc.slots,s);
-const nameOf=i=>{const s=doc.slots[i],o=doc.orig[i];return s.nm&&o&&o.hex===s.hex?s.nm:hname(s.hex)};
+/* 透明的實體線材 (8 碼顏色、透明度 < 128) = 支撐：有在用 (支撐介面)，只是不參與混色 */
+const isSup=s=>!!(s&&!s.mixed&&s.alpha&&parseInt(s.alpha,16)<128);
+const nameOf=i=>{const s=doc.slots[i],o=doc.orig[i];if(isSup(s))return /PETG/i.test((doc.fil&&doc.fil[i])||'')?'透明支撐（PETG HF）':'透明支撐';if(s.hex==='#ECC3B2')return '膚色';  /* Bambu PLA Lite 膚色 */return s.nm&&o&&o.hex===s.hex?s.nm:hname(s.hex)};  /* 8 碼顏色透明度低 = 透明線材 (支撐預留槽也是) */
 const modified=i=>JSON.stringify(doc.slots[i])!==JSON.stringify(doc.orig[i]);
 function readSaved(k){try{return JSON.parse(localStorage.getItem(KEY+k)||'null')}catch(e){return null}}
 function save(){try{localStorage.setItem(KEY+(doc.sample?doc.key:doc.name),JSON.stringify(doc.sample?{slots:doc.slots}:{slots:doc.slots,orig:doc.orig}));localStorage.setItem(KEY+'sel:'+cur,sel)}catch(e){}}
@@ -29,7 +31,7 @@ const pct=v=>(v*100).toFixed(1)+'%';
 
 function render(){
  const S=doc.slots,s=S[sel],p=pred(s),ut=doc.usage?doc.usage.reduce((a,b)=>a+b,0):0,eff=usageEff();
- $('#strip').innerHTML=S.map((t,i)=>`<button class="tile" aria-pressed="${i===sel}" data-i="${i}"><div class="sw" style="background:${t.mixed?tileBg(t):t.hex}">${t.mixed?`<div class="bl" style="background:${t.hex}"></div>`:''}</div><div class="t"><b>${i+1} · ${esc(nameOf(i))}</b><span class="tag">${t.mixed?'混色':'實體'}</span></div></button>`).join('');
+ $('#strip').innerHTML=S.map((t,i)=>`<button class="tile" aria-pressed="${i===sel}" data-i="${i}"><div class="sw" style="background:${t.mixed?tileBg(t):swBg(t.hex,t.alpha)}">${t.mixed?`<div class="bl" style="background:${t.hex}"></div>`:''}</div><div class="t"><b>${i+1} · ${esc(nameOf(i))}</b><span class="tag"${isSup(t)?' title="支撐介面用，不參與混色"':''}>${t.mixed?'混色':isSup(t)?'支撐':'實體'}</span></div></button>`).join('');
  $('#pTitle').textContent=`${sel+1} · ${nameOf(sel)}`;
  $('#pKind').textContent=kindText(s);
  const order=s.mixed?seq(s.ratios,30).map(k=>S[s.comps[k]].hex):Array(30).fill(s.hex);
@@ -56,7 +58,7 @@ function renderObjs(){const card=$('#objCard'),O=doc.objs;card.hidden=!O||!O.len
 const kindText=s=>s.mixed?'混色 · '+s.comps.map((c,j)=>nameOf(c)+' '+Math.round(s.ratios[j]*100)+'%').join(' + '):'實體線材'+(doc.fil[sel]?' · '+doc.fil[sel]:'');
 function renderLegend(){const S=doc.slots;let any=false;
  $('#leg').innerHTML=S.map((t,i)=>{const m=modified(i);any=any||m;const c=t.mixed&&V.mode==='pred'?pred(t):t.hex;
-  return `<button class="lg${m?' mod':''}" data-i="${i}" aria-pressed="${i===sel}" title="${esc(nameOf(i))}${m?'（已修改）':''}"><span class="d" style="background:${c}"></span>${i+1}</button>`}).join('');
+  return `<button class="lg${m?' mod':''}" data-i="${i}" aria-pressed="${i===sel}" title="${esc(nameOf(i))}${m?'（已修改）':''}"><span class="d" style="background:${t.mixed?c:swBg(c,t.alpha)}"></span>${i+1}</button>`}).join('');
  $('#legnote').hidden=!any}
 function darkWarn(s){const k=s.comps.filter(c=>isDark(doc.slots[c].hex));if(!k.length)return '';
  const share=k.reduce((a,c)=>a+s.ratios[s.comps.indexOf(c)],0);
@@ -65,12 +67,12 @@ function renderCtl(s,p,eff,ut){
  const S=doc.slots,el=$('#ctl'),phys=S.map((t,i)=>i).filter(i=>!S[i].mixed);
  let h='';
  if(s.mixed){
-  h+=`<div><h3>要混哪些實體線材</h3><div class="chips">${phys.map(i=>{const on=s.comps.includes(i),lock=on&&s.comps.length<=2;return `<button class="cc" data-comp="${i}" aria-pressed="${on}" ${lock?'aria-disabled="true" title="混色至少要 2 種線材"':''}><span class="d" style="background:${S[i].hex}"></span>${i+1} · ${esc(nameOf(i))}</button>`}).join('')}</div></div>`;
+  h+=`<div><h3>要混哪些實體線材</h3><div class="chips">${phys.map(i=>{const on=s.comps.includes(i),lock=on&&s.comps.length<=2;if(isSup(S[i])&&!on)return `<button class="cc" type="button" disabled title="支撐（透明），不參與混色"><span class="d" style="background:${swBg(S[i].hex,S[i].alpha)}"></span>${i+1} · ${esc(nameOf(i))}（不參與混色）</button>`;return `<button class="cc" data-comp="${i}" aria-pressed="${on}" ${lock?'aria-disabled="true" title="混色至少要 2 種線材"':''}><span class="d" style="background:${S[i].hex}"></span>${i+1} · ${esc(nameOf(i))}</button>`}).join('')}</div></div>`;
   h+=`<div><h3>子層比例</h3>${s.comps.map((c,j)=>`<div class="rw"><span class="d" style="background:${S[c].hex}"></span><div><div class="nm">${esc(nameOf(c))}</div><input type="range" min="1" max="99" step="1" value="${Math.round(s.ratios[j]*100)}" data-r="${j}" style="--trk:linear-gradient(90deg,${S[c].hex} ${s.ratios[j]*100}%,var(--line) 0)" aria-label="${esc(nameOf(c))} 比例"></div><input class="num" type="number" min="1" max="99" step="0.01" value="${(s.ratios[j]*100).toFixed(2)}" data-n="${j}" aria-label="${esc(nameOf(c))} 百分比"></div>`).join('')}<p class="hint">存進檔案的格式：<span class="mono" id="rfmt">${s.ratios.map(v=>v.toFixed(4)).join(',')}</span></p><div id="dwarn">${darkWarn(s)}</div></div>`;
   h+=`<div><h3>檔案顯示色</h3><div class="colr"><input type="color" value="${s.hex.toLowerCase()}" data-c="1" aria-label="顯示色"><input class="hex" value="${s.hex}" data-h="1" maxlength="7" aria-label="顯示色 hex"><button class="btn" id="usePred" ${p===s.hex?'disabled':''}>套用估算色 <span class="dot" style="background:${p};margin:0"></span></button></div><p class="hint">這是 Bambu Studio 畫面上顯示的顏色，不影響實際列印。建議設成接近混色結果的顏色。</p></div>`;
  }else{
   const used=S.map((t,i)=>i).filter(i=>S[i].mixed&&S[i].comps.includes(sel));
-  h+=`<div><h3>線材顏色</h3><div class="colr"><input type="color" value="${s.hex.toLowerCase()}" data-c="1" aria-label="線材顏色"><input class="hex" value="${s.hex}" data-h="1" maxlength="7" aria-label="線材顏色 hex"></div><p class="hint">請設成你實際裝的線材顏色，混色估算會跟著更新。</p>${isDark(s.hex)?'<p class="warn">黑色線材是半透明的，混色時少量就會明顯變暗。這裡的顏色只是近似值，可以照實際線材調整。</p>':''}</div>`;
+  h+=`<div><h3>線材顏色</h3><div class="colr"><input type="color" value="${s.hex.toLowerCase()}" data-c="1" data-alpha-ok="1" aria-label="線材顏色"><input class="hex" value="${s.hex}" data-h="1" maxlength="7" aria-label="線材顏色 hex"></div><p class="hint">請設成你實際裝的線材顏色，混色估算會跟著更新。</p>${isDark(s.hex)?'<p class="warn">黑色線材是半透明的，混色時少量就會明顯變暗。這裡的顏色只是近似值，可以照實際線材調整。</p>':''}</div>`;
   h+=`<div><h3>用在這些混色</h3>${used.length?`<div class="chips">${used.map(i=>`<button class="cc" data-go="${i}"><span class="d" style="background:${S[i].hex}"></span>${i+1} · ${esc(nameOf(i))} ${Math.round(S[i].ratios[S[i].comps.indexOf(sel)]*100)}%</button>`).join('')}</div>`:'<p class="hint">沒有混色用到這卷線材。</p>'}</div>`;
   if(eff)h+=`<div><h3>實際用量估計</h3><div class="bar"><span style="width:${eff[sel]*100}%;background:${s.hex}"></span></div><p class="hint">約占全部線材的 ${pct(eff[sel])}（直接塗色 ${pct((doc.usage[sel]||0)/ut)}，其餘來自混色）</p></div>`;
  }
@@ -100,7 +102,7 @@ $('#ctl').addEventListener('click',e=>{const s=doc.slots[sel];
  if(e.target.closest('#usePred')){snap();s.hex=pred(s);commit()}});
 $('#ctl').addEventListener('input',e=>{const t=e.target,s=doc.slots[sel];
  if(t.dataset.r!==undefined){if(!dragSnap){snap();dragSnap=true}setRatio(s,+t.dataset.r,t.value/100);liveRatios(s)}
- else if(t.dataset.c){if(!dragSnap){snap();dragSnap=true}s.hex=t.value.toUpperCase();liveColor()}});
+ else if(t.dataset.c){if(!dragSnap){snap();dragSnap=true}s.hex=t.value.toUpperCase();if(t.dataset.alphaOk){if(t.dataset.alpha)s.alpha=t.dataset.alpha;else delete s.alpha}liveColor()}  /* 選色面板選了透明 → data-alpha */});
 $('#ctl').addEventListener('change',e=>{const t=e.target,s=doc.slots[sel];
  if(t.dataset.n!==undefined){const v=parseFloat(t.value);if(!isNaN(v)){snap();setRatio(s,+t.dataset.n,v/100)}commit()}
  else if(t.dataset.h){if(validHex(t.value)){snap();s.hex=normHex(t.value)}commit()}
@@ -122,12 +124,13 @@ function liveColor(){const s=doc.slots[sel],h=$('#ctl [data-h]');if(h)h.value=s.
 function undo(){if(!hist.length)return;fut.push(JSON.stringify(doc.slots));doc.slots=JSON.parse(hist.pop());commit()}
 function redo(){if(!fut.length)return;hist.push(JSON.stringify(doc.slots));doc.slots=JSON.parse(fut.pop());commit()}
 $('#undo').onclick=undo;$('#redo').onclick=redo;
-addEventListener('keydown',e=>{if(!(e.ctrlKey||e.metaKey)||e.target.matches('input[type=number],.hex'))return;const k=e.key.toLowerCase();
+addEventListener('keydown',e=>{if(!(e.ctrlKey||e.metaKey)||(e.target&&e.target.matches&&e.target.matches('input[type=number],input[type=text],textarea,.hex')))return;const k=e.key.toLowerCase();  /* 在文字框裡按 Ctrl+Z 是復原打的字，不是復原設定 */
+ if(k==='s'&&!e.shiftKey&&!e.altKey){e.preventDefault();const b=$('#export');if(b&&!b.disabled)b.click();else toast('先開一個 3mf 檔，才能匯出');return}  /* Ctrl+S = 匯出 (不要跳出瀏覽器的「另存網頁」) */
  if(k==='z'&&!e.shiftKey){e.preventDefault();undo()}else if(k==='y'||(k==='z'&&e.shiftKey)){e.preventDefault();redo()}});
 $('#reset').onclick=()=>{if(JSON.stringify(doc.slots)===JSON.stringify(doc.orig))return toast('目前已經是原始設定');snap();doc.slots=clone(doc.orig);commit();toast('已重設回原始設定，可以按復原')};
 
 /* ---------- toast / busy ---------- */
 let tT;function toast(msg,btn,fn){$('#toastT').textContent=msg;const b=$('#toastB');b.hidden=!btn;if(btn){b.textContent=btn;b.onclick=()=>{fn();$('#toast').classList.remove('on')}}
- $('#toast').classList.add('on');clearTimeout(tT);tT=setTimeout(()=>$('#toast').classList.remove('on'),btn?9000:3800)}
+ $('#toast').classList.add('on');clearTimeout(tT);tT=setTimeout(()=>$('#toast').classList.remove('on'),Math.max(btn?9000:3800,String(msg).length*110))}  /* 字多的訊息停留久一點，讀得完 */
 const busy=(t,p)=>{$('#busy').classList.toggle('on',t!==false);if(t)$('#busyT').textContent=t;$('#busyB').style.width=((p||0)*100)+'%'};
 const tick=()=>new Promise(r=>setTimeout(r));

@@ -7,12 +7,6 @@ for(const id of ['cmykw','hedgehog']){const S=SAMPLES[id],d={name:S.name,key:S.k
 afterLoad();
 setTimeout(()=>show3D(true),0);
 if(window.claude)$('#online').hidden=true;
-/* 「上傳到 claude.ai」：只有用 main.py 開的本機網頁才有，main.py 會透過已登入的 Claude Code 上傳 */
-let UP=null;
-if(!window.claude&&/^https?:$/.test(location.protocol))fetch('/api/info',{headers:{'X-Mix3mf':'1'}}).then(r=>r.ok?r.json():null).then(i=>{if(i&&i.upload){UP=i;$('#upload').hidden=false}}).catch(()=>{});
-$('#upload').onclick=async()=>{if(!UP)return;
- let res;try{const r=await fetch('/api/upload',{method:'POST',headers:{'X-Mix3mf':'1'}});res=await r.json()}catch(e){res={ok:false,message:'開不了上傳 app：連不到 main.py，請確認它還開著'}}
- toast(res.message,res.ok?'打開網頁':null,()=>open(res.url||UP.url,'_blank','noopener'))};
 /* 「下載專案（zip）」：整個專案（網頁、本機上傳 app、start.bat、設計手冊），在瀏覽器裡用 JSZip 壓成一個 zip。
    檔案清單在 js/project_files.js；網頁以外的檔案是 project/ 底下的文字副本（app/upload_claude_ai.py 自動產生）。按了才載入。 */
 function loadProjectList(){return window.PROJECT_FILES?Promise.resolve(window.PROJECT_FILES):new Promise((ok,no)=>{
@@ -37,3 +31,5 @@ $('#dlproj').onclick=async()=>{busy('準備專案檔…',.05);
   await saveFile(P.blob,P.name,`已下載 ${P.name}（${(P.blob.size/1024).toFixed(0)} KB）：解壓縮後先看「請先閱讀.txt」`)}
  catch(e){busy(false);toast('無法下載專案：'+(e.message||e))}};
 if(IN_FRAME)$('#expNote').textContent='在 claude.ai 上匯出時，檔案會存成 .3mf.zip（平台不允許 .3mf 副檔名），下載後把 .zip 刪掉就好。';
+/* 打開網頁時問要不要載入上次的檔案 (recent.js) */
+if(typeof Recent!=='undefined')setTimeout(()=>Recent.offer(),300);

@@ -1,10 +1,18 @@
 /* CMYKW 自動配色：ΔE2000 色差、光譜混色反推搜尋、專色噴頭分配。需要 color.js。 */
+/* Bambu PLA Palette（CMYKW 新組合） */
 const CMYKW_P3C=[
- {hex:'#0090DA',code:'18600',nm:'青 Cyan'},
- {hex:'#E24585',code:'18200',nm:'洋紅 Magenta'},
- {hex:'#FCE300',code:'18400',nm:'黃 Yellow'},
- {hex:'#000000',code:'18101',nm:'黑 Key'},
- {hex:'#FFFFFF',code:'18100',nm:'白 White'}
+ {hex:'#0090DA',code:'18600',nm:'青 Cyan',pal:true},
+ {hex:'#E24585',code:'18200',nm:'洋紅 Magenta',pal:true},
+ {hex:'#FCE300',code:'18400',nm:'黃 Yellow',pal:true},
+ {hex:'#000000',code:'18101',nm:'黑 Key',pal:true},
+ {hex:'#FFFFFF',code:'18100',nm:'白 White',pal:true}
+];
+/* Bambu PLA Basic（CMYK 舊組合） */
+const CMYK_BASIC=[
+ {hex:'#0086D6',code:'',nm:'青 Cyan'},
+ {hex:'#EC008C',code:'',nm:'洋紅 Magenta'},
+ {hex:'#FEC600',code:'',nm:'黃 Yellow'},
+ {hex:'#000000',code:'',nm:'黑 Key'}
 ];
 
 const ColorMatch=(()=>{
@@ -53,12 +61,12 @@ const ColorMatch=(()=>{
  }
 
  // Fast precomputed physical filament table
- function prepPhys(hexes){
-  return hexes.map(h=>{
+ function prepPhys(hexes,pals){
+  return hexes.map((h,pi)=>{
    const R=refl(h),KS=new Float64Array(38);
    for(let i=0;i<38;i++)KS[i]=(1-R[i])**2/(2*R[i]);
    const l=dot(R,SP.cY),rgb=hx(h),dark=isDark(h),lab=rgb2lab(rgb[0],rgb[1],rgb[2]);
-   return {hex:h,R,KS,l,rgb,dark,lab};
+   return {hex:h,R,KS,l,rgb,dark,lab,pal:!!(pals&&pals[pi])};
   });
  }
 
@@ -99,7 +107,11 @@ const ColorMatch=(()=>{
  }
 
  function matchColor(targetHex,physHexes,opts={}){
-  const P=Array.isArray(physHexes)&&physHexes[0]&&physHexes[0].KS?physHexes:prepPhys(physHexes);
+  const P=Array.isArray(physHexes)&&physHexes[0]&&physHexes[0].KS?physHexes:prepPhys(physHexes,opts.pals);
+  /* 混色顏色：跟 Bambu Studio 一樣的模型 (fmixer.js)；沒有就用舊的快速光譜模型 */
+  /* 三色以上的混合：每個成分至少 20% (噴頭的限制，比這少印不出來；Bambu 對 Palette 的預覽也會把它拉到 20%)，搜尋時就不要用 */
+  const min3=idxs=>idxs.length>=3?(typeof FMix!=='undefined'?FMix.MIN3:0.2):0;
+  const mixP=(idxs,ws)=>typeof FMix!=='undefined'?FMix.mixRgb(idxs.map(i=>P[i].hex),ws,idxs.every(i=>P[i].pal)):mixFastRgb(P,idxs,ws);
   const n=P.length,tLab=hex2lab(targetHex);
   const directThr=opts.directThr??3;
   const maxDark=opts.maxDark??0.20;
@@ -118,7 +130,7 @@ const ColorMatch=(()=>{
 
   // Score function: dE + simplicity bias (prefer fewer components within 1 dE) + dark > 20% penalty
   const scoreOf=(idxs,ws)=>{
-   const rgb=mixFastRgb(P,idxs,ws);
+   const rgb=mixP(idxs,ws);
    const dE=deltaE2000(tLab,rgb2lab(rgb[0],rgb[1],rgb[2]));
    let pen=(idxs.length-2)*0.9;
    let dk=0;
@@ -168,6 +180,7 @@ const ColorMatch=(()=>{
        if(c<5)continue;
        if(dk&&c>Math.round(maxDark*100))continue;
        const ws=[a/100,b/100,c/100];
+       if(min3(idxs)&&Math.min(...ws)<min3(idxs)-1e-9)continue;
        pushTop(idxs,ws,scoreOf(idxs,ws));
       }
      }
@@ -188,7 +201,7 @@ const ColorMatch=(()=>{
       const nw=ws.slice();
       nw[a]=Math.round((nw[a]+0.01)*100)/100;
       nw[b]=Math.round((nw[b]-0.01)*100)/100;
-      if(nw[b]<0.01||nw[a]>0.99)continue;
+      if(nw[b]<Math.max(0.01,min3(idxs)-1e-9)||nw[a]>0.99)continue;
       if(P[idxs[a]].dark&&nw[a]>maxDark)continue;
       const r=scoreOf(idxs,nw);
       if(r.score<cur.score-1e-6){ws[a]=nw[a];ws[b]=nw[b];cur={...cur,...r,ws:nw};improved=true}
@@ -204,7 +217,7 @@ const ColorMatch=(()=>{
    return {mixed:false,comps:[bestPhys.i],ratios:[1],hex:P[bestPhys.i].hex,dE:bestPhys.dE};
   }
   const ratios=roundRatios(best.ws);
-  const rgb=mixFastRgb(P,best.idxs,ratios);
+  const rgb=mixP(best.idxs,ratios);
   const hex=toHex(rgb);
   const dE=deltaE2000(tLab,rgb2lab(rgb[0],rgb[1],rgb[2]));
   return {mixed:true,comps:best.idxs,ratios,hex,dE};
@@ -217,9 +230,13 @@ const ColorMatch=(()=>{
   const spotThr=opts.spotThr??10;
 
   // Deduplicate input materials by hex for matching
-  const phys=basePhys.map(p=>({hex:normHex(p.hex),code:p.code||'',nm:p.nm||hname(p.hex),spot:false}));
-  let P=prepPhys(phys.map(p=>p.hex));
-  let res=materials.map(m=>matchColor(m.hex,P,opts));
+  const phys=basePhys.map(p=>({hex:normHex(p.hex),code:p.code||'',nm:p.nm||hname(p.hex),spot:false,key:p.key,pal:p.pal??!!opts.pal}));
+  /* 保留原色 (opts.keep = 材質 index)：直接當一個實體線材，自己對到自己，其他顏色混色時也能用 */
+  for(const k of opts.keep||[]){const m=materials[k];if(m)phys.push({hex:normHex(m.hex),code:'',nm:m.name||hname(m.hex),spot:false,kept:true,key:'k:'+k,pal:false})}
+  /* opts.isolate：加一卷的顏色 (保留原色) 只給自己用，不拿去混別的顏色 → 勾了以後其他配方不變 */
+  const matchAll=()=>{const use=phys.map((p,i)=>i).filter(i=>!(opts.isolate&&phys[i].kept)),Pu=prepPhys(use.map(i=>phys[i].hex),use.map(i=>phys[i].pal));
+   return materials.map(m=>{const r=matchColor(m.hex,Pu,opts);return {...r,comps:r.comps.map(c=>use[c])}})};
+  let res=matchAll();
 
   const spotsAdded=[];
   if(autoSpot&&phys.length<maxNozzles){
@@ -232,30 +249,31 @@ const ColorMatch=(()=>{
     if(spotsAdded.length>=spare)break;
     if(pickedLabs.some(l=>deltaE2000(l,c.lab)<6))continue;
     pickedLabs.push(c.lab);
-    const sp={hex:normHex(c.m.hex),code:'',nm:c.m.name||hname(c.m.hex),spot:true};
+    const sp={hex:normHex(c.m.hex),code:'',nm:c.m.name||hname(c.m.hex),spot:true,key:'s:'+normHex(c.m.hex),pal:false};
     phys.push(sp);spotsAdded.push(sp);
    }
-   if(spotsAdded.length){
-    P=prepPhys(phys.map(p=>p.hex));
-    res=materials.map(m=>matchColor(m.hex,P,opts));
-   }
+   if(spotsAdded.length)res=matchAll();
   }
 
   // Build final slot list: physical slots first, then unique mixed slots
-  const slots=phys.map(p=>({hex:p.hex,mixed:false,comps:[],ratios:[],nm:p.nm,code:p.code,spot:p.spot}));
+  const slots=phys.map(p=>({hex:p.hex,mixed:false,comps:[],ratios:[],nm:p.nm,code:p.code,spot:p.spot,kept:!!p.kept,key:p.key,pal:!!p.pal}));
   const mixMap=new Map(); // key -> slotIndex
+  const keptAt=new Map();phys.forEach((p,i)=>{if(p.kept)keptAt.set(+p.key.slice(2),i)});
   const matches=res.map((r,idx)=>{
+   if(keptAt.has(idx)){const i=keptAt.get(idx);return {mixed:false,comps:[i],ratios:[1],hex:phys[i].hex,dE:0,slotIndex:i,targetHex:materials[idx].hex,matName:materials[idx].name,kept:true}}
+   /* opts.force[材質 index] = 實體 index：直接 100% 用那一卷原色，不混色 (不影響別的顏色) */
+   const fi=opts.force&&opts.force[idx];if(fi!=null&&phys[fi]){return {mixed:false,comps:[fi],ratios:[1],hex:phys[fi].hex,dE:deltaE2000(hex2lab(materials[idx].hex),hex2lab(phys[fi].hex)),slotIndex:fi,targetHex:materials[idx].hex,matName:materials[idx].name,forced:true}}
    if(!r.mixed){
     return {...r,slotIndex:r.comps[0],targetHex:materials[idx].hex,matName:materials[idx].name};
    }
-   const key=r.comps.join(',')+'|'+r.ratios.map(v=>v.toFixed(4)).join(',');
+   const key=(opts.noMerge?idx+'#':'')+r.comps.join(',')+'|'+r.ratios.map(v=>v.toFixed(4)).join(',');  /* noMerge：每個原本的顏色各自一個混色，配方一樣也不共用 */
    let si=mixMap.get(key);
    if(si===undefined){
     si=slots.length;
     mixMap.set(key,si);
     // Display color in Bambu Studio / app uses mixOf() so it's consistent when loaded back
     const dispHex=mixOf(slots,{mixed:true,comps:r.comps,ratios:r.ratios});
-    slots.push({hex:r.hex,dispHex,mixed:true,comps:r.comps,ratios:r.ratios,nm:materials[idx].name||hname(r.hex)});
+    slots.push({hex:r.hex,dispHex,mixed:true,comps:r.comps,ratios:r.ratios,nm:materials[idx].name||hname(r.hex),pal:!!opts.pal});
    }
    return {...r,slotIndex:si,targetHex:materials[idx].hex,matName:materials[idx].name};
   });
@@ -263,5 +281,15 @@ const ColorMatch=(()=>{
   return {slots,matches,spotsAdded};
  }
 
- return {deltaE2000,hex2lab,matchColor,planPalette,prepPhys,roundRatios};
+ /* 重排槽位：perm[新編號] = 舊編號，null = 空槽 (沒有三角形用的實體線材，佔位用)。配方的 comps、每個材質的 slotIndex 一起換成新編號 (不改原本的 plan) */
+ function reorderPlan(plan,perm){
+  const inv=new Array(plan.slots.length);perm.forEach((o,n)=>{if(o!=null&&o!=='sup'&&typeof o!=='object')inv[o]=n});
+  const slots=perm.map(o=>{if(o==null)return {hex:'#808080',mixed:false,comps:[],ratios:[],nm:'空槽',empty:true,key:null};
+   if(o&&typeof o==='object')return {...o};  /* 直接給的槽位 (例如透明線材，不參與配色) */
+   if(o==='sup')return {hex:'#FFFFFF',alpha:'00',mixed:false,comps:[],ratios:[],nm:'支撐（PETG HF）',support:true,key:null};  /* 留給支撐用，透明色 */const s=plan.slots[o];return {...s,comps:s.comps.map(c=>inv[c])}});
+  const matches=plan.matches.map(m=>({...m,slotIndex:inv[m.slotIndex],comps:m.comps.map(c=>inv[c])}));
+  return {slots,matches,spotsAdded:plan.spotsAdded};
+ }
+
+ return {deltaE2000,hex2lab,matchColor,planPalette,reorderPlan,prepPhys,roundRatios};
 })();

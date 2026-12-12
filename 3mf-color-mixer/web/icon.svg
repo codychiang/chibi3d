@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- 3MF 混色調色盤的圖示：深色圓角底 + 三色等角立方體 (青、洋紅、黃 = 多色列印 / 混色)。
+       座標跟 app/make_icons.py 畫 PNG 的一樣，改這裡要一起改那裡。 -->
+  <rect width="512" height="512" rx="112" fill="#17181b"/>
+  <polygon points="256,104 394,184 256,264 118,184" fill="#ffd23f"/>
+  <polygon points="118,184 256,264 256,424 118,344" fill="#00b8d9"/>
+  <polygon points="256,264 394,184 394,344 256,424" fill="#e83e8c"/>
+  <!-- 混色：洋紅面上兩條黃色的子層條紋 -->
+  <polygon points="256,318 394,238 394,258 256,338" fill="#ffd23f"/>
+  <polygon points="256,372 394,292 394,312 256,392" fill="#ffd23f"/>
+  <polyline points="118,184 256,264 394,184" fill="none" stroke="#17181b" stroke-width="8" stroke-linejoin="round"/>
+  <line x1="256" y1="264" x2="256" y2="424" stroke="#17181b" stroke-width="8"/>
+</svg>

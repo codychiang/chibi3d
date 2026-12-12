@@ -14,13 +14,16 @@ import tkinter.font as tkfont
 import webbrowser
 from tkinter import messagebox, ttk
 
+import servers
 import upload_claude_ai as up
 
 # 不宣告 DPI 感知：由 Windows 依「顯示器縮放」整個放大這個視窗（200% 螢幕上程式看到的是 100% 的座標）。
 # 注意不要加 SetProcessDpiAwareness：建好視窗後才宣告的話，Windows 不幫忙放大、Tk 也沒放大，整個只剩一半大。
 try:
     import ctypes
-except ImportError:
+    # 給這個程式自己的「應用程式身分」，Windows 工作列才會顯示我們的圖示，而不是 Python 的
+    ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("3mf-color-mixer.uploader")
+except (ImportError, AttributeError, OSError):
     ctypes = None
 
 APP = "上傳 3MF 混色調色盤"
@@ -45,6 +48,11 @@ class Uploader(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title(APP)
+        try:  # 視窗和工作列的圖示 (跟網頁同一個，web/icon-192.png)
+            self._icon = tk.PhotoImage(file=str(up.WEB / "icon-192.png"))
+            self.iconphoto(True, self._icon)
+        except (tk.TclError, OSError):
+            pass
         self.sf = sf = max(1.0, self.winfo_fpixels("1i") / 96)  # 由 Windows 放大時這裡是 1
         # 字型以「點」為單位
         for name, size in (("TkDefaultFont", 10), ("TkTextFont", 10), ("TkMenuFont", 10), ("TkHeadingFont", 10)):
@@ -90,6 +98,7 @@ class Uploader(tk.Tk):
         ttk.Button(row, text="開啟公開網頁", command=lambda: webbrowser.open(up.ARTIFACT_URL)).pack(side="left")
         ttk.Button(row, text="複製連結", command=self.copy_link).pack(side="left", padx=P(6))
         ttk.Button(row, text="本機預覽", command=self.preview).pack(side="left")
+        ttk.Button(row, text="關閉所有本機伺服器", command=self.stop_servers).pack(side="left", padx=P(6))
         self.lbl_last = ttk.Label(top, text="", foreground="#555")
         self.lbl_last.pack(anchor="w", pady=(P(8), 0))
 
@@ -249,13 +258,33 @@ class Uploader(tk.Tk):
         self.log("已複製連結：" + up.ARTIFACT_URL)
 
     def preview(self):
-        """用 main.py 開本機網頁 (另開一個主控台視窗跑伺服器)"""
+        """用 main.py 開本機網頁 (另開一個主控台視窗跑伺服器)；已經有伺服器在跑就直接開它，不再多開一個"""
+        try:
+            run = servers.running()
+        except Exception:
+            run = []
+        if run:
+            run.sort(key=lambda s: s["port"] != 8000)  # 優先開 8000 (設定都存在那裡)
+            webbrowser.open(run[0]["url"])
+            self.log(f"本機預覽已經在跑，直接開啟 {run[0]['url']}" + (f"（共 {len(run)} 個在跑，可以按「關閉所有本機伺服器」）" if len(run) > 1 else ""))
+            return
         py = sys.executable
         if py.lower().endswith("pythonw.exe"):
             py = py[:-5] + ".exe"  # pythonw -> python, 才看得到伺服器視窗、能按 Ctrl+C 關掉
         flags = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
         subprocess.Popen([py, str(up.APP / "main.py")], cwd=up.APP, creationflags=flags)
-        self.log("已開啟本機預覽（關掉那個主控台視窗就會停止）")
+        self.log("已開啟本機預覽（關掉那個主控台視窗，或按「關閉所有本機伺服器」就會停止）")
+
+    def stop_servers(self):
+        """關閉所有本機網頁伺服器 (背景執行，查行程要一點時間)"""
+        self.log("正在關閉本機網頁伺服器…")
+        def work():
+            try:
+                msg = servers.shutdown_all()["message"]
+            except Exception as e:
+                msg = f"關閉時出錯：{e}"
+            self.after(0, lambda: self.log(msg))
+        threading.Thread(target=work, daemon=True).start()
 
 
 if __name__ == "__main__":
