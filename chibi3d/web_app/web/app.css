@@ -226,3 +226,6 @@ select.history { width: auto; max-width: 150px; padding: 7px 8px; }
 #prompt .warn { color: var(--amber); }
 #prompt .muted { font-size: 12px; }
 #btnToDirect { margin-top: 4px; font-size: 12px; }
+.find { margin: 0 12px 8px; width: calc(100% - 24px); background: var(--panel-2); border: 1px solid var(--line-2); color: var(--text);
+  border-radius: 8px; padding: 6px 10px; font: inherit; font-size: 13px; }
+.find:focus { outline: none; border-color: var(--pink); }

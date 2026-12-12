@@ -191,6 +191,8 @@ $("selInfill").onchange = (e) => setSetting({ infill: +e.target.value });
 $("txtPrice").onchange = (e) => setSetting({ price: Math.max(0, +e.target.value || 0) });
 $("selTheme").onchange = (e) => setSetting({ theme: e.target.value });
 $("chkFavOnly").onchange = (e) => { favOnly = e.target.checked; memo.works = ""; renderWorks(); };
+let findText = "";
+$("txtFind").oninput = (e) => { findText = e.target.value.trim().toLowerCase(); memo.works = ""; renderWorks(); };
 $("btnUpdCheck").onclick = () => {
   $("updStatus").textContent = "檢查中…";
   act(checkForUpdate($("txtUpdUrl").value));
@@ -400,9 +402,10 @@ function renderAbout() {
 
 function renderWorks() {
   $("workCount").textContent = S.works.length;
-  const list = favOnly ? S.works.filter((w) => w.fav) : S.works;
+  const hit = (w) => !findText || [w.desc, w.subject, w.name].some((x) => (x || "").toLowerCase().includes(findText));
+  const list = S.works.filter((w) => (!favOnly || w.fav) && hit(w));
   const data = list.map((w) => [w.id, w.chosen, w.images.length, w.status, w.progress, w.msg, w.desc, !!w.result, w.fav]);
-  if (!changed("works", data, selId, favOnly)) return;
+  if (!changed("works", data, selId, favOnly, findText)) return;
   $("works").innerHTML = list.length ? list.map((w) => {
     const img = w.images[w.chosen ?? 0];
     const st = w.status === "running" ? `${w.phase} ${w.progress}% · ${w.msg}` : w.status === "queued" ? `⏳ ${w.msg}`
@@ -414,7 +417,7 @@ function renderWorks() {
         ${w.status === "running" ? `<div class="mini-bar"><i style="width:${w.progress}%"></i></div>` : ""}</div>
       <button class="star ${w.fav ? "on" : ""}" title="${w.fav ? "取消收藏" : "收藏"}">${w.fav ? "★" : "☆"}</button>
       ${w.status !== "running" && w.status !== "queued" ? '<button class="link x" title="移除作品">✕</button>' : ""}</div>`;
-  }).join("") : `<div class="hint" style="padding:10px">${favOnly ? "還沒有收藏的作品。滑到作品上按 ☆ 收藏。" : "還沒有作品。在右邊寫描述，或按「🎲 隨機一鍵」。"}</div>`;
+  }).join("") : `<div class="hint" style="padding:10px">${findText ? "找不到符合的作品" : favOnly ? "還沒有收藏的作品。滑到作品上按 ☆ 收藏。" : "還沒有作品。在右邊寫描述，或按「🎲 隨機一鍵」。"}</div>`;
 }
 
 function renderCenter() {

@@ -18,6 +18,13 @@ SUBJECTS = [
     ("吸血鬼", "vampire"), ("美人魚", "mermaid"), ("小天使", "angel"), ("小惡魔", "little devil"),
     ("武士", "samurai"), ("偵探", "detective"), ("消防員", "firefighter"), ("魔法少女", "magical girl"),
 ]
+# 更多動物 (每種在 ANIMAL_FACES 都有自己的臉型), 插在前 20 個動物後面
+_MORE_ANIMALS = [
+    ("小鴨", "duckling"), ("小羊", "lamb"), ("小象", "baby elephant"), ("小猴子", "monkey"), ("小鹿", "fawn"),
+    ("浣熊", "raccoon"), ("松鼠", "squirrel"), ("樹懶", "sloth"), ("烏龜", "turtle"), ("小雞", "chick"),
+    ("小狼", "wolf cub"), ("小老虎", "tiger cub"), ("小牛", "calf"), ("章魚", "octopus"), ("小鯊魚", "little shark"),
+]
+SUBJECTS[20:20] = _MORE_ANIMALS
 OUTFITS = [
     ("盔甲", "armor"), ("連帽衣", "hoodie"), ("和服", "kimono"), ("巫師長袍", "wizard robe"),
     ("太空衣", "space suit"), ("廚師服", "chef uniform"), ("水手服", "sailor outfit"), ("吊帶褲", "overalls"),
@@ -58,9 +65,10 @@ STYLES = {
 # 所以固定部分要短 (約 30 token), 把位置留給角色和臉型; 角色放最前面。
 CHIBI = "chibi, big head, tiny body, full body, front view, solo, plain white background"
 QUALITY = "high quality"
-NEGATIVE = ("multiple characters, cropped, cut off, out of frame, text, watermark, logo, signature, scenery, "
-            "background objects, pedestal, base, stand, box, floor shadow, frame, border, blurry, lowres, deformed, "
-            "extra limbs, extra fingers, bad anatomy, ugly")
+# 反向提示詞: 只有用 guidance 的模型 (DreamShaper) 會讀; Turbo 模型 guidance = 0, 完全不看反向提示詞。
+# 同樣只讀前 75 個 token, 所以重要的放前面 (negative_for 會把角色專屬的排除項放在最前面)
+NEGATIVE = ("multiple characters, cropped, out of frame, text, watermark, logo, scenery, background objects, "
+            "pedestal, floor, grass, frame, blurry, lowres, deformed, extra limbs, bad anatomy")
 # 翻譯模型常翻錯的詞: 原文有、譯文卻沒出現時補在後面
 GLOSSARY = SUBJECTS + OUTFITS + [("魔法少女", "magical girl"), ("太空衣", "space suit"), ("盔甲", "armor"),
                                   ("聖誕老人", "santa claus"), ("麋鹿", "reindeer"), ("南瓜", "pumpkin"), ("紅包", "red envelope"),
@@ -68,7 +76,7 @@ GLOSSARY = SUBJECTS + OUTFITS + [("魔法少女", "magical girl"), ("太空衣",
 
 
 # 主題包: 隨機角色時只從這些詞裡挑 (沒寫的部分用上面的全部詞庫)。節慶主題方便做季節商品
-ANIMALS = SUBJECTS[:20]
+ANIMALS = SUBJECTS[:20 + len(_MORE_ANIMALS)]
 THEMES = {
     "all": {"name": "全部隨機"},
     "animal": {"name": "可愛動物", "subjects": ANIMALS},
@@ -96,6 +104,17 @@ THEMES = {
                 "colors": [("紅色", "red"), ("金色", "gold")],
                 "accessories": [("拿著紅包", "holding a red envelope"), ("抱著橘子", "holding a mandarin orange"),
                                 ("拿著燈籠", "holding a red lantern"), ("雙手抱拳拜年", "making a new year greeting gesture")]},
+    "ocean": {"name": "海洋", "subjects": [x for x in ANIMALS if x[1] in (
+        "penguin", "otter", "seal pup", "turtle", "octopus", "little shark", "duckling")] + [("美人魚", "mermaid")],
+              "outfits": [("水手服", "sailor outfit"), ("泳圈", "swim ring"), ("潛水衣", "diving suit"), ("雨衣", "raincoat")],
+              "colors": [("天藍色", "sky blue"), ("白色", "white"), ("薄荷綠", "mint green"), ("黃色", "yellow")],
+              "accessories": [("抱著貝殼", "hugging a seashell"), ("拿著小魚", "holding a small fish"),
+                              ("戴著船長帽", "wearing a captain hat"), ("拿著釣竿", "holding a fishing rod")]},
+    "farm": {"name": "農場", "subjects": [x for x in ANIMALS if x[1] in (
+        "piglet", "lamb", "chick", "calf", "duckling", "corgi", "bunny", "shiba inu dog")],
+             "outfits": [("吊帶褲", "overalls"), ("格子襯衫", "plaid shirt"), ("圍裙", "apron"), ("雨衣", "raincoat")],
+             "accessories": [("戴著草帽", "wearing a straw hat"), ("抱著蘿蔔", "hugging a carrot"),
+                             ("提著牛奶桶", "holding a milk bucket"), ("抱著向日葵", "hugging a sunflower")]},
 }
 
 
@@ -258,7 +277,7 @@ def animal_face(subject_en):
 
 # 列印友善: 細長的腳、尾巴、配件印出來容易斷, 也容易被 3D 模型做成細棒子
 PRINTABLE = "thick sturdy legs, chunky limbs, compact pose"
-PRINTABLE_NEG = "thin legs, thin limbs, long thin tail, spindly"
+PRINTABLE_NEG = "thin legs, spindly limbs"
 
 
 def prompt_parts(subject_en, style="toy", head="auto", printable=True):
@@ -273,12 +292,13 @@ def prompt_parts(subject_en, style="toy", head="auto", printable=True):
 
 
 def negative_for(subject_en, printable=True):
-    neg = NEGATIVE
+    """角色專屬的排除項放前面 (超過 75 token 時被截掉的是後面的通用項)"""
+    first = []
     if animal_face(subject_en):
-        neg += ", human face, human nose, human ears, hair"
+        first.append("human face, human ears, hair")
     if printable:
-        neg += ", " + PRINTABLE_NEG
-    return neg
+        first.append(PRINTABLE_NEG)
+    return ", ".join(first + [NEGATIVE])
 
 
 def join_parts(parts):

@@ -154,6 +154,11 @@ def score_image(img, session):
     from rembg import remove
     from scipy import ndimage
     a = np.array(remove(img, session=session))[:, :, 3] > 128
+    # 背景雜亂 (地上的草、乾草、花紋): 去背時容易把雜物一起切進 3D 模型。
+    # 看主體外圍以外的背景有多少比例是明顯的邊緣 (實測: 乾淨背景 < 0.03, 花紋 ~0.2, 草地乾草 0.35~0.6)
+    bg = ~ndimage.binary_dilation(a, iterations=12)
+    gray = np.asarray(img.convert("L"), dtype=np.float32)
+    busy = float(np.mean(np.hypot(ndimage.sobel(gray, 0), ndimage.sobel(gray, 1))[bg] > 40)) if bg.any() else 0.0
     h, w = a.shape
     notes, score = [], 100.0
     if a.sum() < 0.02 * h * w:
@@ -183,6 +188,9 @@ def score_image(img, session):
     if abs(cx - 0.5) > 0.12:
         score -= 10
         notes.append("沒有置中")
+    if busy > 0.1:
+        score -= min(25, (busy - 0.1) * 60)
+        notes.append("背景雜亂（去背時可能切到雜物）")
     ratio = (ys.max() - ys.min() + 1) / (xs.max() - xs.min() + 1)
     if not 0.9 <= ratio <= 2.4:
         score -= 15
@@ -261,6 +269,8 @@ def main():
         say(f"  ⚠ 提示詞太長，省略了：{' / '.join(dropped)}")
     if tokens > limit:
         say("  ⚠ 角色描述本身就超過上限，後面的字會被模型忽略；請把描述寫短一點")
+    if m["negative"] and tok is not None and count(neg) > limit:  # 反向提示詞: 截掉後面的通用項 (重要的在前面)
+        neg = tok.decode(tok(neg).input_ids[1:limit + 1]).rsplit(",", 1)[0]
     init = None
     strength = max(0.2, min(0.9, a.strength))
     if a.init_image:  # img2img: 共用同一組模型, 不用重新載入
