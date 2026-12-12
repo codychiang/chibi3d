@@ -6,6 +6,18 @@
 """
 
 RULES = [
+    (("TRELLIS 雲端：免費額度用完",),
+     "TRELLIS 雲端的免費額度用完了（Hugging Face ZeroGPU）",
+     "在「環境設定」填 Hugging Face token（用自己帳號的額度，PRO 帳號額度更多），或等額度恢復再試；也可以先改用本機的混元 3D"),
+    (("TRELLIS 雲端：連不上",),
+     "連不上 Hugging Face（沒有網路或對方暫時有問題）",
+     "確認網路正常後再試；不能上網時改用本機的混元 3D 或 TripoSR"),
+    (("TRELLIS 雲端：Space 暫停", "TRELLIS 雲端：超過"),
+     "TRELLIS 雲端暫時不能用（Space 暫停、啟動中或排隊太久）",
+     "過幾分鐘再試；急的話改用本機的混元 3D"),
+    (("TRELLIS 雲端：",),
+     "TRELLIS 雲端轉換失敗",
+     "看執行日誌的訊息；可以重試，或改用本機的混元 3D"),
     (("OutOfMemoryError", "CUDA out of memory", "out of memory", "DefaultCPUAllocator"),
      "記憶體不足（顯示卡或電腦記憶體）",
      "關掉其他吃記憶體的程式；生圖改用 SD Turbo、解析度 512；轉 3D 改用「快速預覽」或 TripoSR；還是不行就把運算裝置改成 CPU"),

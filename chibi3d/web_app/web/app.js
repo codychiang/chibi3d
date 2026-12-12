@@ -8,7 +8,7 @@ import {
   getState, saveSettings, randomCharacter, generate, generateBatch, generateMore, generateVariant, chooseImage,
   makeModel, addBase, stopAll, toggleFavorite, removeWork, exportWork, openFolder, openUrl, chooseOutputFolder,
   chooseVenvFolder, repairEnvironment, finishSetup, checkForUpdate, createReport, setWindowVisible, onJobDone,
-  faceHint,
+  faceHint, saveHfToken,
 } from "./api.js";
 
 // 呼叫 Python 函式: 成功時顯示 okMsg (字串, 或用回傳值組字串的函式), 失敗時顯示 Python 給的錯誤訊息; 最後更新畫面
@@ -160,8 +160,24 @@ $("models").onclick = (e) => {
 $("presets").onclick = (e) => {
   const b = e.target.closest(".card"); if (!b) return;
   if (b.classList.contains("blocked")) return toast(b.dataset.why);
+  // TRELLIS 在 Hugging Face 雲端執行: 第一次選的時候說清楚圖片會上傳
+  if (b.dataset.k === "trellis" && !S.settings.trellis_ok) {
+    const ok = confirm("TRELLIS（雲端）會把概念圖上傳到 Hugging Face 的伺服器轉成 3D。\n"
+      + "需要網路；免費額度有限，建議在「環境設定」填 Hugging Face token。\n\n要使用 TRELLIS 嗎？");
+    if (!ok) return;
+    return setSetting({ preset3d: "trellis", trellis_ok: true });
+  }
   setSetting({ preset3d: b.dataset.k });
 };
+const TRELLIS_URL = "https://huggingface.co/spaces/trellis-community/TRELLIS";
+$("lnkTrellis").onclick = (e) => { e.preventDefault(); act(openUrl(TRELLIS_URL)); };
+$("lnkHfTokens").onclick = (e) => { e.preventDefault(); act(openUrl("https://huggingface.co/settings/tokens")); };
+$("btnHfSave").onclick = () => {
+  const v = $("txtHfToken").value.trim();
+  if (!v) return toast("先貼上 token");
+  act(saveHfToken(v).then(() => { $("txtHfToken").value = ""; }), "已儲存 Hugging Face token");
+};
+$("btnHfClear").onclick = () => act(saveHfToken(""), "已移除 Hugging Face token");
 $("btnReport").onclick = () => act(createReport(), "已建立問題回報 zip（檔案總管已選取），可以寄給開發者");
 // 首次啟動精靈
 $("suAgree").onchange = (e) => { $("suDone").disabled = !e.target.checked; };
@@ -313,7 +329,10 @@ $("meta").onclick = (e) => {
 // 狀態列 / 日誌 / 環境
 $("btnLog").onclick = () => $("logDrawer").classList.toggle("open");
 $("btnLogClose").onclick = () => $("logDrawer").classList.remove("open");
-$("btnEnv").onclick = () => $("envModal").classList.remove("hidden");
+$("btnEnv").onclick = () => {
+  $("hfState").textContent = S && S.hf_token_set ? "　✓ 目前已設定 token" : "　（目前沒有設定）";
+  $("envModal").classList.remove("hidden");
+};
 $("btnEnvClose").onclick = () => $("envModal").classList.add("hidden");
 $("btnVenv").onclick = () => act(chooseVenvFolder());
 $("btnInstall").onclick = () => act(repairEnvironment(), "開始檢查 / 安裝套件，進度看執行日誌");

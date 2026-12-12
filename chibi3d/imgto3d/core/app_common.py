@@ -26,6 +26,7 @@ EST_SEC = {
     "ai": 150,  # TripoSR
     "relief": 60,  # 浮雕
     "import": 105,  # 匯入 3D 模型檔
+    "trellis": 240,  # TRELLIS 雲端 (排隊 + 運算 + 下載) + 匯入處理
 }
 HY_SHAPE_TIME = {"fast": "快速（約 1 分鐘）", "fine": "精細（約 1.5 分鐘）"}
 HY_PAINT_TIME = "約 1.5 分鐘"
@@ -35,17 +36,21 @@ PRESETS = {
     "fine": ("精細（建議）", "形狀細節較多＋AI 360 度貼圖"),
     "standard": ("標準", "混元形狀＋AI 貼圖，稍快"),
     "preview": ("快速預覽", "先看形狀，顏色用照片投影"),
+    "trellis": ("TRELLIS（雲端）", "Hugging Face 雲端，品質高；要網路、圖片會上傳"),
     "custom": ("自訂", "自己調整進階設定"),
 }
 PRESET_VALUES = {  # mode, 混元形狀品質, AI 貼圖, 細緻度
     "standard": ("hy", "fast", True, 256),
     "fine": ("hy", "fine", True, 256),
     "preview": ("hy", "fast", False, 256),
+    "trellis": ("trellis", "fast", False, 256),  # Hugging Face 雲端 TRELLIS (trellis_cloud.py)
 }
 
 
 def preset_seconds(key):
     mode, q, paint, _ = PRESET_VALUES[key]
+    if mode != "hy":
+        return EST_SEC.get(mode, 120)
     return EST_SEC["hy_base"] + EST_SEC["hy_shape_" + q] + EST_SEC["hy_paint" if paint else "hy_project"]
 
 
@@ -78,6 +83,7 @@ REQUIRED = {
     "diffusers": "diffusers",  # 混元 3D
     "accelerate": "accelerate",  # 混元 3D
     "cv2": "opencv-python-headless",  # 混元 3D
+    "gradio_client": "gradio_client",  # TRELLIS 雲端 (Hugging Face Space)
     "yaml": "pyyaml",  # 混元 3D
     "pygltflib": "pygltflib",  # 混元 3D 貼圖
     "xatlas": "xatlas",  # 混元 3D 貼圖 (UV 展開)

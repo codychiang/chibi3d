@@ -59,6 +59,14 @@ COMPONENTS = {
         "commercial": "yes", "conditions": ["可以商用，保留著作權聲明"],
         "credit": "TripoSR, Copyright (c) 2024 Tripo AI & Stability AI, MIT License",
     },
+    "trellis": {
+        "name": "TRELLIS（Microsoft，Hugging Face 雲端 Space：trellis-community/TRELLIS）", "license": "MIT",
+        "url": "https://github.com/microsoft/TRELLIS", "commercial": "yes",
+        "conditions": ["可以商用，保留著作權聲明",
+                       "在 Hugging Face 的雲端執行：概念圖會上傳到 Hugging Face，要遵守 Hugging Face 的服務條款",
+                       "免費額度有限；用自己的 HF token 會算在自己的帳號額度"],
+        "credit": "TRELLIS, Copyright (c) Microsoft Corporation, MIT License (run on Hugging Face Spaces)",
+    },
     "rembg": {
         "name": "rembg + U²-Net（去背）", "license": "MIT / Apache 2.0", "url": "https://github.com/danielgatis/rembg",
         "commercial": "yes", "conditions": ["可以商用，保留著作權聲明"],
@@ -72,7 +80,7 @@ COMPONENTS = {
 
 REGIONS = {"TW": "台灣", "US": "美國", "JP": "日本", "CN": "中國大陸", "HK": "香港", "OTHER": "其他地區",
            "EU": "歐盟", "UK": "英國", "KR": "韓國"}
-PRESET_COMPONENT = {"fine": "hunyuan", "standard": "hunyuan", "preview": "hunyuan", "triposr": "triposr"}
+PRESET_COMPONENT = {"fine": "hunyuan", "standard": "hunyuan", "preview": "hunyuan", "triposr": "triposr", "trellis": "trellis"}
 COMMERCIAL_LABEL = {"yes": "可商用", "cond": "有條件可商用", "no": "不可商用"}
 
 

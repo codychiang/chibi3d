@@ -18,8 +18,8 @@ import os
 import time
 
 SUFFIX = ".imgTo3d.json"
-STAGE_NAMES = {"nobg": "去背", "shape": "形狀", "paint": "AI 貼圖"}
-STAGE_ORDER = ["nobg", "shape", "paint"]
+STAGE_NAMES = {"nobg": "去背", "shape": "形狀", "paint": "AI 貼圖", "trellis": "TRELLIS 雲端模型"}
+STAGE_ORDER = ["nobg", "shape", "paint", "trellis"]
 
 
 def preview_dir():

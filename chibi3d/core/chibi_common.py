@@ -98,6 +98,8 @@ PRESETS_3D = {  # key: (名稱, 說明, img2print 參數, 預估用的 EST_SEC �
                  ["hy_base", "hy_shape_fast", "hy_paint"]),
     "preview": ("快速預覽", "混元形狀快速，顏色用圖片投影", ["--mode", "hy", "--hy-quality", "fast", "--no-paint"],
                 ["hy_base", "hy_shape_fast", "hy_project"]),
+    "trellis": ("TRELLIS（雲端）", "Hugging Face 雲端的 TRELLIS，形狀和貼圖品質高；要網路、圖片會上傳、免費額度有限（建議在環境設定填 HF token）",
+                ["--mode", "trellis"], ["trellis"]),
     "triposr": ("TripoSR（粗略）", "較舊的開源模型：表面凹凸、臉部糊，只適合看大概形狀；要列印請用混元", ["--mode", "ai"], ["ai"]),
 }
 CPU_FACTOR_3D = 8  # 3D 在 CPU 上大約慢幾倍 (粗估; 混元 AI 貼圖在 CPU 上非常慢)

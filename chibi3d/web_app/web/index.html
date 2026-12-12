@@ -106,6 +106,7 @@
       <section>
         <h3>③ 轉成 3D</h3>
         <div id="presets" class="cards"></div>
+        <div class="hint">TRELLIS 也可以到上方「TRELLIS（雲端）」分頁直接用，或 <a href="#" id="lnkTrellis">開啟 TRELLIS 線上版 ↗</a></div>
         <div class="slider-row"><label>成品高度</label><b id="hVal">60 mm</b></div>
         <input type="range" id="rngH" min="20" max="200" step="5">
         <div class="slider-row"><label>顏色數（AMS 槽位）</label><b id="cVal">6 色</b></div>
@@ -173,6 +174,9 @@
   <h2>Python 環境</h2>
   <p class="muted">和 imgTo3d 共用同一個 venv：混元 3D、TripoSR 模型已經下載過就不用再下載。生圖模型（SD Turbo 約 2.6 GB）第一次使用時才下載，也放在這個 venv 的 models 資料夾。</p>
   <div class="out-row"><input id="txtVenv" readonly><button id="btnVenv" class="btn btn-ghost">選擇資料夾</button></div>
+  <h2 style="margin-top:18px">Hugging Face token（選填）</h2>
+  <p class="muted">TRELLIS（雲端）用 Hugging Face 的免費 GPU，不登入的額度很少。到 <a href="#" id="lnkHfTokens">huggingface.co/settings/tokens</a> 建立一個 token（權限選 Read）貼在這裡，就會用你自己帳號的額度。token 只存在這台電腦的 venv 資料夾裡，不會寫進日誌或問題回報。<span id="hfState"></span></p>
+  <div class="out-row"><input id="txtHfToken" type="password" placeholder="hf_…" autocomplete="off"><button id="btnHfSave" class="btn btn-ghost">儲存</button><button id="btnHfClear" class="btn btn-ghost">移除</button></div>
   <div class="modal-actions"><button id="btnInstall" class="btn btn-ghost">建立 / 修復套件</button><button id="btnEnvClose" class="btn btn-primary">完成</button></div>
 </div></div>
 

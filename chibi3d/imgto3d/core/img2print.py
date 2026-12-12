@@ -1341,8 +1341,9 @@ def _main():
     import tempfile
     ap = argparse.ArgumentParser()
     ap.add_argument("image")
-    ap.add_argument("--mode", choices=["hy", "ai", "relief"], default="hy",
-                    help="輸入是圖片時用哪種方式; 輸入是 3D 模型檔 (GLB/OBJ/PLY/STL) 時自動改用匯入")
+    ap.add_argument("--mode", choices=["hy", "ai", "relief", "trellis"], default="hy",
+                    help="輸入是圖片時用哪種方式 (trellis = Hugging Face 雲端 TRELLIS, 要網路); "
+                         "輸入是 3D 模型檔 (GLB/OBJ/PLY/STL) 時自動改用匯入")
     ap.add_argument("--up", choices=["auto", "y", "z"], default="auto", help="匯入模型的朝上軸 (auto: GLB/OBJ=Y, 其他=Z)")
     ap.add_argument("--hy-quality", choices=["fast", "fine"], default="fast",
                     help="混元形狀品質: fast = Turbo 5 步 (快), fine = 完整 30 步、解析度 384 (細節較多)")
@@ -1365,7 +1366,7 @@ def _main():
     is_model = os.path.splitext(a.image)[1].lower() in MODEL_EXTS
     if is_model:
         a.mode = "import"
-    res = a.res or {"hy": 256, "ai": 256, "relief": 220, "import": 256}[a.mode]
+    res = a.res or {"hy": 256, "ai": 256, "relief": 220, "import": 256, "trellis": 256}[a.mode]
     k = max(1, min(8, a.colors))
 
     name = os.path.splitext(os.path.basename(a.image))[0]
@@ -1440,6 +1441,21 @@ def _main():
         step(3, f"AI 推測完整 3D 形狀 ({dev})" if models.all_cached(models.TRIPOSR)
              else f"AI 推測完整 3D 形狀 ({dev}，第一次會下載約 1.7 GB 模型)")
         mesh, seg_palette = build_ai(rgba, use_cuda, res, k)
+    elif a.mode == "trellis":
+        # Hugging Face 雲端 TRELLIS 產生帶貼圖的 GLB, 再當成匯入的模型處理 (封口、取貼圖顏色)
+        sys.path.insert(0, HERE)
+        import trellis_cloud
+        tkey = {"v": 1, "space": trellis_cloud.SPACE}
+        glb = PROG.get("trellis", tkey)
+        if glb:
+            step(3, "TRELLIS 雲端產生 3D (重用上次的結果)")
+        else:
+            step(3, "TRELLIS 雲端產生 3D (要網路，排隊加運算通常 1～3 分鐘)")
+            glb = trellis_cloud.generate_glb(a.image, PROG.file("trellis", ".glb"), report=detail)
+            PROG.put("trellis", tkey, glb)
+        detail("封口成實心、轉換貼圖顏色…")
+        mesh = build_import(glb, res, "y")
+        seg_palette = None
     else:
         sys.path.insert(0, HERE)
         import models
@@ -1488,7 +1504,7 @@ def _main():
     # 第二張預覽: AI / 匯入模式顯示分色前的顏色, 浮雕模式維持深度圖
     p_mid = os.path.join(prev, f"{name_key}_mid.png")
     p_mid_big = os.path.join(prev, f"{name_key}_mid_big.png")
-    if a.mode in ("hy", "ai", "import"):
+    if a.mode in ("hy", "ai", "import", "trellis"):
         vc = np.asarray(mesh.visual.vertex_colors)[:, :3].astype(float)
         fc = vc[mesh.faces].mean(axis=1)
         detail("畫分色前的預覽圖…")

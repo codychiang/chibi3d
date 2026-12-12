@@ -44,11 +44,17 @@ REPORT_DIR = os.path.join(cc.LOCAL_DIR, "reports")
 
 
 def redact(text):
-    """問題回報不帶個人資料: 使用者目錄換成 %USERPROFILE%"""
+    """問題回報不帶個人資料: 使用者目錄換成 %USERPROFILE%, Hugging Face token 遮掉"""
     home = os.path.expanduser("~")
     for h in {home, home.replace("\\", "/"), home.lower()}:
         text = text.replace(h, "%USERPROFILE%")
-    return text
+    return re.sub(r"hf_[A-Za-z0-9]{8,}", "hf_***", text)
+
+
+def hf_token_path(venv):
+    """Hugging Face token 檔: worker 的 HF_HOME (<venv>/models/huggingface) 下的 token。
+    gradio_client / huggingface_hub 會自動讀, 兩個分頁 (AI 生圖、圖片 → 3D) 共用; 不放命令列、不寫日誌"""
+    return os.path.join(os.path.abspath(venv), "models", "huggingface", "token") if venv else ""
 
 
 def clean_old_logs(days=14):
@@ -124,7 +130,7 @@ class Studio:
             "base_shape": p.get("base_shape", "round"), "base_height": p.get("base_height", 3),
             "theme": p.get("theme", "all"), "loop": p.get("loop", False), "head": p.get("head", "auto"),
             "printable": p.get("printable", True), "clean3d": p.get("clean3d", True),
-            "animal": p.get("animal", "natural"),
+            "animal": p.get("animal", "natural"), "trellis_ok": p.get("trellis_ok", False),
             "commercial": p.get("commercial", False), "region": p.get("region", "TW"),
             "out": self.cfg.get("out", "") or cc.DEFAULT_OUT,
         }
@@ -134,7 +140,8 @@ class Studio:
             p = self.cfg.setdefault("params", {})
             for k in ("model", "size", "count", "style", "device", "preset3d", "height", "colors",
                       "auto_pick", "batch", "commercial", "region", "infill", "material", "price", "strength",
-                      "base_shape", "base_height", "theme", "loop", "head", "printable", "clean3d", "animal"):
+                      "base_shape", "base_height", "theme", "loop", "head", "printable", "clean3d", "animal",
+                  "trellis_ok"):
                 if k in s:
                     p[k] = s[k]
             if "steps" in s:  # 每個模型各自記住步數
@@ -812,6 +819,7 @@ class Studio:
             return {
                 "app": {"name": cc.APP_NAME, "version": cc.VERSION},
                 "env": dict(self.env), "job": self.job, "current": self.current, "queue": len(self.queue),
+                "hf_token_set": bool(venv) and os.path.isfile(hf_token_path(venv)),
                 "works": works, "settings": s, "steps": self.steps_for(s["model"]),
                 "models": [dict({"key": k, "name": m["name"], "desc": m["desc"], "gb": m["gb"], "steps": m["steps"],
                                  "sizes": m["sizes"], "license": m["license"],
@@ -1053,6 +1061,31 @@ def open_url(url: str) -> None:
 
 
 # ---------- 環境與設定
+TRELLIS_SPACE_URL = "https://huggingface.co/spaces/trellis-community/TRELLIS"
+
+
+@app.expose
+def save_hf_token(token: str = "") -> bool:
+    """存 Hugging Face token (TRELLIS 雲端用自己帳號的額度)。空字串 = 刪掉。回傳現在有沒有設定"""
+    venv = S.cfg.get("venv")
+    if not venv or not os.path.isdir(venv):
+        raise RpcError("先在上面選好 Python 環境（venv）資料夾")
+    p = hf_token_path(venv)
+    token = (token or "").strip()
+    if not token:
+        if os.path.isfile(p):
+            os.remove(p)
+        S.log("已移除 Hugging Face token")
+        return False
+    if not re.fullmatch(r"hf_[A-Za-z0-9]{20,}", token):
+        raise RpcError("token 格式不對：應該是 hf_ 開頭的一串英數字（到 huggingface.co/settings/tokens 建立，權限選 Read 即可）")
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p, "w", encoding="ascii") as f:
+        f.write(token)
+    S.log("已儲存 Hugging Face token")  # 不寫 token 本身
+    return True
+
+
 @app.expose
 def choose_output_folder() -> str:
     """跳出選資料夾視窗, 設成輸出資料夾; 回傳目前的輸出資料夾"""
