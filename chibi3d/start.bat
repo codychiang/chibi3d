@@ -13,11 +13,11 @@ if not exist "%~dp0web_app\main.py" (
     pause
     exit /b 1
 )
-rem The 3D step uses imgTo3d\core\img2print.py: the imgTo3d folder must sit next to chibi3d.
-if not exist "%~dp0..\imgTo3d\core\img2print.py" (
-    echo imgTo3d was not found next to this folder:
-    echo   expected %~dp0..\imgTo3d\core\img2print.py
-    echo Put the chibi3d and imgTo3d folders in the same parent folder.
+rem The 3D step uses imgto3d\core\img2print.py (inside this folder).
+if not exist "%~dp0imgto3d\core\img2print.py" (
+    echo imgto3d was not found inside this folder:
+    echo   expected %~dp0imgto3d\core\img2print.py
+    echo Please extract the whole Chibi3D package again.
     pause
     exit /b 1
 )

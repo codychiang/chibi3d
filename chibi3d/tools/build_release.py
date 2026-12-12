@@ -7,8 +7,8 @@ zip 內容 (解壓縮後雙擊「Start Chibi3D.bat」或 chibi3d\\setup.bat 就�
   Chibi3D/
     Start Chibi3D.bat        呼叫 chibi3d\\setup.bat (檢查 / 安裝 Python, 再啟動)
     讀我.txt                 安裝與使用說明、授權摘要
-    chibi3d/                 本程式 (不含 dist、tools、__pycache__)
-    imgTo3d/core/            轉 3D 用的 imgTo3d 核心 (含混元 3D、TripoSR 程式碼與授權檔)
+    chibi3d/                 本程式 (不含 dist、tools、__pycache__), 含 imgto3d/ (圖 -> 3D、混元 3D、TripoSR 程式碼與授權檔)
+                             和 direct/ (直接捏塑)
 不包含: Python 本身、venv、AI 模型 (第一次使用時由程式下載到 venv), 使用者的設定與作品。
 """
 import os
@@ -18,7 +18,6 @@ import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 APP = os.path.dirname(HERE)  # chibi3d/
-WS = os.path.dirname(APP)  # 放 chibi3d 和 imgTo3d 的資料夾
 sys.path.insert(0, os.path.join(APP, "core"))
 import chibi_common as cc  # noqa: E402
 
@@ -68,15 +67,13 @@ def add_tree(z, src, arc_root):
 
 
 def main():
-    img_core = os.path.join(WS, "imgTo3d", "core")
-    if not os.path.isfile(os.path.join(img_core, "img2print.py")):
-        sys.exit(f"找不到 imgTo3d：{img_core}")
+    if not os.path.isfile(os.path.join(cc.IMG_CORE, "img2print.py")):
+        sys.exit(f"找不到 imgto3d：{cc.IMG_CORE}")
     dist = os.path.join(APP, "dist")
     os.makedirs(dist, exist_ok=True)
     dst = os.path.join(dist, f"Chibi3D-{cc.VERSION}.zip")
     with zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as z:
         n = add_tree(z, APP, "Chibi3D/chibi3d")
-        n += add_tree(z, img_core, "Chibi3D/imgTo3d/core")
         z.writestr("Chibi3D/Start Chibi3D.bat", START_BAT)
         z.writestr("Chibi3D/讀我.txt", README.format(ver=cc.VERSION, when=time.strftime("%Y-%m-%d %H:%M")))
     print(f"已打包 {n + 2} 個檔案：{dst}（{os.path.getsize(dst) / 1e6:.1f} MB）")

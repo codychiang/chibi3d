@@ -1119,26 +1119,29 @@ def quit_app() -> None:
     threading.Thread(target=lambda: (time.sleep(0.3), os._exit(0)), daemon=True).start()
 
 
-# ---------------------------------------------------------------- 「直接捏塑」分頁
-class DirectTab:
-    """在背景啟動 chibi3d_direct 的服務 (不開視窗), 介面用 iframe 把它當成第二個分頁。
-    它用 --parent-pid 盯著本程式, 本程式結束它也會結束。"""
+# ---------------------------------------------------------------- 另外兩個分頁: 直接捏塑 / 圖片 → 3D
+class SideTab:
+    """在背景啟動另一個程式的服務 (不開視窗), 介面用 iframe 把它當成一個分頁:
+      direct/   直接捏塑 (不經過 2D 圖, 用程式捏出可拆件公仔)
+      imgto3d/  圖片 → 3D (用自己的圖片轉 3D、浮雕、手動塗色)
+    它們用 --parent-pid 盯著本程式, 本程式結束它們也會結束。"""
 
-    def __init__(self):
+    def __init__(self, label, main_py):
+        self.label, self.main_py = label, main_py
         self.url, self.why, self.proc = None, "", None
 
     def start(self):
-        if not os.path.isfile(cc.DIRECT_MAIN):
-            self.why = "找不到直接捏塑的程式（chibi3d\\direct 資料夾）"
+        if not os.path.isfile(self.main_py):
+            self.why = f"找不到{self.label}的程式（{os.path.relpath(self.main_py, cc.APP_DIR)}）"
             return
         self.why = "啟動中…"
         try:
-            self.proc = subprocess.Popen([sys.executable, "-u", cc.DIRECT_MAIN, "--no-window", "--print-url",
-                                          "--parent-pid", str(os.getpid())], cwd=os.path.dirname(cc.DIRECT_MAIN),
+            self.proc = subprocess.Popen([sys.executable, "-u", self.main_py, "--no-window", "--print-url",
+                                          "--parent-pid", str(os.getpid())], cwd=os.path.dirname(self.main_py),
                                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=NO_WINDOW,
                                          text=True, encoding="utf-8", errors="replace")
         except OSError as e:
-            self.why = f"無法啟動直接捏塑：{e}"
+            self.why = f"無法啟動{self.label}：{e}"
             return
         threading.Thread(target=self._read, daemon=True).start()
 
@@ -1147,22 +1150,34 @@ class DirectTab:
             line = line.strip()
             if line.startswith("http://127.0.0.1:"):
                 self.url, self.why = line, ""
-                S.log(f"直接捏塑分頁：{line}")
+                S.log(f"{self.label}分頁：{line}")
         if not self.url:
-            self.why = "直接捏塑的服務沒有啟動成功"
+            self.why = f"{self.label}的服務沒有啟動成功"
+
+    def info(self):
+        return {"url": self.url, "why": self.why}
 
     def stop(self):
         if self.proc and self.proc.poll() is None:
             self.proc.terminate()
 
 
-DIRECT = DirectTab()
+TABS = {"direct": SideTab("直接捏塑", cc.DIRECT_MAIN), "image": SideTab("圖片 → 3D", cc.IMAGE_MAIN)}
+
+
+@app.expose
+def get_side_tab(tab: str) -> dict:
+    """另外兩個分頁 (direct = 直接捏塑, image = 圖片 → 3D) 的網址: {"url": 網址或 None, "why": 還不能用的原因}"""
+    t = TABS.get(tab)
+    if not t:
+        raise RpcError(f"沒有這個分頁：{tab}")
+    return t.info()
 
 
 @app.expose
 def get_direct_tab() -> dict:
-    """「直接捏塑」分頁的網址: {"url": 網址或 None, "why": 還不能用的原因}"""
-    return {"url": DIRECT.url, "why": DIRECT.why}
+    """(舊名稱, 同 get_side_tab("direct"))"""
+    return TABS["direct"].info()
 
 
 # ---------------------------------------------------------------- 啟動
@@ -1182,7 +1197,8 @@ def main():
     clean_old_logs()
     S.log(f"{cc.APP_NAME} {cc.VERSION} 啟動")
     threading.Thread(target=S.check_update, daemon=True).start()
-    DIRECT.start()
+    for tab in TABS.values():
+        tab.start()
     no_window = "--no-window" in sys.argv  # 測試用: 只開服務
     if "--print-url" in sys.argv:
         print(url, flush=True)
@@ -1210,7 +1226,8 @@ def main():
         if time.time() - S.last_ping > 20 and not no_window:
             break
     S.stop()
-    DIRECT.stop()
+    for tab in TABS.values():
+        tab.stop()
     os._exit(0)
 
 

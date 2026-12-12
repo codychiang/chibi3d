@@ -27,7 +27,7 @@ import zipfile
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-IMG_CORE = os.path.normpath(os.path.join(HERE, "..", "..", "..", "imgTo3d", "core"))  # chibi3d/direct/core -> imgTo3d/core
+IMG_CORE = os.path.normpath(os.path.join(HERE, "..", "..", "imgto3d", "core"))  # chibi3d/direct/core -> chibi3d/imgto3d/core
 sys.path.insert(0, HERE)
 sys.path.insert(1, IMG_CORE)
 

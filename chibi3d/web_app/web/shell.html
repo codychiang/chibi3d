@@ -32,18 +32,21 @@
   <span class="brand"><img src="icon.png" alt="">Chibi3D Studio</span>
   <button class="tab" data-tab="ai">AI 生圖 → 3D<small>描述 → 概念圖 → 3D</small></button>
   <button class="tab" data-tab="direct">直接捏塑<small>描述 → 可拆件公仔</small></button>
+  <button class="tab" data-tab="image">圖片 → 3D<small>自己的圖 → 3D、浮雕、塗色</small></button>
 </nav>
 <div class="pages">
   <iframe id="page-ai" title="AI 生圖 → 3D"></iframe>
   <div id="page-direct" class="wait">直接捏塑啟動中…</div>
+  <div id="page-image" class="wait">圖片 → 3D 啟動中…</div>
 </div>
 <script type="module">
-import { getDirectTab } from "./api.js";
+import { getSideTab } from "./api.js";
 
 const tabs = [...document.querySelectorAll(".tab")];
-// 原本 index.html 的網址參數 (#3d&sel=…、#about) 照樣傳給「AI 生圖」分頁; #direct 直接開「直接捏塑」
+// 原本 index.html 的網址參數 (#3d&sel=…、#about) 照樣傳給「AI 生圖」分頁; #direct / #image 直接開那個分頁
+const SIDE = ["direct", "image"];
 const hash = location.hash.replace(/^#/, "");
-document.getElementById("page-ai").src = "index.html" + (hash && hash !== "direct" ? "#" + hash : "");
+document.getElementById("page-ai").src = "index.html" + (hash && !SIDE.includes(hash) ? "#" + hash : "");
 
 function show(name) {
   tabs.forEach((b) => b.classList.toggle("on", b.dataset.tab === name));
@@ -51,24 +54,24 @@ function show(name) {
   sessionStorage.setItem("tab", name);
 }
 tabs.forEach((b) => (b.onclick = () => show(b.dataset.tab)));
-show(hash === "direct" ? "direct" : sessionStorage.getItem("tab") || "ai");
+show(SIDE.includes(hash) ? hash : sessionStorage.getItem("tab") || "ai");
 
-// 「直接捏塑」是另一個本機服務, 啟動要 1~2 秒: 拿到網址才放 iframe
-async function loadDirect() {
+// 「直接捏塑」「圖片 → 3D」是另外的本機服務, 啟動要 1~2 秒: 拿到網址才放 iframe
+async function loadSide(name) {
   let info;
-  try { info = await getDirectTab(); } catch (e) { info = { url: null, why: e.message }; }
-  const box = document.getElementById("page-direct");
+  try { info = await getSideTab(name); } catch (e) { info = { url: null, why: e.message }; }
+  const box = document.getElementById("page-" + name);
   if (info.url) {
     const f = document.createElement("iframe");
-    f.id = "page-direct"; f.title = "直接捏塑"; f.src = info.url;
+    f.id = "page-" + name; f.title = box.textContent.replace("啟動中…", "").trim(); f.src = info.url;
     f.className = box.className.replace("wait", "");
     box.replaceWith(f);
     return;
   }
-  box.textContent = info.why || "直接捏塑啟動中…";
-  if (!info.why || info.why.endsWith("…")) setTimeout(loadDirect, 700);
+  if (info.why) box.textContent = info.why;
+  if (!info.why || info.why.endsWith("…")) setTimeout(() => loadSide(name), 700);
 }
-loadDirect();
+SIDE.forEach(loadSide);
 
 // 「AI 生圖」分頁按「改用直接捏塑」: 切過去並把描述填進它的描述框
 window.addEventListener("message", (e) => {

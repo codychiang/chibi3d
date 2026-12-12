@@ -10,7 +10,7 @@ import sys
 
 CORE_DIR = os.path.dirname(os.path.abspath(__file__))
 APP_DIR = os.path.dirname(CORE_DIR)
-IMG_CORE = os.path.normpath(os.path.join(APP_DIR, "..", "..", "imgTo3d", "core"))  # direct 放在 chibi3d/direct/ 裡
+IMG_CORE = os.path.normpath(os.path.join(APP_DIR, "..", "imgto3d", "core"))  # chibi3d/direct -> chibi3d/imgto3d
 WORKER = os.path.join(CORE_DIR, "sculpt.py")
 LLM_WORKER = os.path.join(CORE_DIR, "llm_spec.py")  # 自然語言 -> 規格 (本地小型語言模型, 常駐)
 LLM_MODEL = "Qwen/Qwen2.5-1.5B-Instruct"

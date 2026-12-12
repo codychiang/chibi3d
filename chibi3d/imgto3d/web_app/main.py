@@ -331,6 +331,8 @@ class Studio:
         if visible:
             self.mini_dismissed = False
             return
+        if EMBEDDED:  # 嵌在 Chibi3D Studio 的分頁裡: 縮小時的小進度條由 Chibi3D 自己顯示
+            return
         if self.mini_proc is None or self.mini_proc.poll() is not None:
             exe = sys.executable
             w = os.path.join(os.path.dirname(exe), "pythonw.exe")  # 不要跳出主控台視窗
@@ -592,6 +594,24 @@ def find_edge():
     return None
 
 
+def parent_alive(pid):
+    """Windows: 父行程還在嗎 (不能用 os.kill(pid, 0), 在 Windows 上那會直接把它結束掉)"""
+    import ctypes
+    k32 = ctypes.windll.kernel32
+    h = k32.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+    if not h:
+        return False
+    try:
+        return k32.WaitForSingleObject(h, 0) == 0x102  # WAIT_TIMEOUT = 還在跑
+    finally:
+        k32.CloseHandle(h)
+
+
+# --parent-pid N: 被 Chibi3D Studio 當成「圖片 → 3D」分頁嵌入, 它結束了這裡也跟著結束
+PARENT = int(sys.argv[sys.argv.index("--parent-pid") + 1]) if "--parent-pid" in sys.argv else None
+EMBEDDED = PARENT is not None
+
+
 def main():
     S.env["gpu"] = core.detect_nvidia()
     threading.Thread(target=S.ensure_env, args=(False,), daemon=True).start()
@@ -628,6 +648,8 @@ def main():
     time.sleep(8)
     while True:
         time.sleep(2)
+        if PARENT and not parent_alive(PARENT):
+            break
         if proc is not None and proc.poll() is not None and time.time() - S.last_ping > 6:
             break
         if time.time() - S.last_ping > 20 and not no_window:

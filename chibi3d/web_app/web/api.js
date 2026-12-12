@@ -75,5 +75,6 @@ export const onJobDone = (cb) => listen("job_done", cb);
 export const faceHint = (desc, subject = "") => call("face_hint", { desc, subject });
 
 // ---------- 分頁
-/** 「直接捏塑」分頁 (chibi3d_direct) 的網址 => { url: 網址或 null, why: 還不能用的原因 } */
-export const getDirectTab = () => call("get_direct_tab");
+/** 另外的分頁的網址 => { url: 網址或 null, why: 還不能用的原因 }
+ *  name: "direct" = 直接捏塑 (direct/), "image" = 圖片 → 3D (imgto3d/) */
+export const getSideTab = (tab) => call("get_side_tab", { tab });
