@@ -1126,7 +1126,7 @@ class DirectTab:
 
     def start(self):
         if not os.path.isfile(cc.DIRECT_MAIN):
-            self.why = "找不到 chibi3d_direct（要和 chibi3d 放在同一個資料夾裡）"
+            self.why = "找不到直接捏塑的程式（chibi3d\\direct 資料夾）"
             return
         self.why = "啟動中…"
         try:

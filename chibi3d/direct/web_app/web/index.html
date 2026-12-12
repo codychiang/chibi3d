@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chibi3D Direct — 直接捏出 Q 版 3D 公仔</title>
+<link rel="icon" type="image/png" href="favicon.png">
+<link rel="stylesheet" href="app.css">
+<script type="importmap">
+{ "imports": { "three": "./vendor/three.module.min.js", "three/addons/": "./vendor/addons/" } }
+</script>
+</head>
+<body>
+<div id="app">
+
+  <!-- ============ 左欄: 作品 ============ -->
+  <aside class="left">
+    <div class="brand">
+      <img class="logo" src="icon.png" alt="">
+      <div>
+        <div class="brand-name">Chibi3D Direct</div>
+        <div class="brand-sub">一句話，直接捏出 3D 公仔</div>
+      </div>
+    </div>
+    <div class="section-head"><span>作品 <b id="workCount">0</b></span></div>
+    <div id="works" class="works"></div>
+  </aside>
+
+  <!-- ============ 中間: 3D 預覽 ============ -->
+  <main class="center">
+    <div class="toolbar">
+      <div class="seg small" id="segView">
+        <button data-v="full" class="on">全彩</button>
+        <button data-v="ams">分色（印材）</button>
+      </div>
+      <div class="seg small hidden" id="segExplode">
+        <button data-x="0" class="on">組合</button>
+        <button data-x="1">拆開</button>
+      </div>
+      <div class="seg small" id="segCam">
+        <button data-c="full" class="on">正面</button>
+        <button data-c="iso">斜角</button>
+        <button data-c="left">左側</button>
+        <button data-c="back">背面</button>
+      </div>
+      <div class="grow"></div>
+      <span class="chip" id="bedChip"></span>
+    </div>
+    <div id="viewer" class="viewer">
+      <div id="empty" class="empty">
+        <div class="spinner"></div>
+        <div class="empty-title">還沒有作品</div>
+        <div class="empty-sub">在右邊用一句話描述你的公仔，按「✨ 生成」</div>
+      </div>
+      <div id="progress" class="progress hidden">
+        <div class="pg-msg" id="pgMsg"></div>
+        <div class="bar"><div id="pgBar"></div></div>
+        <div class="pg-detail" id="pgDetail"></div>
+      </div>
+    </div>
+    <div class="result" id="resultBox">
+      <div class="result-desc" id="resDesc"></div>
+      <div id="resPieces" class="pieces"></div>
+      <div class="result-row">
+        <div id="resPal" class="palette"></div>
+        <div class="grow"></div>
+        <span id="resInfo" class="muted"></span>
+        <button class="btn btn-ghost" id="btnOpenDir">開啟資料夾</button>
+        <button class="btn btn-ghost" id="btnLoadSpec">載入這個規格</button>
+      </div>
+    </div>
+  </main>
+
+  <!-- ============ 右欄: 描述 + 規格 ============ -->
+  <aside class="right">
+    <div class="scroll">
+      <div class="card">
+        <div class="card-title">描述你的公仔 <span class="muted" id="llmState"></span></div>
+        <textarea id="desc" rows="3" placeholder="用一句話描述就好，例如：一個愛睡覺的小女巫，抱著她的黑貓；穿雨衣撐傘的柴犬"></textarea>
+        <button class="btn btn-go btn-block" id="btnGenerate">✨ 生成</button>
+        <div class="row">
+          <button class="btn btn-ghost grow" id="btnParse">只理解描述</button>
+          <button class="btn btn-ghost grow" id="btnRandom">🎲 隨機角色</button>
+        </div>
+        <div id="found" class="found"></div>
+        <div class="hint" id="understood"></div>
+      </div>
+
+      <details class="card" id="advCard">
+        <summary class="card-title">進階調整（角色規格） <span class="muted" id="specDesc"></span></summary>
+        <div id="specForm"></div>
+        <div class="row small-row">
+          <span class="muted">隨機種子</span>
+          <input type="number" id="seed" class="num">
+          <button class="link" id="btnReroll" title="同樣的描述，換一組隨機的細節">換一組細節</button>
+        </div>
+      </details>
+
+      <div class="card">
+        <div class="card-title">輸出</div>
+        <div class="field"><label>高度</label><div class="ctl"><input type="range" id="height" min="30" max="200" step="5"><span id="heightV" class="val"></span></div></div>
+        <div class="field"><label>印材顏色數</label><div class="ctl"><input type="range" id="colors" min="1" max="16" step="1"><span id="colorsV" class="val"></span></div></div>
+        <div class="field"><label>細緻度</label><div class="ctl"><div class="seg small" id="segQuality"></div></div></div>
+        <div class="field"><label>可拆件</label><div class="ctl"><div class="multi" id="splitBox"></div></div></div>
+        <div class="field"><label>理解描述</label><div class="ctl"><label class="chk"><input type="checkbox" id="useLlm"> 用本地語言模型（免費、離線）</label></div></div>
+        <div class="field"><label>輸出資料夾</label><div class="ctl"><button class="link path" id="btnOut"></button></div></div>
+      </div>
+    </div>
+    <div class="actions">
+      <div class="row" style="margin-top:0">
+        <button class="btn btn-primary grow" id="btnSculpt">照規格捏（新作品）</button>
+        <button class="btn btn-ghost grow" id="btnUpdate">更新目前作品</button>
+      </div>
+    </div>
+  </aside>
+
+  <!-- ============ 狀態列 ============ -->
+  <footer class="status">
+    <span class="dot" id="envDot"></span><span id="envLabel"></span>
+    <button class="link" id="btnInstall">建立 / 修復</button>
+    <button class="link" id="btnVenv">選擇 venv</button>
+    <div class="grow"></div>
+    <button class="link" id="btnLog">執行日誌</button>
+  </footer>
+</div>
+
+<div id="logPanel" class="log-panel hidden"><pre id="log"></pre></div>
+<div id="toast" class="toast hidden"></div>
+<datalist id="palette"></datalist>
+<script type="module" src="app.js"></script>
+</body>
+</html>

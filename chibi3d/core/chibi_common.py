@@ -23,8 +23,8 @@ def version_tuple(v):
 CORE_DIR = os.path.dirname(os.path.abspath(__file__))
 APP_DIR = os.path.dirname(CORE_DIR)
 IMG_CORE = os.path.normpath(os.path.join(APP_DIR, "..", "imgTo3d", "core"))  # imgTo3d 的核心
-# 「直接捏塑」分頁: 另一個程式 chibi3d_direct (不經過 2D 圖, 用程式直接捏出可拆件公仔)
-DIRECT_MAIN = os.path.normpath(os.path.join(APP_DIR, "..", "chibi3d_direct", "web_app", "main.py"))
+# 「直接捏塑」分頁: direct/ (不經過 2D 圖, 用程式直接捏出可拆件公仔; 本身也能單獨執行)
+DIRECT_MAIN = os.path.join(APP_DIR, "direct", "web_app", "main.py")
 GEN_WORKER = os.path.join(CORE_DIR, "chibi_gen.py")  # 文字 -> Q 版概念圖 (venv)
 WORKER_3D = os.path.join(IMG_CORE, "img2print.py")  # 圖 -> 3D 列印模型 (venv, imgTo3d)
 BASE_WORKER = os.path.join(CORE_DIR, "addbase.py")  # 3D 後處理: 加底座 (venv)
