@@ -118,6 +118,36 @@ THEMES = {
 }
 
 
+# 臉部表情: 讓每個角色的臉不一樣 (不然都是同一號微笑)
+EXPRESSIONS = [
+    ("眨眼", "winking"), ("開心大笑", "laughing with open mouth"), ("瞇眼笑", "smiling with closed eyes"),
+    ("嘟嘴", "pouting"), ("驚訝", "surprised face"), ("得意地笑", "confident smirk"), ("吐舌頭", "sticking out tongue"),
+    ("閃亮大眼睛", "big sparkly eyes"), ("臉紅", "blushing cheeks"),
+]
+# 人物的髮型 / 髮色 (戴頭盔、全罩的角色不加)
+HAIRSTYLES = [
+    ("雙馬尾", "twin tails"), ("馬尾", "ponytail"), ("包包頭", "double hair buns"), ("短髮", "short bob hair"),
+    ("長直髮", "long straight hair"), ("捲髮", "curly hair"), ("刺刺頭", "spiky hair"), ("丸子頭", "top bun"),
+    ("呆毛", "messy hair with ahoge"),
+]
+HAIR_COLORS = [("黑色", "black"), ("棕色", "brown"), ("金色", "blonde"), ("粉紅色", "pink"), ("銀色", "silver"),
+               ("藍色", "blue"), ("紅色", "red")]
+_NO_HAIR = ("astronaut", "knight", "robot", "ninja")
+# 常見動物的毛色 (英文角色名 -> [(中文, 英文)])
+FUR_COLORS = {
+    "cat": [("橘色虎斑", "orange tabby"), ("三花", "calico"), ("黑色", "black"), ("白色", "white"), ("灰色", "grey")],
+    "bunny": [("白色", "white"), ("棕色", "brown"), ("灰色", "grey"), ("黑白", "black and white")],
+    "hamster": [("金色", "golden"), ("白色", "white"), ("灰白", "grey and white")],
+    "teddy bear": [("棕色", "brown"), ("白色", "white"), ("蜂蜜色", "honey colored")],
+    "fox": [("橘紅色", "red"), ("雪白", "arctic white")],
+    "piglet": [("粉紅色", "pink"), ("黑白花", "black and white spotted")],
+    "baby dragon": [("綠色", "green"), ("紫色", "purple"), ("藍色", "blue"), ("紅色", "red")],
+    "baby dinosaur": [("綠色", "green"), ("橘色", "orange"), ("藍色", "blue")],
+    "frog": [("綠色", "green"), ("黃色", "yellow")],
+    "hedgehog": [("棕色", "brown"), ("白色", "white")],
+}
+
+
 def random_character(rng=None, theme="all"):
     """回傳 {"zh": 中文描述, "en": 英文描述}; theme: THEMES 的 key"""
     r = rng or random.Random()
@@ -127,9 +157,24 @@ def random_character(rng=None, theme="all"):
                                 r.choice(POSES))
     if acc[0][:1] in "拿抱提雙":  # 配件要用手: 姿勢就不要再用手 (不然「拿著劍 + 雙手叉腰」畫不出來)
         pose = r.choice([p for p in POSES if p[0] in ("開心地站著", "微笑站好", "害羞地站著")])
-    zh = f"穿著{col[0]}{out[0]}的Q版{sub[0]}，{acc[0]}，{pose[0]}"
-    art = "an" if sub[1][0] in "aeiou" else "a"
-    en = f"{art} {sub[1]} wearing {col[1]} {out[1]}, {acc[1]}, {pose[1]}"
+    expr = r.choice(EXPRESSIONS)
+    # 外觀: 人物加髮型髮色, 常見動物加毛色 (一半機率; 全部都加的話提示詞太長)
+    look_zh, look_en = "", ""
+    if sub[1] in FUR_COLORS and r.random() < 0.6:
+        fur = r.choice(FUR_COLORS[sub[1]])
+        look_zh, look_en = fur[0], fur[1] + " "
+    elif not animal_face(sub[1]) and sub[1] not in _NO_HAIR and r.random() < 0.7:
+        hs, hc = r.choice(HAIRSTYLES), r.choice(HAIR_COLORS)
+        look_zh, look_en = f"{hc[0]}{hs[0]}", f" with {hc[1]} {hs[1]}"
+    if look_en.endswith(" ") and look_en.strip():  # 毛色放在動物名前面: an orange tabby cat
+        name_zh, name_en = f"{look_zh}Q版{sub[0]}", f"{look_en}{sub[1]}"
+    elif look_en:
+        name_zh, name_en = f"Q版{sub[0]}（{look_zh}）", f"{sub[1]}{look_en}"
+    else:
+        name_zh, name_en = f"Q版{sub[0]}", sub[1]
+    zh = f"穿著{col[0]}{out[0]}的{name_zh}，{acc[0]}，{pose[0]}，{expr[0]}"
+    art = "an" if name_en[0] in "aeiou" else "a"
+    en = f"{art} {name_en} wearing {col[1]} {out[1]}, {acc[1]}, {pose[1]}, {expr[1]}"
     return {"zh": zh, "en": en}
 
 
