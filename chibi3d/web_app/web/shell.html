@@ -69,7 +69,7 @@
   <div id="page-cloud">
     <div class="svc-list" id="svcList">
       <div class="hd">雲端服務都<b>不是完全免費</b>：都有額度限制，數字是參考值，以各官網為準。
-        做好的模型下載後，用下面的匯入列轉成可列印的 STL / 3MF。完全免費、不限次數的是本機的「AI 生圖」「圖片 → 3D」（混元 3D）。</div>
+        做好的模型下載後，用下面的匯入列轉成可列印的 STL / 3MF。完全免費、不限次數的是本機的「AI 生圖」「圖片 → 3D」（混元 3D）。<br><b>要登入</b>（微信、QQ、HF 帳號）時請用「↗ 瀏覽器開」：內嵌在這裡登入狀態存不起來。</div>
     </div>
     <div class="svc-view" id="svcView"></div>
     <div class="imp" id="impBar">
@@ -98,7 +98,8 @@ const SERVICES = [
     quota: "HF 帳號每天幾分鐘 GPU（所有 HF Space 共用）", lic: "騰訊混元社群授權：歐盟、英國、韓國不能用" },
   { key: "triposg", name: "TripoSG", by: "VAST · Hugging Face", embed: "https://vast-ai-triposg.hf.space", url: "https://huggingface.co/spaces/VAST-AI/TripoSG",
     quota: "HF 帳號每天幾分鐘 GPU（所有 HF Space 共用）", lic: "只有形狀（沒有顏色）；授權看模型頁" },
-  { key: "hyweb", name: "騰訊混元 3D 官網", by: "騰訊", embed: "https://3d.hunyuan.tencent.com/", url: "https://3d.hunyuan.tencent.com/",
+  // 混元官網要微信 / QQ 登入: 內嵌時登入 Cookie 會被瀏覽器當成第三方 Cookie 擋掉 (掃碼打勾後沒反應), 所以用瀏覽器開
+  { key: "hyweb", name: "騰訊混元 3D 官網", by: "騰訊", url: "https://3d.hunyuan.tencent.com/", login: true,
     quota: "登入後每天約 20 次（以官網為準）", lic: "依騰訊服務條款" },
   { key: "tripo", name: "Tripo", by: "VAST", url: "https://www.tripo3d.ai/",
     quota: "每月約 200 點（約十幾個模型）", lic: "免費版作品公開、不能商用", warn: true },
@@ -126,7 +127,8 @@ function showSvc(key) {
     } else {
       el = document.createElement("div");
       el.className = "svc-info";
-      el.innerHTML = `<h3>${s.name}</h3><div>這個網站不允許被內嵌，請用瀏覽器開啟（要登入）。<br>`
+      el.innerHTML = `<h3>${s.name}</h3><div>${s.login ? "這個網站要登入（微信 / QQ 掃碼）；內嵌在這裡時登入狀態存不起來（掃碼後沒反應），"
+        : "這個網站不允許被內嵌，"}請用瀏覽器開啟（瀏覽器會記住登入）。<br>`
         + `免費額度：${s.quota}<br><span style="color:#f5a524">${s.lic}</span><br>`
         + `做好後下載 GLB（或 OBJ），再用下面的匯入列轉成可列印的 STL / 3MF。</div>`;
       const btn = document.createElement("button");
