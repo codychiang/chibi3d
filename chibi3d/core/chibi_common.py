@@ -98,7 +98,7 @@ PRESETS_3D = {  # key: (名稱, 說明, img2print 參數, 預估用的 EST_SEC �
                  ["hy_base", "hy_shape_fast", "hy_paint"]),
     "preview": ("快速預覽", "混元形狀快速，顏色用圖片投影", ["--mode", "hy", "--hy-quality", "fast", "--no-paint"],
                 ["hy_base", "hy_shape_fast", "hy_project"]),
-    "trellis": ("TRELLIS（雲端）", "Hugging Face 雲端的 TRELLIS，形狀和貼圖品質高；要網路、圖片會上傳、免費額度有限（建議在環境設定填 HF token）",
+    "trellis": ("TRELLIS（雲端）", "Hugging Face 雲端，品質高；不是完全免費：免費帳號每天只有幾分鐘 GPU 額度（要填 HF token），用完要等隔天或升級付費的 HF PRO；要網路、圖片會上傳",
                 ["--mode", "trellis"], ["trellis"]),
     "triposr": ("TripoSR（粗略）", "較舊的開源模型：表面凹凸、臉部糊，只適合看大概形狀；要列印請用混元", ["--mode", "ai"], ["ai"]),
 }

@@ -48,7 +48,7 @@
   <div id="page-direct" class="wait">直接捏塑啟動中…</div>
   <div id="page-image" class="wait">圖片 → 3D 啟動中…</div>
   <div id="page-trellis">
-    <div class="note">Microsoft TRELLIS（MIT 授權），在 Hugging Face 的免費 GPU 上執行：需要網路、圖片會上傳到 Hugging Face、免費額度有限（登入 HF 或在「AI 生圖」的環境設定填 token 會多一些）。
+    <div class="note">Microsoft TRELLIS（MIT 授權），在 Hugging Face 的 GPU 上執行，<b>不是完全免費</b>：沒登入的額度很少，免費帳號每天幾分鐘，用完要等隔天或升級付費的 HF PRO；需要網路、圖片會上傳到 Hugging Face。
       做好的 GLB 可以下載後拖進「圖片 → 3D」轉成可列印的 STL / 3MF；或直接在「AI 生圖」的 3D 選項選 TRELLIS（雲端）。
       <a href="#" id="lnkTrellis2">在瀏覽器開啟</a></div>
   </div>
@@ -101,6 +101,15 @@ async function loadSide(name) {
   if (!info.why || info.why.endsWith("…")) setTimeout(() => loadSide(name), 700);
 }
 SIDE.forEach(loadSide);
+
+// 「AI 生圖」分頁按「送到圖片 → 3D」: 切過去並把概念圖加進它的清單
+window.addEventListener("message", (e) => {
+  if (e.origin !== location.origin || !e.data || e.data.type !== "chibi3d:to-image") return;
+  const f = document.getElementById("page-image");
+  if (f.tagName !== "IFRAME") return;  // 還沒啟動好
+  show("image");
+  f.contentWindow.postMessage({ type: "chibi3d:add-image", path: e.data.path }, new URL(f.src).origin);
+});
 
 // 「AI 生圖」分頁按「改用直接捏塑」: 切過去並把描述填進它的描述框
 window.addEventListener("message", (e) => {

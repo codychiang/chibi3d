@@ -807,3 +807,13 @@ if (qs.get("view") || qs.get("cam")) {
     if (qs.get("cam")) setTimeout(() => document.querySelector(`#segCam [data-c="${qs.get("cam")}"]`)?.click(), 2500);
   }, 300);
 }
+
+// 嵌在 Chibi3D Studio 的分頁裡時: 「AI 生圖」分頁可以把概念圖送過來 (加進清單並選取, 不自動開始轉換)
+window.addEventListener("message", async (e) => {
+  if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(e.origin)) return;  // 只接受本機的 Chibi3D Studio
+  const d = e.data || {};
+  if (d.type !== "chibi3d:add-image" || typeof d.path !== "string") return;
+  const r = await api("/api/add_path", { path: d.path });
+  if (r.added && r.added.length) { selId = r.added[0]; refresh(); }
+});
+

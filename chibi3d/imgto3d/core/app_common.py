@@ -36,7 +36,7 @@ PRESETS = {
     "fine": ("精細（建議）", "形狀細節較多＋AI 360 度貼圖"),
     "standard": ("標準", "混元形狀＋AI 貼圖，稍快"),
     "preview": ("快速預覽", "先看形狀，顏色用照片投影"),
-    "trellis": ("TRELLIS（雲端）", "Hugging Face 雲端，品質高；要網路、圖片會上傳"),
+    "trellis": ("TRELLIS（雲端）", "Hugging Face 雲端，品質高；免費額度每天幾分鐘，用完要等或付費；要網路、圖片會上傳"),
     "custom": ("自訂", "自己調整進階設定"),
 }
 PRESET_VALUES = {  # mode, 混元形狀品質, AI 貼圖, 細緻度

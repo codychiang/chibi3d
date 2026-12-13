@@ -163,7 +163,7 @@ $("presets").onclick = (e) => {
   // TRELLIS 在 Hugging Face 雲端執行: 第一次選的時候說清楚圖片會上傳
   if (b.dataset.k === "trellis" && !S.settings.trellis_ok) {
     const ok = confirm("TRELLIS（雲端）會把概念圖上傳到 Hugging Face 的伺服器轉成 3D。\n"
-      + "需要網路；免費額度有限，建議在「環境設定」填 Hugging Face token。\n\n要使用 TRELLIS 嗎？");
+      + "需要網路；不是完全免費：免費帳號每天只有幾分鐘 GPU 額度（要在「環境設定」填 Hugging Face token），\n用完要等隔天或升級付費的 HF PRO。\n\n要使用 TRELLIS 嗎？");
     if (!ok) return;
     return setSetting({ preset3d: "trellis", trellis_ok: true });
   }
@@ -290,6 +290,12 @@ if (window.parent !== window) {
 }
 $("btnMake3d").onclick = () => act(makeModel(selId));
 $("btnMore").onclick = () => { tab = "img"; act(generateMore(selId)); };
+// 送到「圖片 → 3D」分頁 (shell.html 轉交): 那邊有浮雕模式、3D 手動塗色、換顏色
+$("btnToImage").onclick = () => {
+  const w = curWork(), im = w && w.images[w.chosen ?? 0];
+  if (!im) return toast("先選一張概念圖");
+  window.parent.postMessage({ type: "chibi3d:to-image", path: im.path }, location.origin);
+};
 $("btnStop").onclick = () => act(stopAll());
 
 // 作品清單
@@ -554,6 +560,7 @@ function renderFoot() {
   $("btnStop").classList.toggle("hidden", S.job !== "run");
   ["btnGo3d", "btnGen", "btnLucky", "btnBatch"].forEach((id) => { $(id).disabled = !ok; });
   ["btnMake3d", "btnMore"].forEach((id) => { $(id).disabled = !ok || wBusy; });
+  $("btnToImage").classList.toggle("hidden", window.parent === window || !(w && w.images.length));
   $("btnGo3d").textContent = S.job === "run" ? "✨ 一鍵生成（排入佇列）" : "✨ 一鍵生成 Q 版 3D";
   $("workBtns").classList.toggle("hidden", !(w && w.images.length));
   if (w) {
