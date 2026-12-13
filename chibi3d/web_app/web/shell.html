@@ -104,7 +104,8 @@ const SERVICES = [
   { key: "hyweb", name: "騰訊混元 3D 官網", by: "騰訊", url: "https://3d.hunyuan.tencent.com/", login: true,
     quota: "登入後每天約 20 次（以官網為準）", lic: "⚠ 要用中國大陸手機號碼註冊，台灣等其他地區的號碼多半不能用", warn: true, bad: "✕ 台灣不能用" },
   { key: "tripo", name: "Tripo", by: "VAST", url: "https://www.tripo3d.ai/",
-    quota: "每月約 200 點（約十幾個模型）", lic: "免費版作品公開、不能商用", warn: true },
+    quota: "每月約 200 點，只能在網站上產生、預覽", lic: "免費版作品公開、不能商用", warn: true,
+    bad: "✕ 下載要付費", badWhy: "實測 2026-12：免費版不能匯出模型檔，要訂閱（Pro 每月約 10 美元起）才能下載 GLB，下載不了就沒辦法轉成 STL / 3MF" },
   { key: "meshy", name: "Meshy", by: "Meshy", url: "https://www.meshy.ai/",
     quota: "每月 100 點（約 3～5 個模型）", lic: "免費版 CC BY 4.0：商用要標示出處", warn: true },
 ];
