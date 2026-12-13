@@ -1064,6 +1064,44 @@ def open_url(url: str) -> None:
 TRELLIS_SPACE_URL = "https://huggingface.co/spaces/trellis-community/TRELLIS"
 
 
+def downloads_dir():
+    """Windows 的「下載」資料夾 (使用者可能搬到別的磁碟: 查已知資料夾, 查不到用 ~/Downloads)"""
+    try:
+        import ctypes
+        guid = ctypes.c_byte * 16
+        g = guid(*uuid.UUID("{374DE290-123F-4565-9164-39C4925E467B}").bytes_le)  # FOLDERID_Downloads
+        p = ctypes.c_wchar_p()
+        if ctypes.windll.shell32.SHGetKnownFolderPath(ctypes.byref(g), 0, None, ctypes.byref(p)) == 0:
+            d = p.value
+            ctypes.windll.ole32.CoTaskMemFree(p)
+            if d and os.path.isdir(d):
+                return d
+    except Exception:
+        pass
+    return os.path.join(os.path.expanduser("~"), "Downloads")
+
+
+@app.expose
+def newest_download_model(hours: float = 6) -> dict:
+    """「下載」資料夾裡最近 hours 小時內最新的 3D 模型檔 (雲端服務做好下載的 GLB / OBJ…)。
+    => {"path": 路徑或 None, "name": 檔名, "age_min": 幾分鐘前}"""
+    exts = (".glb", ".gltf", ".obj", ".ply", ".stl", ".off", ".3mf")
+    d = downloads_dir()
+    best = None
+    try:
+        for f in os.listdir(d):
+            p = os.path.join(d, f)
+            if f.lower().endswith(exts) and os.path.isfile(p):
+                m = os.path.getmtime(p)
+                if time.time() - m <= hours * 3600 and (best is None or m > best[1]):
+                    best = (p, m)
+    except OSError:
+        pass
+    if not best:
+        return {"path": None, "name": "", "age_min": 0, "dir": d}
+    return {"path": best[0], "name": os.path.basename(best[0]), "age_min": int((time.time() - best[1]) / 60), "dir": d}
+
+
 @app.expose
 def save_hf_token(token: str = "") -> bool:
     """存 Hugging Face token (TRELLIS 雲端用自己帳號的額度)。空字串 = 刪掉。回傳現在有沒有設定"""

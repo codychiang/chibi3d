@@ -27,11 +27,30 @@
   .wait { display: flex; align-items: center; justify-content: center; color: var(--muted); }
   .ext { margin-left: auto; align-self: center; color: var(--muted); font-size: 12px; text-decoration: none; padding: 4px 8px; }
   .ext:hover { color: var(--pink); }
-  /* TRELLIS 分頁: 上方一行說明 + 下面內嵌網頁 */
-  #page-trellis { display: flex; flex-direction: column; background: var(--bg); }
-  #page-trellis .note { flex: none; padding: 6px 14px; font-size: 12px; color: var(--muted); border-bottom: 1px solid var(--line); }
-  #page-trellis .note a { color: var(--pink); }
-  #page-trellis iframe { flex: 1; width: 100%; border: 0; background: #fff; }
+  /* 雲端轉 3D 分頁: 左邊服務清單, 右邊內嵌網頁 (不能內嵌的顯示說明 + 用瀏覽器開), 下面匯入列 */
+  #page-cloud { display: grid; grid-template-columns: 250px 1fr; grid-template-rows: 1fr auto; background: var(--bg); }
+  .svc-list { grid-row: 1 / 3; overflow-y: auto; border-right: 1px solid var(--line); padding: 10px; display: flex; flex-direction: column; gap: 6px; }
+  .svc-list .hd { font-size: 12px; color: var(--muted); padding: 2px 4px 6px; line-height: 1.5; }
+  .svc { text-align: left; border: 1px solid var(--line); background: var(--panel); color: var(--text); border-radius: 10px;
+    padding: 8px 10px; cursor: pointer; font: inherit; }
+  .svc:hover { border-color: #3a4766; }
+  .svc.on { border-color: var(--pink); background: rgba(244, 114, 182, .10); }
+  .svc b { font-size: 13px; } .svc .ext-mark { color: var(--muted); font-size: 11px; margin-left: 4px; }
+  .svc div { font-size: 11px; color: var(--muted); margin-top: 3px; line-height: 1.45; }
+  .svc .warn { color: #f5a524; }
+  .svc-view { position: relative; }
+  .svc-view > * { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; visibility: hidden; }
+  .svc-view > .on { visibility: visible; }
+  .svc-view iframe { background: #fff; }
+  .svc-info { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; color: var(--muted);
+    text-align: center; padding: 30px; line-height: 1.7; }
+  .svc-info h3 { color: var(--text); margin: 0; }
+  .btn { border: 0; border-radius: 10px; padding: 9px 16px; font: inherit; font-weight: 600; cursor: pointer; }
+  .btn-p { background: var(--pink); color: #3b0a24; } .btn-g { background: #172036; color: var(--text); border: 1px solid #2d3a58; }
+  .imp { grid-column: 2; display: flex; align-items: center; gap: 10px; padding: 8px 14px; border-top: 1px solid var(--line);
+    background: var(--panel); font-size: 12px; color: var(--muted); }
+  .imp.drag { outline: 2px dashed var(--pink); outline-offset: -4px; color: var(--text); }
+  .imp .grow { flex: 1; }
 </style>
 </head>
 <body>
@@ -40,44 +59,118 @@
   <button class="tab" data-tab="ai">AI 生圖 → 3D<small>描述 → 概念圖 → 3D</small></button>
   <button class="tab" data-tab="direct">直接捏塑<small>描述 → 可拆件公仔</small></button>
   <button class="tab" data-tab="image">圖片 → 3D<small>自己的圖 → 3D、浮雕、塗色</small></button>
-  <button class="tab" data-tab="trellis">TRELLIS（雲端）<small>Hugging Face 線上版</small></button>
+  <button class="tab" data-tab="cloud">雲端轉 3D<small>TRELLIS、混元、Tripo…</small></button>
   <a class="ext" href="#" id="lnkTrellis" title="用瀏覽器開啟 TRELLIS 線上版">TRELLIS 線上版 ↗</a>
 </nav>
 <div class="pages">
   <iframe id="page-ai" title="AI 生圖 → 3D"></iframe>
   <div id="page-direct" class="wait">直接捏塑啟動中…</div>
   <div id="page-image" class="wait">圖片 → 3D 啟動中…</div>
-  <div id="page-trellis">
-    <div class="note">Microsoft TRELLIS（MIT 授權），在 Hugging Face 的 GPU 上執行，<b>不是完全免費</b>：沒登入的額度很少，免費帳號每天幾分鐘，用完要等隔天或升級付費的 HF PRO；需要網路、圖片會上傳到 Hugging Face。
-      做好的 GLB 可以下載後拖進「圖片 → 3D」轉成可列印的 STL / 3MF；或直接在「AI 生圖」的 3D 選項選 TRELLIS（雲端）。
-      <a href="#" id="lnkTrellis2">在瀏覽器開啟</a></div>
+  <div id="page-cloud">
+    <div class="svc-list" id="svcList">
+      <div class="hd">雲端服務都<b>不是完全免費</b>：都有額度限制，數字是參考值，以各官網為準。
+        做好的模型下載後，用下面的匯入列轉成可列印的 STL / 3MF。完全免費、不限次數的是本機的「AI 生圖」「圖片 → 3D」（混元 3D）。</div>
+    </div>
+    <div class="svc-view" id="svcView"></div>
+    <div class="imp" id="impBar">
+      <span class="grow">① 在上面做好模型，下載 GLB / OBJ　② 把檔案<b>拖到這一條</b>，或按右邊的按鈕 → 自動送到「圖片 → 3D」轉成 STL / 3MF（分色、可列印）</span>
+      <button class="btn btn-g" id="btnNewest">匯入「下載」資料夾最新的模型</button>
+    </div>
   </div>
 </div>
 <script type="module">
-import { getSideTab, openUrl } from "./api.js";
+import { getSideTab, openUrl, newestDownloadModel } from "./api.js";
 
 const tabs = [...document.querySelectorAll(".tab")];
 // 原本 index.html 的網址參數 (#3d&sel=…、#about) 照樣傳給「AI 生圖」分頁; #direct / #image 直接開那個分頁
 const SIDE = ["direct", "image"];
-const TABS = ["ai", ...SIDE, "trellis"];
-const hash = location.hash.replace(/^#/, "");
-document.getElementById("page-ai").src = "index.html" + (hash && !["direct", "image", "trellis"].includes(hash) ? "#" + hash : "");
+const TABS = ["ai", ...SIDE, "cloud"];
+const hash = location.hash.replace(/^#/, "").replace(/^trellis$/, "cloud");
+document.getElementById("page-ai").src = "index.html" + (hash && !["direct", "image", "cloud"].includes(hash) ? "#" + hash : "");
 
-// TRELLIS 分頁: 第一次點開才載入 (啟動時不連網)
+// ---------------------------------------------------------------- 雲端轉 3D 分頁
+// embed: 可以內嵌的網址 (網站沒有禁止被內嵌); 沒有 embed 的只能用瀏覽器開 (Tripo、Meshy 禁止內嵌)
 const TRELLIS_URL = "https://huggingface.co/spaces/trellis-community/TRELLIS";
-const TRELLIS_EMBED = "https://trellis-community-trellis.hf.space";
-function loadTrellis() {
-  const box = document.getElementById("page-trellis");
-  if (box.querySelector("iframe")) return;
-  const f = document.createElement("iframe");
-  f.src = TRELLIS_EMBED; f.title = "TRELLIS（雲端）"; f.allow = "clipboard-write; fullscreen";
-  box.appendChild(f);
+const SERVICES = [
+  { key: "trellis", name: "TRELLIS", by: "Microsoft · Hugging Face", embed: "https://trellis-community-trellis.hf.space", url: TRELLIS_URL,
+    quota: "HF 帳號每天幾分鐘 GPU（所有 HF Space 共用）", lic: "MIT，可商用", tip: "也可以在「AI 生圖」「圖片 → 3D」的 3D 選項直接選 TRELLIS（雲端）" },
+  { key: "hy2", name: "混元 3D-2", by: "騰訊 · Hugging Face", embed: "https://tencent-hunyuan3d-2.hf.space", url: "https://huggingface.co/spaces/tencent/Hunyuan3D-2",
+    quota: "HF 帳號每天幾分鐘 GPU（所有 HF Space 共用）", lic: "騰訊混元社群授權：歐盟、英國、韓國不能用" },
+  { key: "triposg", name: "TripoSG", by: "VAST · Hugging Face", embed: "https://vast-ai-triposg.hf.space", url: "https://huggingface.co/spaces/VAST-AI/TripoSG",
+    quota: "HF 帳號每天幾分鐘 GPU（所有 HF Space 共用）", lic: "只有形狀（沒有顏色）；授權看模型頁" },
+  { key: "hyweb", name: "騰訊混元 3D 官網", by: "騰訊", embed: "https://3d.hunyuan.tencent.com/", url: "https://3d.hunyuan.tencent.com/",
+    quota: "登入後每天約 20 次（以官網為準）", lic: "依騰訊服務條款" },
+  { key: "tripo", name: "Tripo", by: "VAST", url: "https://www.tripo3d.ai/",
+    quota: "每月約 200 點（約十幾個模型）", lic: "免費版作品公開、不能商用", warn: true },
+  { key: "meshy", name: "Meshy", by: "Meshy", url: "https://www.meshy.ai/",
+    quota: "每月 100 點（約 3～5 個模型）", lic: "免費版 CC BY 4.0：商用要標示出處", warn: true },
+];
+let curSvc = null;
+const svcList = document.getElementById("svcList"), svcView = document.getElementById("svcView");
+for (const s of SERVICES) {
+  const b = document.createElement("button");
+  b.className = "svc"; b.dataset.k = s.key;
+  b.innerHTML = `<b>${s.name}</b><span class="ext-mark">${s.embed ? "" : "↗ 瀏覽器開"}</span><div>${s.by}</div>`
+    + `<div>免費：${s.quota}</div><div class="${s.warn ? "warn" : ""}">${s.lic}</div>`;
+  b.onclick = () => showSvc(s.key);
+  svcList.appendChild(b);
 }
-for (const id of ["lnkTrellis", "lnkTrellis2"])
-  document.getElementById(id).onclick = (e) => { e.preventDefault(); openUrl(TRELLIS_URL).catch(() => {}); };
+function showSvc(key) {
+  const s = SERVICES.find((x) => x.key === key) || SERVICES[0];
+  curSvc = s.key;
+  let el = document.getElementById("svc-" + s.key);
+  if (!el) {  // 第一次選才載入 (啟動時不連網)
+    if (s.embed) {
+      el = document.createElement("iframe");
+      el.src = s.embed; el.allow = "clipboard-write; fullscreen";
+    } else {
+      el = document.createElement("div");
+      el.className = "svc-info";
+      el.innerHTML = `<h3>${s.name}</h3><div>這個網站不允許被內嵌，請用瀏覽器開啟（要登入）。<br>`
+        + `免費額度：${s.quota}<br><span style="color:#f5a524">${s.lic}</span><br>`
+        + `做好後下載 GLB（或 OBJ），再用下面的匯入列轉成可列印的 STL / 3MF。</div>`;
+      const btn = document.createElement("button");
+      btn.className = "btn btn-p"; btn.textContent = `用瀏覽器開啟 ${s.name} ↗`;
+      btn.onclick = () => openUrl(s.url).catch(() => {});
+      el.appendChild(btn);
+    }
+    el.id = "svc-" + s.key;
+    svcView.appendChild(el);
+  }
+  svcList.querySelectorAll(".svc").forEach((b) => b.classList.toggle("on", b.dataset.k === s.key));
+  svcView.querySelectorAll(":scope > *").forEach((x) => x.classList.toggle("on", x.id === "svc-" + s.key));
+}
+document.getElementById("lnkTrellis").onclick = (e) => { e.preventDefault(); openUrl(TRELLIS_URL).catch(() => {}); };
+
+// 匯入: 下載好的模型 -> 「圖片 → 3D」分頁 (那邊會轉成 STL / 3MF)
+function toImageTab(msg) {
+  const f = document.getElementById("page-image");
+  if (f.tagName !== "IFRAME") return alert("「圖片 → 3D」還在啟動，稍等一下再試");
+  show("image");
+  f.contentWindow.postMessage(msg, new URL(f.src).origin);
+}
+document.getElementById("btnNewest").onclick = async () => {
+  try {
+    const r = await newestDownloadModel(6);
+    if (!r.path) return alert(`「下載」資料夾（${r.dir}）最近 6 小時沒有 3D 模型檔（GLB / OBJ / STL…）`);
+    if (!confirm(`匯入 ${r.name}（${r.age_min} 分鐘前下載）？`)) return;
+    toImageTab({ type: "chibi3d:add-image", path: r.path });
+  } catch (e) { alert(e.message); }
+};
+const imp = document.getElementById("impBar");
+imp.addEventListener("dragover", (e) => { e.preventDefault(); imp.classList.add("drag"); });
+imp.addEventListener("dragleave", () => imp.classList.remove("drag"));
+imp.addEventListener("drop", async (e) => {
+  e.preventDefault(); imp.classList.remove("drag");
+  for (const file of e.dataTransfer.files) {
+    if (!/\.(glb|gltf|obj|ply|stl|off|3mf|png|jpe?g|webp)$/i.test(file.name)) { alert(`不支援的檔案：${file.name}`); continue; }
+    const data = await new Promise((ok) => { const fr = new FileReader(); fr.onload = () => ok(fr.result.split(",")[1]); fr.readAsDataURL(file); });
+    toImageTab({ type: "chibi3d:add-file", name: file.name, data });
+  }
+});
 
 function show(name) {
-  if (name === "trellis") loadTrellis();
+  if (name === "cloud" && !curSvc) showSvc("trellis");
   tabs.forEach((b) => b.classList.toggle("on", b.dataset.tab === name));
   document.querySelectorAll(".pages > *").forEach((p) => p.classList.toggle("on", p.id === "page-" + name));
   sessionStorage.setItem("tab", name);

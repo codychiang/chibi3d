@@ -77,6 +77,9 @@ export const faceHint = (desc, subject = "") => call("face_hint", { desc, subjec
 /** 存 Hugging Face token (TRELLIS 雲端用自己的額度); "" = 刪掉 => 現在有沒有設定 */
 export const saveHfToken = (token) => call("save_hf_token", { token });
 
+/** 「下載」資料夾裡最近最新的 3D 模型檔 => { path: 路徑或 null, name, age_min, dir } */
+export const newestDownloadModel = (hours = 6) => call("newest_download_model", { hours });
+
 // ---------- 分頁
 /** 另外的分頁的網址 => { url: 網址或 null, why: 還不能用的原因 }
  *  name: "direct" = 直接捏塑 (direct/), "image" = 圖片 → 3D (imgto3d/) */

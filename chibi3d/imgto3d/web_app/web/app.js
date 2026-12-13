@@ -812,8 +812,11 @@ if (qs.get("view") || qs.get("cam")) {
 window.addEventListener("message", async (e) => {
   if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(e.origin)) return;  // 只接受本機的 Chibi3D Studio
   const d = e.data || {};
-  if (d.type !== "chibi3d:add-image" || typeof d.path !== "string") return;
-  const r = await api("/api/add_path", { path: d.path });
+  let r;
+  if (d.type === "chibi3d:add-image" && typeof d.path === "string") r = await api("/api/add_path", { path: d.path });
+  else if (d.type === "chibi3d:add-file" && typeof d.name === "string" && typeof d.data === "string")
+    r = await api("/api/upload", { name: d.name, data: d.data });  // 「雲端轉 3D」分頁拖進來的模型檔
+  else return;
   if (r.added && r.added.length) { selId = r.added[0]; refresh(); }
 });
 
