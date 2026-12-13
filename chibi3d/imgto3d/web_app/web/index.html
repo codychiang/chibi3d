@@ -97,10 +97,10 @@
           <div class="field"><label>3D 引擎</label>
             <div class="seg small" id="segMode"><button data-m="hy">混元 3D</button><button data-m="ai">TripoSR</button><button data-m="relief">浮雕</button><button data-m="trellis" title="Hugging Face 雲端 TRELLIS：要網路、圖片會上傳">TRELLIS（雲端）</button></div></div>
           <div class="field"><label>形狀品質</label>
-            <div class="seg small" id="segQ"><button data-q="fast">快速</button><button data-q="fine">精細</button></div></div>
+            <div class="seg small" id="segQ"><button data-q="fast">快速</button><button data-q="fine">精細</button><button data-q="ultra" title="完整版混元形狀模型：髮束、裙褶等複雜細節最好，約多 2 分鐘；第一次要下載約 5 GB">超精細</button></div></div>
           <label class="switch"><input type="checkbox" id="chkPaint"><span></span>AI 360 度貼圖</label>
           <div class="field"><label>網格解析度</label>
-            <select id="selRes"><option value="192">192（較快）</option><option value="256">256（建議）</option><option value="320">320（較細）</option></select></div>
+            <select id="selRes"><option value="0">自動（建議：快速 256，精細以上 384）</option><option value="192">192（較快）</option><option value="256">256</option><option value="320">320（較細）</option><option value="384">384（細，複雜角色）</option></select></div>
           <label class="switch"><input type="checkbox" id="chkCpu"><span></span>強制使用 CPU（會慢很多）</label>
         </details>
       </section>

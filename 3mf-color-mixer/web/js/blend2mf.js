@@ -59,13 +59,15 @@ const Blend2MF=(()=>{
  /* 列印選項 (轉成混色、匯出共用)。只有勾的才改，不勾就保持原本的值：
     support：開支撐；supSlot (1 起算) = 支撐介面用的線材 (透明的支撐槽)。saving：換料清洗量用「省料」。
     跟系統預設不同的列印設定要記在 different_settings_to_system[0]，Bambu 才會顯示成「已修改」 */
- /* Bambu PETG HF @BBL P3C 跟 PLA 範本不同的線材參數 (從使用者下載的 P3C 專案「展翅鹦鹉」取，Bambu Studio 2.09.02.65)。支撐槽用：PLA 模型的支撐介面用 PETG，兩種材料黏不牢，比較好拆 */
- const PETGHF_P3C={"additional_cooling_fan_speed":["10"],"close_additional_fan_first_x_layers":["3"],"close_fan_the_first_x_layers":["3"],"close_optional_fan_first_x_layers":["3"],"cool_plate_temp":["0"],"cool_plate_temp_initial_layer":["0"],"effect_plate_temp":["70"],"effect_plate_temp_initial_layer":["70"],"eng_plate_temp":["70"],"eng_plate_temp_initial_layer":["70"],"fan_cooling_layer_time":["20"],"fan_max_speed":["50"],"fan_min_speed":["20"],"filament_adhesiveness_category":["300"],"filament_cost":["15.99"],"filament_density":["1.28"],"filament_dev_ams_drying_heat_distortion_temperature":["75","75","70","70"],"filament_dev_ams_drying_temperature":["65","65","55","55","65","65","65","65"],"filament_dev_chamber_drying_bed_temperature":["80"],"filament_dev_drying_cooling_temperature":["55"],"filament_dev_drying_softening_temperature":["60","60","75","75"],"filament_flow_ratio":["0.95","0.95"],"filament_max_volumetric_speed":["25","40"],"filament_metal_stickiness":["High"],"filament_type":["PETG"],"fins_extrude_safe_temp":["69"],"hot_plate_temp":["70"],"hot_plate_temp_initial_layer":["70"],"impact_strength_z":["10.6"],"min_temperature_when_ec":["80"],"nozzle_temperature":["245","245"],"nozzle_temperature_initial_layer":["245","245"],"nozzle_temperature_range_high":["270"],"nozzle_temperature_range_low":["230"],"optional_cooling_fan_speed":["10"],"overhang_fan_threshold":["10%"],"supertack_plate_temp":["60"],"supertack_plate_temp_initial_layer":["60"],"temperature_vitrification":["55"],"textured_plate_temp":["70"],"textured_plate_temp_initial_layer":["70"]};
+ /* Bambu PETG Translucent @BBL P3C 跟 PLA 範本不同的線材參數 (從使用者的 P3C 專案「Axolotl_CMYK」取，Bambu Studio 02.09.02.65)。支撐槽用：PLA 模型的支撐介面用 PETG，兩種材料黏不牢，比較好拆 */
+ const PETGT_P3C={"additional_cooling_fan_speed":["10"],"close_additional_fan_first_x_layers":["3"],"close_fan_the_first_x_layers":["3"],"close_optional_fan_first_x_layers":["3"],"cool_plate_temp":["0"],"cool_plate_temp_initial_layer":["0"],"effect_plate_temp":["70"],"effect_plate_temp_initial_layer":["70"],"eng_plate_temp":["70"],"eng_plate_temp_initial_layer":["70"],"fan_cooling_layer_time":["30"],"fan_max_speed":["30"],"fan_min_speed":["10"],"filament_adhesiveness_category":["300"],"filament_colour_type":["1"],"filament_density":["1.25"],"filament_dev_ams_drying_heat_distortion_temperature":["75","75","70","70"],"filament_dev_ams_drying_temperature":["65","65","55","55","65","65","65","65"],"filament_dev_chamber_drying_bed_temperature":["80"],"filament_dev_drying_cooling_temperature":["55"],"filament_dev_drying_softening_temperature":["60","60","75","75"],"filament_flow_ratio":["0.95","0.95"],"filament_max_volumetric_speed":["6","6"],"filament_metal_stickiness":["High"],"filament_prime_volume":["45"],"filament_retraction_length":["0.4","0.4"],"filament_type":["PETG"],"fins_extrude_safe_temp":["74"],"hot_plate_temp":["70"],"hot_plate_temp_initial_layer":["70"],"impact_strength_z":["7.2"],"nozzle_temperature":["245","245"],"nozzle_temperature_initial_layer":["250","250"],"nozzle_temperature_range_high":["270"],"nozzle_temperature_range_low":["230"],"optional_cooling_fan_speed":["10"],"overhang_fan_speed":["90"],"overhang_fan_threshold":["10%"],"slow_down_layer_time":["8"],"slow_down_min_speed":["10","10"],"supertack_plate_temp":["60"],"supertack_plate_temp_initial_layer":["60"],"temperature_vitrification":["55"],"textured_plate_temp":["70"],"textured_plate_temp_initial_layer":["70"]};
  /* 線材型號 → 設定名稱、線材代碼、跟範本不同的參數。palette = 範本本身 */
- const FILS={basic:{id:'Bambu PLA Basic @BBL P3C',code:'GFA00',p:{}},lite:{id:'Bambu PLA Lite @BBL P3C',code:'GFA18',p:LITE_P3C},petghf:{id:'Bambu PETG HF @BBL P3C',code:'GFG02',p:PETGHF_P3C}};
+ const FILS={basic:{id:'Bambu PLA Basic @BBL P3C',code:'GFA00',p:{}},lite:{id:'Bambu PLA Lite @BBL P3C',code:'GFA18',p:LITE_P3C},petg:{id:'Bambu PETG Translucent @BBL P3C',code:'GFG01',p:PETGT_P3C}};
  function applyPrintOpts(cfg,o){if(!o)return cfg;const dif=Array.isArray(cfg.different_settings_to_system)?cfg.different_settings_to_system:null;
   let keys=dif&&typeof dif[0]==='string'?dif[0].split(';').filter(Boolean):[];const mark=k=>{if(!keys.includes(k))keys.push(k)};
-  if(o.support){cfg.enable_support='1';mark('enable_support');if(o.supSlot){cfg.support_interface_filament=String(o.supSlot);mark('support_interface_filament')}}
+  if(o.support){cfg.enable_support='1';mark('enable_support');if(o.stype){const t=/^normal/.test(cfg.support_type||'')?'normal':'tree';cfg.support_type=`${t}(${o.stype==='manual'?'manual':'auto'})`;mark('support_type')}if(o.supSlot){cfg.support_interface_filament=String(o.supSlot);mark('support_interface_filament');
+   /* 支撐介面用另一種材料 (PETG) 時，介面跟模型之間不留縫、介面密實 (照使用者 Axolotl_CMYK 的設定)：兩種材料本來就黏不牢，留縫反而表面粗 */
+   Object.assign(cfg,{support_top_z_distance:'0',support_interface_spacing:'0',support_interface_pattern:'rectilinear_interlaced',independent_support_layer_height:'0'});['support_top_z_distance','support_interface_spacing','support_interface_pattern','independent_support_layer_height'].forEach(mark)}}
   if(o.saving)cfg.prime_volume_mode='Saving';
   if(dif&&dif.length)dif[0]=keys.join(';');return cfg}
  function buildProjectSettings(slots,printOpts){
@@ -77,7 +79,7 @@ const Blend2MF=(()=>{
     cfg[k]=arr;
    }else{
     const unit=cfg[k],arr=[];
-    for(let i=0;i<n;i++){const o=slots[i]&&FILS[slots[i].fil]&&FILS[slots[i].fil].p[k];for(let m=0;m<mult;m++)arr.push(o?o[m]:unit[m])}  /* PLA Lite、PETG HF 的槽位用自己的參數 */
+    for(let i=0;i<n;i++){const o=slots[i]&&FILS[slots[i].fil]&&FILS[slots[i].fil].p[k];for(let m=0;m<mult;m++)arr.push(o?o[m]:unit[m])}  /* PLA Lite、PETG Translucent 的槽位用自己的參數 */
     cfg[k]=arr;
    }
   }
@@ -154,7 +156,7 @@ const Blend2MF=(()=>{
    let partId=1,objFaces=0,firstExt=1;
    for(const ob of info.col.objects){
     for(const pt of ob.parts){
-     const ext=pt.ext||hexToSlot.get(pt.mat.hex)||1,ts=pt.slots;  /* ts：每個三角形的槽位 (0 起算)，跟 part 不同的寫 paint_color */
+     const ext=pt.ext||hexToSlot.get(pt.mat.hex)||1,ts=pt.slots,sp=pt.sup;  /* sp：每個三角形的支撐標記 (1 強制、2 禁止) */  /* ts：每個三角形的槽位 (0 起算)，跟 part 不同的寫 paint_color */
      if(partId===1)firstExt=ext;
      const pid=partId++,pu=uuid();
      const tris=pt.tris,verts=pt.verts,nf=tris.length/3;
@@ -174,8 +176,8 @@ const Blend2MF=(()=>{
       }
      }
      for(let i=0;i<tris.length;i+=3){
-      const s=ts?ts[i/3]:-1,pc=s>=0&&s+1!==ext?` paint_color="${PaintCore.code(s)}"`:'';
-      tLines.push(`     <triangle v1="${used[tris[i]]}" v2="${used[tris[i+1]]}" v3="${used[tris[i+2]]}"${pc}/>`);
+      const s=ts?ts[i/3]:-1,pc=s>=0&&s+1!==ext?` paint_color="${PaintCore.code(s)}"`:'',sv=sp?sp[i/3]:0,ps=sv===1?' paint_supports="4"':sv===2?' paint_supports="8"':'';
+      tLines.push(`     <triangle v1="${used[tris[i]]}" v2="${used[tris[i+1]]}" v3="${used[tris[i+2]]}"${pc}${ps}/>`);
       if(ts&&i%300000===0){if(onProg)onProg(.15+.45*(ci+i/tris.length)/colInfos.length);await tick()}
      }
      partXmls.push(
@@ -385,5 +387,5 @@ const Blend2MF=(()=>{
   }
  }
 
- return {convertBlend,build3mf,collectMaterials,calcBounds,buildProjectSettings,loadPhys,applyPrintOpts,LITE_P3C,PETGHF_P3C};
+ return {convertBlend,build3mf,collectMaterials,calcBounds,buildProjectSettings,loadPhys,applyPrintOpts,LITE_P3C,PETGT_P3C};
 })();

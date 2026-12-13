@@ -15,14 +15,28 @@ HY_SHAPE = {
     "fine": [("tencent/Hunyuan3D-2mini", "hunyuan3d-dit-v2-mini")],
 }
 HY_FLASHVDM = [("tencent/Hunyuan3D-2mini", "hunyuan3d-vae-v2-mini-turbo")]
+# 超精細: 完整版 Hunyuan3D-2 (1.1B)。這兩個子資料夾放了好幾份同樣的權重 (ckpt / safetensors / fp32 / fp16),
+# 只抓實際載入的那一份 (第三個元素 = 只下載這些檔案), 不然會多下載 20 GB
+_HY2_FILES = ["config.yaml", "model.fp16.safetensors"]
+HY_SHAPE["ultra"] = [("tencent/Hunyuan3D-2", "hunyuan3d-dit-v2-0", _HY2_FILES)]
+HY_FLASHVDM_ULTRA = [("tencent/Hunyuan3D-2", "hunyuan3d-vae-v2-0-turbo", _HY2_FILES)]
 HY_PAINT = [("tencent/Hunyuan3D-2", "hunyuan3d-delight-v2-0"),
             ("tencent/Hunyuan3D-2", "hunyuan3d-paint-v2-0-turbo")]
 TRIPOSR = [("stabilityai/TripoSR", None)]  # 另外會抓 facebook/dino-vitb16 的設定檔 (很小, 轉換時抓就好)
 DEPTH = [("depth-anything/Depth-Anything-V2-Small-hf", None)]
 
 
+def hy_flashvdm(quality="fast"):
+    return HY_FLASHVDM_ULTRA if quality == "ultra" else HY_FLASHVDM
+
+
 def hy_models(quality="fast", paint=True):
-    return HY_SHAPE.get(quality, HY_SHAPE["fast"]) + HY_FLASHVDM + (HY_PAINT if paint else [])
+    return HY_SHAPE.get(quality, HY_SHAPE["fast"]) + hy_flashvdm(quality) + (HY_PAINT if paint else [])
+
+
+def _entry(m):
+    """模型清單項目: (repo, 子資料夾) 或 (repo, 子資料夾, [只要這些檔案])"""
+    return (m[0], m[1], m[2] if len(m) > 2 else None)
 
 
 def _hub_dir():
@@ -32,8 +46,8 @@ def _hub_dir():
     return os.path.join(home, "hub")
 
 
-def hf_cached(repo, sub=None):
-    """模型 (或 repo 裡的子資料夾) 已經在 HuggingFace 快取裡 (只看本機, 不連網)"""
+def hf_cached(repo, sub=None, files=None):
+    """模型 (或 repo 裡的子資料夾 / 指定檔案) 已經在 HuggingFace 快取裡 (只看本機, 不連網)"""
     snaps = os.path.join(_hub_dir(), "models--" + repo.replace("/", "--"), "snapshots")
     try:
         revs = os.listdir(snaps)
@@ -41,13 +55,16 @@ def hf_cached(repo, sub=None):
         return False
     for rev in revs:
         d = os.path.join(snaps, rev, sub) if sub else os.path.join(snaps, rev)
-        if os.path.isdir(d) and os.listdir(d):
+        if files:
+            if all(os.path.isfile(os.path.join(d, f)) for f in files):
+                return True
+        elif os.path.isdir(d) and os.listdir(d):
             return True
     return False
 
 
 def all_cached(models):
-    return all(hf_cached(r, s) for r, s in models)
+    return all(hf_cached(*_entry(m)) for m in models)
 
 
 def _say(msg):
@@ -164,8 +181,20 @@ class DownloadWatch:
 _INFO = {}
 
 
-def missing_bytes(repo, sub=None):
-    """連網比對: 這個模型 (子資料夾) 還缺多少位元組沒下載。連不上網回傳 None (不知道)"""
+def _wanted(rfilename, sub, files):
+    if sub and not rfilename.startswith(sub + "/"):
+        return False
+    return not files or rfilename.split("/")[-1] in files
+
+
+def _patterns(sub, files):
+    if files:
+        return [f"{sub}/{f}" if sub else f for f in files]
+    return [f"{sub}/*"] if sub else None
+
+
+def missing_bytes(repo, sub=None, files=None):
+    """連網比對: 這個模型 (子資料夾 / 指定檔案) 還缺多少位元組沒下載。連不上網回傳 None (不知道)"""
     try:
         if repo not in _INFO:
             from huggingface_hub import HfApi
@@ -176,7 +205,7 @@ def missing_bytes(repo, sub=None):
     snap = os.path.join(_hub_dir(), "models--" + repo.replace("/", "--"), "snapshots", info.sha or "")
     need = 0
     for s in info.siblings or []:
-        if sub and not s.rfilename.startswith(sub + "/"):
+        if not _wanted(s.rfilename, sub, files):
             continue
         p = os.path.join(snap, *s.rfilename.split("/"))
         if not (os.path.isfile(p) and (s.size is None or os.path.getsize(p) == s.size)):
@@ -188,12 +217,13 @@ def ensure(models, what="模型", report=_say):
     """確認模型檔都在本機 (缺的先下載, 下載時回報進度), 之後載入模型就不會再「偷偷」下載。
     回傳 True = 這次有下載。連不上網時不擋, 交給後面載入時處理 (已下載過就照常可用)。"""
     downloaded = False
-    for repo, sub in models:
+    for m in models:
+        repo, sub, files = _entry(m)
         label = f"{what}（{sub or repo.split('/')[-1]}）"
-        need = missing_bytes(repo, sub)
-        if need == 0 or (need is not None and need < 1e6 and hf_cached(repo, sub)):
+        need = missing_bytes(repo, sub, files)
+        if need == 0 or (need is not None and need < 1e6 and hf_cached(repo, sub, files)):
             continue  # 都在了 (只差說明檔、圖片之類的小檔案也不用下載)
-        if need is None and hf_cached(repo, sub):
+        if need is None and hf_cached(repo, sub, files):
             continue  # 離線但本機已有: 直接用
         report(f"【下載】{label}：準備下載" + (f"，共 {_gb(need)}" if need else "") + "（只有第一次需要）")
         from huggingface_hub import snapshot_download
@@ -201,7 +231,7 @@ def ensure(models, what="模型", report=_say):
         xet_dir = os.path.join(os.path.dirname(_hub_dir()), "xet")
         try:
             with DownloadWatch(label, [repo_dir, xet_dir], total=need, report=report):
-                snapshot_download(repo_id=repo, allow_patterns=[f"{sub}/*"] if sub else None)
+                snapshot_download(repo_id=repo, allow_patterns=_patterns(sub, files))
             downloaded = True
             report(f"【下載】{label}：下載完成")
         except Exception as e:
@@ -233,7 +263,7 @@ def main():
         models += TRIPOSR + DEPTH
     ok = download_rembg() is not None
     ensure(models)
-    missing = [f"{r}/{s or ''}" for r, s in models if missing_bytes(r, s)]
+    missing = [f"{m[0]}/{m[1] or ''}" for m in models if missing_bytes(*_entry(m))]
     ok = ok and not missing
     print("模型準備完成" if ok else "部分模型下載失敗 (" + ", ".join(missing) + "), 轉換時會再自動補下載", flush=True)
     return 0 if ok else 1

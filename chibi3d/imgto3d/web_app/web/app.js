@@ -547,7 +547,7 @@ $("presets").onclick = (e) => {
   pushSettings({ preset: b.dataset.p }); if (b.dataset.p === "custom") $("adv").open = true;
 };
 const custom = (part) => pushSettings({ ...part, preset: "custom" });
-$("segMode").onclick = (e) => { const b = e.target.closest("button"); if (b) custom({ mode: b.dataset.m, res: b.dataset.m === "relief" ? 220 : 256 }); };
+$("segMode").onclick = (e) => { const b = e.target.closest("button"); if (b) custom({ mode: b.dataset.m, res: b.dataset.m === "relief" ? 220 : 0 }); };
 $("segQ").onclick = (e) => { const b = e.target.closest("button"); if (b) custom({ hy_quality: b.dataset.q }); };
 $("chkPaint").onchange = (e) => custom({ hy_paint: e.target.checked });
 $("chkCpu").onchange = (e) => custom({ cpu: e.target.checked });

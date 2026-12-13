@@ -93,6 +93,9 @@ def smart_load_model(
     variant,
 ):
     original_model_path = model_path
+    extension = 'ckpt' if not use_safetensors else 'safetensors'
+    variant = '' if variant is None else f'.{variant}'
+    ckpt_name = f'model{variant}.{extension}'
     # try local path
     base_dir = os.environ.get('HY3DGEN_MODELS', '~/.cache/hy3dgen')
     model_path = os.path.expanduser(os.path.join(base_dir, model_path, subfolder))
@@ -101,10 +104,11 @@ def smart_load_model(
         logger.info('Model path not exists, try to download from huggingface')
         try:
             from huggingface_hub import snapshot_download
-            # 只下载指定子目录
+            # 只下載實際會載入的設定檔和那一份權重: 有些子資料夾 (例如 hunyuan3d-dit-v2-0) 同時放了
+            # ckpt / safetensors / fp32 / fp16 好幾份, 整個抓會多下載 20 GB
             path = snapshot_download(
                 repo_id=original_model_path,
-                allow_patterns=[f"{subfolder}/*"],  # 关键修改：模式匹配子文件夹
+                allow_patterns=[f"{subfolder}/config.yaml", f"{subfolder}/{ckpt_name}"],
             )
             model_path = os.path.join(path, subfolder)  # 保持路径拼接逻辑不变
         except ImportError:
@@ -118,9 +122,6 @@ def smart_load_model(
     if not os.path.exists(model_path):
         raise FileNotFoundError(f"Model path {original_model_path} not found")
 
-    extension = 'ckpt' if not use_safetensors else 'safetensors'
-    variant = '' if variant is None else f'.{variant}'
-    ckpt_name = f'model{variant}.{extension}'
     config_path = os.path.join(model_path, 'config.yaml')
     ckpt_path = os.path.join(model_path, ckpt_name)
     return config_path, ckpt_path

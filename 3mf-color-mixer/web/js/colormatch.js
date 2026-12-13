@@ -286,7 +286,7 @@ const ColorMatch=(()=>{
   const inv=new Array(plan.slots.length);perm.forEach((o,n)=>{if(o!=null&&o!=='sup'&&typeof o!=='object')inv[o]=n});
   const slots=perm.map(o=>{if(o==null)return {hex:'#808080',mixed:false,comps:[],ratios:[],nm:'空槽',empty:true,key:null};
    if(o&&typeof o==='object')return {...o};  /* 直接給的槽位 (例如透明線材，不參與配色) */
-   if(o==='sup')return {hex:'#FFFFFF',alpha:'00',mixed:false,comps:[],ratios:[],nm:'支撐（PETG HF）',support:true,key:null};  /* 留給支撐用，透明色 */const s=plan.slots[o];return {...s,comps:s.comps.map(c=>inv[c])}});
+   if(o==='sup')return {hex:'#FFFFFF',alpha:'00',mixed:false,comps:[],ratios:[],nm:'支撐（PETG Translucent）',support:true,key:null};  /* 留給支撐用，透明色 */const s=plan.slots[o];return {...s,comps:s.comps.map(c=>inv[c])}});
   const matches=plan.matches.map(m=>({...m,slotIndex:inv[m.slotIndex],comps:m.comps.map(c=>inv[c])}));
   return {slots,matches,spotsAdded:plan.spotsAdded};
  }

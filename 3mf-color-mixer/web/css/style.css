@@ -263,6 +263,11 @@ table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-bl
 #psizeV{min-width:52px}
 .psize input[type=checkbox]{margin:0}
 .pcur{display:flex;align-items:center;gap:6px;font-size:13px;font-weight:600}
+#ptool button:disabled{opacity:.35;cursor:not-allowed}
+#pbar .pcolonly[hidden],#pbar .psupbar[hidden]{display:none!important}
+.psupbar{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+#psupk .psk1[aria-pressed="true"]{background:#27c24c;color:#fff}#psupk .psk2[aria-pressed="true"]{background:#e5392e;color:#fff}
+.expmenu .eosub{padding-left:24px;font-size:13px}.expmenu .eosub select{margin-left:4px}
 .pcur .dot{width:16px;height:16px;margin:0}
 .pinfo{font-size:13px;color:var(--mut);flex-basis:100%}
 #vfig.painting canvas{cursor:crosshair}

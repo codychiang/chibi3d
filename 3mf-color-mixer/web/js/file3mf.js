@@ -106,12 +106,12 @@ async function parseModel(z,n,ext={obj:{},part:{}},cache={},bmId=null){
   while((om=or.exec(txt))){const id=at(om[1],'id'),body=om[2],key=fp+'#'+id,o={nm:unx(at(om[1],'name')),fp,id};
    /* 一般 3MF：物件的 pid 指到材質表時，三角形的 p1（沒有就用物件的 pindex）是材質編號（0 起算） */
    const useBM=bmId!=null&&at(om[1],'pid')===bmId,opi=useBM?at(om[1],'pindex'):null;
-   if(body.includes('<mesh')){const vs=[],ts=[],ss=[];const vr=/<vertex\b([^>]*)>/g,tr=/<triangle\b([^>]*)>/g;let m;
+   if(body.includes('<mesh')){const vs=[],ts=[],ss=[],ps=[];let anyP=false;const vr=/<vertex\b([^>]*)>/g,tr=/<triangle\b([^>]*)>/g;let m;
     while((m=vr.exec(body)))vs.push(+at(m[1],'x'),+at(m[1],'y'),+at(m[1],'z'));
-    while((m=tr.exec(body))){const a=m[1],pc=at(a,'paint_color');let st=pc?pstate(pc):0;
+    while((m=tr.exec(body))){const a=m[1],pc=at(a,'paint_color'),pp=at(a,'paint_supports');let st=pc?pstate(pc):0;{const v=pp?pstate(pp):0;ps.push(v===1||v===2?v:0);if(v===1||v===2)anyP=true}  /* 支撐繪製：1 強制、2 禁止 */
      if(!st&&useBM){const p=at(a,'p1')??opi;if(p!=null&&!isNaN(+p))st=+p+1}ts.push(+at(a,'v1'),+at(a,'v2'),+at(a,'v3'));ss.push(st<1?DEF:Math.min(st,n)-1);any=true;
      if(++k%60000===0){busy('分析模型…',.15+.75*(f+.5+.5*tr.lastIndex/body.length)/files.length);await tick()}}
-    o.v=Float32Array.from(vs);o.t=Uint32Array.from(ts);o.s=Uint8Array.from(ss)}
+    o.v=Float32Array.from(vs);o.t=Uint32Array.from(ts);o.s=Uint8Array.from(ss);if(anyP)o.p=Uint8Array.from(ps)}
    if(body.includes('<component')){o.c=[];const cr=/<component\b([^>]*)>/g;let m;while((m=cr.exec(body))){const p=(at(m[1],'p:path')||fp).replace(/^\//,''),cid=at(m[1],'objectid');o.c.push({key:p+'#'+cid,id:cid,t:tf(at(m[1],'transform'))})}}
    objs[key]=o}
  }
@@ -128,18 +128,18 @@ async function parseModel(z,n,ext={obj:{},part:{}},cache={},bmId=null){
  const count=parts.reduce((a,[o])=>a+o.s.length,0),pos=new Float32Array(count*9),tri=new Uint8Array(count);let q=0,r=0;
  /* 塗色用：每個畫出來的三角形是哪個原始物件的第幾個三角形 (同一個物件可能被放好幾次，都要一起改)、
     沒塗色時用哪個耗材 (base)、原本有沒有塗色 (painted) */
- const area=new Float32Array(count),srcObj=new Int32Array(count),srcIdx=new Uint32Array(count),base=new Uint8Array(count),painted=new Uint8Array(count),item=new Int32Array(count),pobjs=[],pidx=new Map();
+ const area=new Float32Array(count),srcObj=new Int32Array(count),srcIdx=new Uint32Array(count),base=new Uint8Array(count),painted=new Uint8Array(count),sup0=new Uint8Array(count),item=new Int32Array(count),pobjs=[],pidx=new Map();
  for(const [o,M,def,ps,ii] of parts){const v=o.v,t=o.t;
   let oi=pidx.get(o);if(oi===undefined){oi=pobjs.length;pidx.set(o,oi);pobjs.push({fp:o.fp,id:o.id,n:o.s.length,ranges:[],nm:ps.name})}
   pobjs[oi].ranges.push(r);
   for(let i=0;i<o.s.length;i++){const raw=o.s[i],s=raw===DEF?def-1:raw,q0=q;
-   srcObj[r]=oi;srcIdx[r]=i;item[r]=ii|0;base[r]=def-1;painted[r]=raw===DEF?0:1;tri[r]=s;for(let c=0;c<3;c++){const b=t[i*3+c]*3,x=v[b],y=v[b+1],zz=v[b+2];
+   srcObj[r]=oi;srcIdx[r]=i;if(o.p)sup0[r]=o.p[i];item[r]=ii|0;base[r]=def-1;painted[r]=raw===DEF?0:1;tri[r]=s;for(let c=0;c<3;c++){const b=t[i*3+c]*3,x=v[b],y=v[b+1],zz=v[b+2];
    pos[q++]=x*M[0]+y*M[3]+zz*M[6]+M[9];pos[q++]=x*M[1]+y*M[4]+zz*M[7]+M[10];pos[q++]=x*M[2]+y*M[5]+zz*M[8]+M[11]}
    /* 用量用表面積算 (三角形大小差很多，數個數會高估細節多的地方)：放到列印座標後的面積 mm² */
    const ux=pos[q0+3]-pos[q0],uy=pos[q0+4]-pos[q0+1],uz=pos[q0+5]-pos[q0+2],wx=pos[q0+6]-pos[q0],wy=pos[q0+7]-pos[q0+1],wz=pos[q0+8]-pos[q0+2];
    const ar=Math.hypot(uy*wz-uz*wy,uz*wx-ux*wz,ux*wy-uy*wx)/2;area[r++]=ar;cnt[s]+=ar;if(raw===DEF)ps.base+=ar;else ps.paint[s]+=ar}}
  const objList=Object.values(info).map(h=>({name:h.name,e:h.e,parts:Object.values(h.parts)})).filter(h=>h.parts.length);
- return {usage:cnt,mesh:{pos,tri,area,count,big:count>2e6,src:{obj:srcObj,idx:srcIdx,base,painted,item,objs:pobjs}},objs:objList};
+ return {usage:cnt,mesh:{pos,tri,area,count,big:count>2e6,src:{obj:srcObj,idx:srcIdx,base,painted,sup0,item,objs:pobjs}},objs:objList};
 }
 function afterLoad(){
  const ids=['hedgehog','cmykw'].concat(srcs.file||cur==='file'?['file']:[]);
@@ -193,6 +193,7 @@ $('#export').onclick=async()=>{
  busy('產生 3mf…',.02);
  try{
   const painted=typeof paintExport==='function'?await paintExport():0;/* 3D 塗色 (paint3d.js) 寫進模型檔 */
+  {const eo=typeof ExpOpts!=='undefined'?ExpOpts.opts():null;if(eo&&!eo.support&&typeof supHas==='function'&&supHas(1))toast('模型上有畫「強制支撐」，但匯出選項沒開支撐：Bambu Studio 可能不會長支撐（匯出旁的 ▾ 可以打開）')}
   if(doc.gen)await patchBaseMaterials(doc.gen);
   else{
    const cfg=clone(cfgObj),f=fields();cfg.filament_colour=f.filament_colour;

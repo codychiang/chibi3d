@@ -80,7 +80,7 @@ COMPONENTS = {
 
 REGIONS = {"TW": "台灣", "US": "美國", "JP": "日本", "CN": "中國大陸", "HK": "香港", "OTHER": "其他地區",
            "EU": "歐盟", "UK": "英國", "KR": "韓國"}
-PRESET_COMPONENT = {"fine": "hunyuan", "standard": "hunyuan", "preview": "hunyuan", "triposr": "triposr", "trellis": "trellis"}
+PRESET_COMPONENT = {"fine": "hunyuan", "ultra": "hunyuan", "standard": "hunyuan", "preview": "hunyuan", "triposr": "triposr", "trellis": "trellis"}
 COMMERCIAL_LABEL = {"yes": "可商用", "cond": "有條件可商用", "no": "不可商用"}
 
 

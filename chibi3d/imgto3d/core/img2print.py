@@ -600,11 +600,84 @@ def hy_paint(raw, rgba, use_cuda, out_glb):
     return out_glb
 
 
-# 混元形狀品質: (子模型, 推論步數, 網格解析度)。兩種都用 FlashVDM 加速最後的網格解碼。
+# 混元形狀品質: (repo, 子模型, 推論步數, 網格解析度)。都用 FlashVDM (分塊) 加速最後的網格解碼。
 HY_SHAPE = {
-    "fast": ("hunyuan3d-dit-v2-mini-turbo", 5, 256),  # 步數蒸餾版, 約 30 秒
-    "fine": ("hunyuan3d-dit-v2-mini", 30, 384),  # 完整版: 細節較多 (嘴、扣環、腹部線條)
+    "fast": ("tencent/Hunyuan3D-2mini", "hunyuan3d-dit-v2-mini-turbo", 5, 256),  # 步數蒸餾版, 約 30 秒
+    "fine": ("tencent/Hunyuan3D-2mini", "hunyuan3d-dit-v2-mini", 30, 384),  # 細節較多 (嘴、扣環、腹部線條)
+    # 完整版 Hunyuan3D-2 (1.1B, mini 的兩倍大): 雙馬尾、層層裙襬這類複雜角色明顯較好 (設計手冊 18 節)。
+    # 4 GB 顯示卡放不下整組, 讀圖 / 推想形狀 / 轉網格三個元件輪流進顯示卡 (實測峰值約 3.1 GB)
+    "ultra": ("tencent/Hunyuan3D-2", "hunyuan3d-dit-v2-0", 30, 512),
 }
+HY_QUALITY_NAME = {"fast": "快速", "fine": "精細", "ultra": "超精細"}
+
+
+def _hy_swap_components(pipe, t_report):
+    """混元形狀管線三個元件 (conditioner 讀圖 / model 推想形狀 / vae 轉網格) 一次只放一個在顯示卡上。
+    載入時整組留在 CPU, 用到誰才搬上去, 用完搬回來。"""
+    import torch
+    pipe.device = torch.device("cuda")
+    orig_cond, orig_export = pipe.encode_cond, pipe._export
+
+    def encode_cond(*a, **kw):
+        pipe.conditioner.to("cuda")
+        try:
+            return orig_cond(*a, **kw)
+        finally:
+            pipe.conditioner.to("cpu")
+            torch.cuda.empty_cache()
+            t_report("形狀【搬移】讀圖完成，把形狀模型搬到顯示卡…")
+            pipe.model.to("cuda")
+
+    def export(*a, **kw):
+        pipe.model.to("cpu")
+        torch.cuda.empty_cache()
+        pipe.vae.to("cuda")
+        return orig_export(*a, **kw)
+
+    pipe.encode_cond, pipe._export = encode_cond, export
+
+
+def _hy_shape(rgba, use_cuda, quality):
+    """跑混元形狀模型, 回傳原始網格 (glTF 座標: Y 朝上)"""
+    import time
+    import torch
+    sys.path.insert(0, HERE)
+    from hy3dgen.shapegen import Hunyuan3DDiTFlowMatchingPipeline
+    import models
+    repo, sub, steps, octree = HY_SHAPE[quality]
+    qname = HY_QUALITY_NAME[quality]
+    models.ensure(models.HY_SHAPE[quality] + models.hy_flashvdm(quality), "混元形狀模型", report=detail)
+    swap = use_cuda and quality == "ultra"
+    detail(f"形狀【載入】混元形狀模型 ({qname}版) 到{'記憶體 (再分批搬到顯示卡)' if swap else '顯示卡' if use_cuda else '記憶體'}…")
+    pipe = Hunyuan3DDiTFlowMatchingPipeline.from_pretrained(
+        repo, subfolder=sub, device="cuda" if use_cuda and not swap else "cpu",
+        dtype=torch.float16 if use_cuda else torch.float32)
+    pipe.enable_flashvdm(mc_algo="mc")
+    if swap:
+        _hy_swap_components(pipe, detail)
+    detail(f"形狀【AI 運算】從照片推想 3D 形狀 (共 {steps} 步)…")
+    t0 = time.time()
+
+    def on_step(i, t, outputs):
+        if i + 1 < steps:
+            left = (time.time() - t0) / (i + 1) * (steps - i - 1)
+            detail(f"形狀【AI 運算】從照片推想 3D 形狀 (第 {i + 1}/{steps} 步完成，約剩 {left:.0f} 秒)…")
+
+    orig_export = pipe._export
+
+    def export(*a, **kw):
+        detail(f"形狀【計算】把 AI 結果轉成網格 (解析度 {octree})…")
+        return orig_export(*a, **kw)
+
+    pipe._export = export
+    try:
+        return pipe(image=rgba, num_inference_steps=steps, octree_resolution=octree, num_chunks=8000,
+                    generator=torch.manual_seed(0), output_type="trimesh",
+                    callback=on_step, callback_steps=1)[0]
+    finally:
+        del pipe
+        if use_cuda:
+            torch.cuda.empty_cache()
 
 
 def build_hy(rgba, use_cuda, res, k, paint=True, tmp_dir=None, quality="fast", prog=None):
@@ -613,12 +686,13 @@ def build_hy(rgba, use_cuda, res, k, paint=True, tmp_dir=None, quality="fast", p
     import torch
     import trimesh
     sys.path.insert(0, HERE)
-    from hy3dgen.shapegen import Hunyuan3DDiTFlowMatchingPipeline
     from tsr.utils import resize_foreground
 
-    dev = "cuda" if use_cuda else "cpu"
     dbg = os.environ.get("IMG2PRINT_HY_RAW")  # 開發測試用: 重用上次產生的形狀, 不重跑模型
-    shape_key = {"model": "Hunyuan3D-2mini", "quality": quality, "seed": 0}
+    if quality not in HY_SHAPE:
+        quality = "fast"
+    model_name = HY_SHAPE[quality][0].split("/")[-1]
+    shape_key = {"model": model_name, "quality": quality, "seed": 0}
     saved = prog.get("shape", shape_key) if prog else None
     if dbg and os.path.isfile(dbg):
         raw = trimesh.load(dbg, process=False)
@@ -626,34 +700,18 @@ def build_hy(rgba, use_cuda, res, k, paint=True, tmp_dir=None, quality="fast", p
         detail("形狀【重用】上次產生的形狀 (不用重跑 AI)…")
         raw = trimesh.load(saved, process=False, force="mesh")
     else:
-        sub, steps, octree = HY_SHAPE.get(quality, HY_SHAPE["fast"])
-        import models
-        models.ensure(models.HY_SHAPE.get(quality, models.HY_SHAPE["fast"]) + models.HY_FLASHVDM,
-                      "混元形狀模型", report=detail)
-        detail(f"形狀【載入】混元形狀模型 ({'精細' if quality == 'fine' else '快速'}版，約 7 GB) 到{'顯示卡' if use_cuda else '記憶體'}…")
-        pipe = Hunyuan3DDiTFlowMatchingPipeline.from_pretrained(
-            "tencent/Hunyuan3D-2mini", subfolder=sub, device=dev,
-            dtype=torch.float16 if use_cuda else torch.float32)
-        pipe.enable_flashvdm(mc_algo="mc")
-        detail(f"形狀【AI 運算】從照片推想 3D 形狀 (共 {steps} 步)…")
-
-        def on_step(i, t, outputs):
-            if i + 1 < steps:
-                detail(f"形狀【AI 運算】從照片推想 3D 形狀 (第 {i + 1}/{steps} 步完成)…")
-
-        orig_export = pipe._export
-
-        def export(*a, **kw):
-            detail(f"形狀【計算】把 AI 結果轉成網格 (解析度 {octree})…")
-            return orig_export(*a, **kw)
-
-        pipe._export = export
-        raw = pipe(image=rgba, num_inference_steps=steps, octree_resolution=octree, num_chunks=8000,
-                   generator=torch.manual_seed(0), output_type="trimesh",
-                   callback=on_step, callback_steps=1)[0]
-        del pipe
-        if use_cuda:
+        try:
+            raw = _hy_shape(rgba, use_cuda, quality)
+        except torch.cuda.OutOfMemoryError:
+            if quality != "ultra":
+                raise
+            # 超精細在比較小的顯示卡上可能放不下: 改用精細版, 不要整個失敗
             torch.cuda.empty_cache()
+            detail("⚠ 顯示卡記憶體不夠跑超精細，改用精細版…")
+            print("  ⚠ 顯示卡記憶體不夠跑超精細，改用精細版", flush=True)
+            quality = "fine"
+            shape_key = {"model": HY_SHAPE[quality][0].split("/")[-1], "quality": quality, "seed": 0}
+            raw = _hy_shape(rgba, use_cuda, quality)
         if dbg:
             raw.export(dbg)
         if prog:  # 存起來, 中斷後下次可以直接重用
@@ -1375,8 +1433,9 @@ def _main():
                     help="輸入是圖片時用哪種方式 (trellis = Hugging Face 雲端 TRELLIS, 要網路); "
                          "輸入是 3D 模型檔 (GLB/OBJ/PLY/STL) 時自動改用匯入")
     ap.add_argument("--up", choices=["auto", "y", "z"], default="auto", help="匯入模型的朝上軸 (auto: GLB/OBJ=Y, 其他=Z)")
-    ap.add_argument("--hy-quality", choices=["fast", "fine"], default="fast",
-                    help="混元形狀品質: fast = Turbo 5 步 (快), fine = 完整 30 步、解析度 384 (細節較多)")
+    ap.add_argument("--hy-quality", choices=["fast", "fine", "ultra"], default="fast",
+                    help="混元形狀品質: fast = Turbo 5 步 (快), fine = 完整 30 步、解析度 384 (細節較多), "
+                         "ultra = 完整版 Hunyuan3D-2 (1.1B)、解析度 512 (複雜角色明顯較好, 第一次要下載約 5 GB)")
     ap.add_argument("--paint-steps", type=int, default=30, help="混元 AI 貼圖多視角繪圖步數 (原版 30; 15 約快一倍)")
     ap.add_argument("--no-delight", action="store_true",
                     help="混元 AI 貼圖不做去光影 (AI 生成的柔光概念圖不需要; 真實照片建議保留)")
@@ -1390,7 +1449,8 @@ def _main():
     ap.add_argument("--out", default=None, help="輸出資料夾 (預設: 圖片所在的資料夾)")
     ap.add_argument("--height", type=float, default=80.0, help="成品高度 mm")
     ap.add_argument("--relief", type=float, default=0.35, help="浮雕模式的厚度比例")
-    ap.add_argument("--res", type=int, default=None, help="細緻度 (ai 預設 256, relief 預設 220)")
+    ap.add_argument("--res", type=int, default=None,
+                    help="細緻度 (預設: 混元快速 / ai 256、混元精細 / 超精細 / 匯入 / trellis 384、relief 220)")
     ap.add_argument("--cpu", action="store_true", help="強制用 CPU")
     ap.add_argument("--thumb", type=int, default=360, help="預覽圖邊長 (GUI 用)")
     ap.add_argument("--restart", action="store_true",
@@ -1401,7 +1461,11 @@ def _main():
     is_model = os.path.splitext(a.image)[1].lower() in MODEL_EXTS
     if is_model:
         a.mode = "import"
-    res = a.res or {"hy": 256, "ai": 256, "relief": 220, "import": 256, "trellis": 256}[a.mode]
+    # 封口成實心時的體素解析度。實測 (設計手冊 18 節): 簡單造型 256 / 384 看不出差別,
+    # 但雙馬尾、層層裙襬這類複雜角色 256 會把髮束和裙褶抹平, 384 保留得多很多。
+    # 雲端匯入 / TRELLIS / 混元精細以上本身細節多, 用 384; 混元快速版本身就粗, 維持 256 (比較快)
+    res = a.res or {"hy": 384 if a.hy_quality in ("fine", "ultra") else 256, "ai": 256, "relief": 220,
+                    "import": 384, "trellis": 384}[a.mode]
     k = max(1, min(8, a.colors))
 
     name = os.path.splitext(os.path.basename(a.image))[0]

@@ -96,6 +96,9 @@ PRESETS_3D = {  # key: (名稱, 說明, img2print 參數, 預估用的 EST_SEC �
     # AI 生成的概念圖本來就是柔光: 貼圖不做去光影, 多視角繪圖 15 步 (實測 4 GB 顯卡「標準」16.5 -> 11.6 分鐘, 顏色差不多)
     "fine": ("精細", "混元形狀精細＋AI 360 度貼圖（建議）", ["--mode", "hy", "--hy-quality", "fine", *FAST_PAINT],
              ["hy_base", "hy_shape_fine", "hy_paint"]),
+    # 完整版 Hunyuan3D-2 (mini 的兩倍大): 雙馬尾、層層裙襬這類複雜角色明顯較好 (設計手冊 18 節)
+    "ultra": ("超精細", "完整版混元形狀＋AI 貼圖：髮束、裙褶等複雜細節最好，約多 2 分鐘；第一次要下載約 5 GB",
+              ["--mode", "hy", "--hy-quality", "ultra", *FAST_PAINT], ["hy_base", "hy_shape_ultra", "hy_paint"]),
     "standard": ("標準", "混元形狀快速＋AI 貼圖", ["--mode", "hy", "--hy-quality", "fast", *FAST_PAINT],
                  ["hy_base", "hy_shape_fast", "hy_paint"]),
     "preview": ("快速預覽", "混元形狀快速，顏色用圖片投影", ["--mode", "hy", "--hy-quality", "fast", "--no-paint"],

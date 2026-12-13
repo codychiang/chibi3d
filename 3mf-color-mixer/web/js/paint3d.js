@@ -1,8 +1,54 @@
 /* 3D 塗色：在 3D 預覽上用筆刷 / 填色 / 擦除，改「哪個三角形用哪個耗材」；匯出時寫成 Bambu 的 paint_color。
    顏色 = 目前選取的耗材（點色塊、圖例或表格列切換）。需要 viewer3d.js、paintcore.js；匯出由 file3mf.js 呼叫 paintExport()。
    塗色記在原始物件的三角形上：同一個物件在模型裡放了好幾份時，每一份都會一起變。 */
-const PNT={on:false,tool:'brush',v:35,r:0,stroke:null,last:null,ray:null,cent:null,cdoc:null,adj:null,adoc:null,C:null,ring:null,bound:false,raf:0,ev:null};
+const PNT={on:false,sup:false,supK:1,ovh:false,ovd:30,spvOn:true,spv:null,tool:'brush',v:35,r:0,stroke:null,last:null,ray:null,cent:null,cdoc:null,adj:null,adoc:null,C:null,ring:null,bound:false,raf:0,ev:null};
 const pst=d=>d.paint||(d.paint={edits:new Map(),undo:[],tri0:null});
+/* ---------- 畫支撐：在模型上標「強制支撐」(1，綠) /「禁止支撐」(2，紅)，匯出時寫成 Bambu 的 paint_supports。
+   只是三角形上的標記，模型不變；跟塗色共用工具 (筆刷、擦除、框選、套索、整個零件) 和復原步驟 (一步記 act.sup = true)。
+   doc.sup.edits = Map(原始物件 -> Map(第幾個三角形 -> 0/1/2))；檔案原本的標記在 doc.mesh.src.sup0。 */
+const sst=d=>d.sup||(d.sup={edits:new Map()});
+function supAt(t){const S=doc.mesh.src,em=doc.sup&&doc.sup.edits.get(S.obj[t]);if(em&&em.has(S.idx[t]))return em.get(S.idx[t]);return S.sup0?S.sup0[t]:0}
+function scount(){const s=doc&&doc.sup;if(!s)return 0;let n=0;for(const em of s.edits.values())n+=em.size;return n}
+function supHas(v){if(!doc||!doc.mesh||!doc.mesh.src)return false;for(let t=0;t<doc.mesh.count;t++)if(supAt(t)===v)return true;return false}
+const SUPC={1:[.15,.78,.32],2:[.9,.22,.18]},SUPHEX={1:'#27c24c',2:'#e5392e'},SUPNM={1:'強制支撐',2:'禁止支撐'};
+function sover(t){if(!PNT.ovh)return false;return pnorm()[t*3+2]<-Math.cos(PNT.ovd*Math.PI/180)}  /* 懸空：朝下、斜度小於支撐角度 */
+function scol(t,v){const a=V.obj.col.array,j=t*9,c=SUPC[v]||(sover(t)?[1,.6,.15]:[.74,.74,.74]);a[j]=a[j+3]=a[j+6]=c[0];a[j+1]=a[j+4]=a[j+7]=c[1];a[j+2]=a[j+5]=a[j+8]=c[2]}
+function supPaintAll(){if(!V.obj||V.obj.kind!=='mesh'||!doc||!doc.mesh||!doc.mesh.src)return;const n=doc.mesh.count;for(let t=0;t<n;t++)scol(t,supAt(t));V.obj.col.needsUpdate=true}
+function ssrc(t,v,act){const S=doc.mesh.src,oi=S.obj[t],li=S.idx[t],st=sst(doc),o0=S.sup0?S.sup0[t]:0;
+ let em=st.edits.get(oi);const prev=em&&em.has(li)?em.get(li):undefined,cur=prev!==undefined?prev:o0;if(cur===v)return;
+ if(!em){em=new Map();st.edits.set(oi,em)}act.push([oi,li,prev]);
+ if(v===o0)em.delete(li);else em.set(li,v);
+ if(PNT.on&&PNT.sup&&V.obj&&V.obj.kind==='mesh')for(const r of S.objs[oi].ranges)scol(r+li,v)}
+const pinkHex=()=>PNT.sup?SUPHEX[PNT.supK]:doc.slots[sel].hex;  /* 筆刷圈、框選、套索的顏色 */
+function pmodeSet(sup){PNT.sup=sup;document.querySelectorAll('#pmode [data-m]').forEach(b=>b.setAttribute('aria-pressed',String((b.dataset.m==='sup')===sup)));
+ $('#psupbar').hidden=!sup;document.querySelectorAll('#pbar .pcolonly').forEach(e=>e.hidden=sup);
+ document.querySelectorAll('#ptool [data-t="fill"],#ptool [data-t="swap"]').forEach(b=>b.disabled=sup);
+ if(sup&&(PNT.tool==='fill'||PNT.tool==='swap'))ptool('brush');psupk(PNT.supK,true);{const sm=$('#psupmode');if(sm)sm.value=spvMode()}upd3D();pinfo();spvSoon()}
+function psupk(k,keepTool){PNT.supK=k;document.querySelectorAll('#psupk [data-k]').forEach(b=>b.setAttribute('aria-pressed',String(+b.dataset.k===k)));if(!keepTool&&PNT.tool==='erase')ptool('brush');pring(null)}
+/* ---------- 支撐即時預覽 (近似)：要長支撐的面 = 強制支撐 + (自動模式) 懸空面，禁止支撐的不算、貼著底板的不算。
+   每個面從中心往正下方射一條線，碰到模型 (朝上的面) 就停，沒碰到就到底板；同一小格 (水平 s、高度 1 mm) 只放一根。
+   用半透明的長方柱 (InstancedMesh，掛在模型底下，座標跟模型一樣 Z 朝上) 顯示。真正的支撐是樹狀的，以切片為準。 */
+let spvT=0;
+function spvSoon(){clearTimeout(spvT);spvT=setTimeout(spvBuild,120)}
+function spvClear(){const m=PNT.spv;if(!m)return;PNT.spv=null;if(m.parent)m.parent.remove(m);m.geometry.dispose();m.material.dispose();req()}
+const spvMode=()=>typeof ExpOpts!=='undefined'&&ExpOpts.state().stype==='manual'?'manual':'auto';
+function spvBuild(){spvClear();const el=$('#psupinfo');
+ if(!PNT.on||!PNT.sup||!PNT.spvOn||!V.obj||V.obj.kind!=='mesh'||!doc||!doc.mesh||!doc.mesh.src){if(el)el.textContent='';return}
+ const T=THREE,n=doc.mesh.count,N=pnorm(),c=pcent(),z0=pzrange()[0],HS=phskip(),manual=spvMode()==='manual',cz=-Math.cos(PNT.ovd*Math.PI/180),
+  s=Math.max(.8,Math.min(4,pdiag()/100)),seen=new Set(),cols=[],g=pgrid(),MAX=20000,d={x:0,y:0,z:-1};let cut=false;
+ for(let t=0;t<n;t++){if(HS&&HS(t))continue;const v=supAt(t);if(v===2)continue;if(v!==1&&(manual||N[t*3+2]>=cz))continue;
+  const x=c[t*3],y=c[t*3+1],z=c[t*3+2];if(z-z0<.3)continue;  /* 貼著底板 */
+  const k=Math.round(x/s)+','+Math.round(y/s)+','+Math.round(z);if(seen.has(k))continue;seen.add(k);
+  const r=g.ray({x,y,z:z-.05},d,HS),bot=r?z-.05-r.t:z0;if(z-bot<.2)continue;
+  cols.push(x,y,bot,z);if(cols.length>=MAX*4){cut=true;break}}
+ if(!cols.length){if(el)el.textContent=manual?'預覽：沒有畫強制支撐的地方，不會長支撐':'預覽：沒有需要支撐的地方';return}
+ const m=cols.length/4,im=new T.InstancedMesh(new T.BoxGeometry(1,1,1),new T.MeshStandardMaterial({color:0x8fb8ff,transparent:true,opacity:.55,roughness:.85,depthWrite:false}),m),M4=new T.Matrix4(),w=s*.55;
+ for(let i=0;i<m;i++){const x=cols[i*4],y=cols[i*4+1],b=cols[i*4+2],tz=cols[i*4+3];M4.makeScale(w,w,tz-b);M4.setPosition(x,y,(tz+b)/2);im.setMatrixAt(i,M4)}
+ im.instanceMatrix.needsUpdate=true;im.renderOrder=2;V.obj.o.add(im);PNT.spv=im;req();
+ if(el)el.textContent=`預覽：約 ${m.toLocaleString()}${cut?'+':''} 根支撐（近似；實際是樹狀，以切片為準）`}
+function psupClear(){if(!doc||!doc.mesh||!doc.mesh.src)return;const n=doc.mesh.count,act=[];act.sup=true;
+ for(let t=0;t<n;t++)if(supAt(t))ssrc(t,0,act);if(!act.length){toast('模型上沒有支撐標記');return}
+ act.label='清除支撐標記';act.slot=-1;act.n=act.length;pdone(act);toast(`已清除 ${act.length.toLocaleString()} 個三角形的支撐標記（可以復原）`)}
 function paintable(){return !!(doc&&doc.mesh&&doc.mesh.src&&zip)}
 function paintWhyNot(){return !doc||!zip?'請先載入一個 Bambu Studio 的 3mf 專案檔，才能在模型上塗色（範例調色盤沒有模型）'
  :!doc.mesh?'這個檔案裡沒有可以塗色的模型':'這個模型還不能塗色'}
@@ -16,13 +62,13 @@ function psize(){PNT.r=pdiag()*.002*Math.pow(75,PNT.v/100);$('#psizeV').textCont
 /* ---------- 開關與工具 */
 function paintMode(on){
  if(on&&!paintable()){toast(paintWhyNot());return}
- PNT.on=on;$('#vpaint').setAttribute('aria-pressed',on);$('#pbar').hidden=!on;$('#vfig').classList.toggle('painting',on);
+ PNT.on=on;if(PNT.sup)upd3D();$('#vpaint').setAttribute('aria-pressed',on);$('#pbar').hidden=!on;$('#vfig').classList.toggle('painting',on);
  if(on){init3D().then(()=>{bindPaint();psize();ptool(PNT.tool);pinfo();pwarm();ptour()})}else{pring(null);if(V.ctl)V.ctl.enabled=true}}
 /* 大模型：開啟塗色時先把空間格子、朝向、相鄰關係算好，並顯示「準備塗色…」，第一筆才不會卡住、畫面也不會像當機 */
 function pwarm(){if(!doc||!doc.mesh||doc.mesh.count<2e5||(PNT.gdoc===doc&&PNT.adoc===doc))return;
  busy('準備塗色（大模型，第一次要算一下）…',.3);
  setTimeout(()=>{try{pgrid();busy('準備塗色…',.6);pnorm();padj()}finally{busy(false)}},30)}
-function ptool(t){PNT.tool=t;const hb=$('#phidebtn');if(hb)hb.setAttribute('aria-pressed',t==='hide');document.querySelectorAll('#ptool [data-t]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.t===t));
+function ptool(t){if(PNT.sup&&(t==='fill'||t==='swap')){toast('畫支撐時不能用填色、取代；用筆刷、框選、套索或整個零件');return}PNT.tool=t;const hb=$('#phidebtn');if(hb)hb.setAttribute('aria-pressed',t==='hide');document.querySelectorAll('#ptool [data-t]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.t===t));
  $('#psizeBox').hidden=t==='fill'||t==='swap'||t==='box'||t==='part'||t==='lasso';pring(null)}
 /* 塗色列上的耗材色塊：點一下就換塗色的耗材 */
 /* 每個耗材佔模型表面積的比例 (doc.usage 是面積) */
@@ -99,6 +145,7 @@ function pcent(){if(PNT.cdoc===doc)return PNT.cent;const p=doc.mesh.pos,n=doc.me
 /* ---------- 改一個三角形 (連同同一物件的其他份)；act 收集復原資料 */
 function pcol(k,s){const a=V.obj.col.array,c=PNT.C[s<PNT.C.length?s:0],j=k*9;a[j]=a[j+3]=a[j+6]=c[0];a[j+1]=a[j+4]=a[j+7]=c[1];a[j+2]=a[j+5]=a[j+8]=c[2]}
 function psrc(t,slot,act){/* slot: 槽位，或 null = 擦除 (回到物件 / 零件自己的耗材) */
+ if(PNT.sup)return ssrc(t,slot==null?0:PNT.supK,act);  /* 畫支撐模式：同一套工具改支撐標記 */
  const M=doc.mesh,S=M.src,oi=S.obj[t],li=S.idx[t],st=pst(doc);if(!st.tri0)st.tri0=M.tri.slice();
  let em=st.edits.get(oi);const prev=em&&em.has(li)?em.get(li):undefined;
  const nowPainted=prev!==undefined?prev!==null:S.painted[t]===1,want=slot==null?S.base[t]:slot;
@@ -209,12 +256,15 @@ function pbandUI(){const lo=+$('#pzlo').value,hi=+$('#pzhi').value;if(!isFinite(
 
 /* ---------- 復原、收尾 */
 const PLABEL={brush:'筆刷',erase:'擦除',fill:'填色',swap:'取代',part:'零件',box:'框選',lasso:'套索'};
-function pdone(act,keepRedo){if(act.length&&!act.label){act.label=PNT.op||PLABEL[PNT.tool]||'塗色';act.slot=PNT.opSlot!==undefined?PNT.opSlot:PNT.tool==='erase'?null:sel;act.n=act.length}PNT.op=null;PNT.opSlot=undefined;
+function pdone(act,keepRedo){if(act.length&&PNT.sup&&act.sup!==false&&!act.label){const er=PNT.tool==='erase'||/擦除/.test(PNT.op||'');act.sup=true;act.label=(PNT.op&&!er&&PNT.op!=='塗色'?PNT.op+'・':'')+(er?'擦除支撐標記':SUPNM[PNT.supK]);act.slot=-1;act.n=act.length}
+ if(act.length&&!act.label){act.label=PNT.op||PLABEL[PNT.tool]||'塗色';act.slot=PNT.opSlot!==undefined?PNT.opSlot:PNT.tool==='erase'?null:sel;act.n=act.length}PNT.op=null;PNT.opSlot=undefined;
  if(act.length){const st=pst(doc);st.exported=false;st.undo.push(act);if(st.undo.length>60)st.undo.shift();if(!keepRedo)st.redo=[]}psave();  /* 新的塗色會清掉可以重做的步驟 */
  const M=doc.mesh,u=Array(doc.slots.length).fill(0);for(let i=0;i<M.count;i++)if(M.tri[i]<u.length)u[M.tri[i]]+=M.area?M.area[i]:1;doc.usage=u;  /* 用量 = 各耗材的表面積 */
  V.obj.col.needsUpdate=true;if(PNT.mark)upd3D();req();render();pinfo();phist()}
 /* 把一步裡記的每個三角形設回指定的狀態 (undefined = 沒有編輯 / null = 擦除 / 槽位)，回傳反過來的一步 (給重做 / 復原用) */
 function papply(act){const st=doc.paint,M=doc.mesh,S=M.src,inv=[];inv.label=act.label;inv.slot=act.slot;inv.n=act.n;PNT.C=slotColors();
+ if(act.sup){const ss=sst(doc);inv.sup=true;for(let i=act.length-1;i>=0;i--){const [oi,li,val]=act[i];let em=ss.edits.get(oi);if(!em){em=new Map();ss.edits.set(oi,em)}
+  inv.push([oi,li,em.has(li)?em.get(li):undefined]);if(val===undefined)em.delete(li);else em.set(li,val)}if(PNT.on&&PNT.sup)upd3D();return inv}  /* 支撐標記的一步 */
  for(let i=act.length-1;i>=0;i--){const [oi,li,val]=act[i];let em=st.edits.get(oi);if(!em){em=new Map();st.edits.set(oi,em)}
   inv.push([oi,li,em.has(li)?em.get(li):undefined]);
   if(val===undefined)em.delete(li);else em.set(li,val);
@@ -261,7 +311,7 @@ function pmarkApply(){if(!PNT.mark||!V.obj||V.obj.kind!=='mesh'||!doc||!doc.mesh
  for(let i=0;i<n;i++){const em=st&&st.edits.get(S.obj[i]);if(em&&em.has(S.idx[i]))continue;
   for(let k=0;k<9;k+=3){const j=i*9+k;a[j]=a[j]*.2+bg.r*.8;a[j+1]=a[j+1]*.2+bg.g*.8;a[j+2]=a[j+2]*.2+bg.b*.8}}
  V.obj.col.needsUpdate=true}
-{const rc0=recolor;recolor=function(){rc0.apply(this,arguments);pmarkApply()}}  /* 3D 預覽每次重新上色後再套一次 */
+{const rc0=recolor;recolor=function(){rc0.apply(this,arguments);if(PNT.on&&PNT.sup)supPaintAll();else pmarkApply()}}  /* 3D 預覽每次重新上色後再套一次 */
 /* ---------- 隱藏零件：暫時把擋住視線的零件藏起來，才塗得到後面的地方。只影響畫面，不會改到匯出的檔案。
    畫面用另一份頂點資料 (隱藏零件的三角形縮成一個點)；點擊、筆刷、填色會跳過隱藏的零件。 */
 const phid=()=>doc&&doc.paintHidden;
@@ -280,7 +330,7 @@ function pring(h){if(!V.scene)return;const show=!!h&&PNT.on&&PNT.tool!=='fill'&&
  if(show&&!PNT.ring){const T=THREE;PNT.ring=new T.Mesh(new T.RingGeometry(.86,1,48),new T.MeshBasicMaterial({color:0xffffff,transparent:true,opacity:.95,depthTest:false,side:T.DoubleSide}));
   PNT.ring.renderOrder=999;V.scene.add(PNT.ring);PNT.ring.scale.setScalar(PNT.r);pcur()}
  if(PNT.ring){PNT.ring.visible=show;if(show){PNT.ring.position.copy(h.w);PNT.ring.lookAt(h.w.clone().add(h.n));
-  PNT.ring.material.color.set(PNT.tool==='erase'?'#ffffff':doc.slots[sel].hex)}req()}}
+  PNT.ring.material.color.set(PNT.tool==='erase'?'#ffffff':pinkHex())}req()}}
 
 /* ---------- 觸控手勢 (跟 Procreate 一樣)：兩指點一下 = 復原、三指點一下 = 重做。
    第一根手指落下時可能已經塗了一點 (或填色已經完成)：第二根手指在 250ms 內落下，就把那一下撤掉、不算一步，可以重做的步驟也還原 */
@@ -313,11 +363,11 @@ function bindPaint(){if(PNT.bound||!V.r)return;PNT.bound=true;const el=V.r.domEl
   if(PNT.tool==='lasso'){e.stopImmediatePropagation();e.preventDefault();plassoStart(e);try{el.setPointerCapture(e.pointerId)}catch(_){};return}
   if(PNT.tool==='box'){e.stopImmediatePropagation();e.preventDefault();pboxStart(e);try{el.setPointerCapture(e.pointerId)}catch(_){};return}  /* 框選：空白處也可以開始拉 */
   const h=phit(e);if(!h)return;e.stopImmediatePropagation();e.preventDefault();
-  if(e.altKey){const s=doc.mesh.tri[h.t];pick(s);toast(`滴管：改用 ${s+1} · ${nameOf(s)} 塗色`);return}  /* Alt+點 = 滴管：用點到的耗材 */
-  PNT.C=slotColors();const act=[];
+  if(e.altKey&&!PNT.sup){const s=doc.mesh.tri[h.t];pick(s);toast(`滴管：改用 ${s+1} · ${nameOf(s)} 塗色`);return}  /* Alt+點 = 滴管：用點到的耗材 */
+  PNT.C=slotColors();const act=[];if(PNT.sup)act.sup=true;
   PNT.part=doc.mesh.src.obj[h.t];psymAt(h.t);
   if(PNT.tool==='hide'){phide(PNT.part);toast('已隱藏這個零件（「全部顯示」可以恢復；只影響畫面，不會改到檔案）');return}
-  if(PNT.tool==='part'){const n=ppart(PNT.part,act);pdone(act);const nm=doc.mesh.src.objs[PNT.part].nm||'這個零件';toast(n?`已把「${nm}」整個（${n.toLocaleString()} 個三角形）塗成 ${sel+1} · ${nameOf(sel)}`:`「${nm}」已經整個是這個耗材了`);return}
+  if(PNT.tool==='part'){const n=ppart(PNT.part,act);pdone(act);const nm=doc.mesh.src.objs[PNT.part].nm||'這個零件';toast(PNT.sup?(n?`已把「${nm}」整個（${n.toLocaleString()} 個三角形）${PNT.tool==='erase'?'擦掉支撐標記':'標成'+SUPNM[PNT.supK]}`:`「${nm}」已經是這樣了`):n?`已把「${nm}」整個（${n.toLocaleString()} 個三角形）塗成 ${sel+1} · ${nameOf(sel)}`:`「${nm}」已經整個是這個耗材了`);return}
   if(PNT.tool==='swap'){const n=pswap(doc.mesh.tri[h.t],act);pdone(act);toast(n?`已把 ${n.toLocaleString()} 個三角形換成 ${sel+1} · ${nameOf(sel)}`:'點到的已經是這個耗材了');return}
   if(e.shiftKey&&PNT.lastEnd&&PNT.lastEnd.doc===doc&&(PNT.tool==='brush'||PNT.tool==='erase')){  /* Shift+點 = 從上一筆的終點畫直線到這裡 */
    plineTo(e,act);PNT.lastEnd={p:h.p,w:h.w.clone(),doc};PNT.op=PNT.tool==='erase'?'擦除直線':'直線';pdone(act);return}
@@ -342,7 +392,7 @@ function pboxStart(e){const el=V.r.domElement,host=el.parentElement;if(getComput
 function pboxMove(e){const b=PNT.box;b.x1=e.clientX;b.y1=e.clientY;b.erase=b.erase||e.altKey;pboxDraw()}
 function pboxDraw(){const b=PNT.box,d=PNT.boxEl,hr=d.parentElement.getBoundingClientRect();
  d.style.left=(Math.min(b.x0,b.x1)-hr.left)+'px';d.style.top=(Math.min(b.y0,b.y1)-hr.top)+'px';d.style.width=Math.abs(b.x1-b.x0)+'px';d.style.height=Math.abs(b.y1-b.y0)+'px';
- d.classList.toggle('erase',b.erase);d.style.setProperty('--c',b.erase?'#ffffff':doc.slots[sel].hex)}
+ d.classList.toggle('erase',b.erase);d.style.setProperty('--c',b.erase?'#ffffff':pinkHex())}
 function pboxEnd(e){const b=PNT.box;PNT.box=null;PNT.boxEl.hidden=true;V.ctl.enabled=true;if(!e)return;  /* Esc = 取消 */
  if(e.clientX!=null){b.x1=e.clientX;b.y1=e.clientY;b.erase=b.erase||e.altKey}
  if(Math.abs(b.x1-b.x0)<4||Math.abs(b.y1-b.y0)<4){toast('框選：按住左鍵拖出一個長方形，框裡看得到的地方會塗成目前的耗材');return}
@@ -357,7 +407,7 @@ function plassoStart(e){const host=V.r.domElement.parentElement;if(getComputedSt
  PNT.lasso={pts:[{x:e.clientX,y:e.clientY}],erase:e.altKey};s.style.display='';plassoDraw();V.ctl.enabled=false;pring(null)}
 function plassoMove(e){const L=PNT.lasso,p=L.pts[L.pts.length-1];L.erase=L.erase||e.altKey;if(Math.hypot(e.clientX-p.x,e.clientY-p.y)>=3){L.pts.push({x:e.clientX,y:e.clientY});plassoDraw()}}
 function plassoDraw(){const L=PNT.lasso,s=PNT.lassoEl,hr=s.parentElement.getBoundingClientRect();s.setAttribute('width',hr.width);s.setAttribute('height',hr.height);
- s.querySelector('polygon').setAttribute('points',L.pts.map(p=>(p.x-hr.left).toFixed(1)+','+(p.y-hr.top).toFixed(1)).join(' '));s.classList.toggle('erase',L.erase);s.style.setProperty('--c',L.erase?'#ffffff':doc.slots[sel].hex)}
+ s.querySelector('polygon').setAttribute('points',L.pts.map(p=>(p.x-hr.left).toFixed(1)+','+(p.y-hr.top).toFixed(1)).join(' '));s.classList.toggle('erase',L.erase);s.style.setProperty('--c',L.erase?'#ffffff':pinkHex())}
 function plassoEnd(e){const L=PNT.lasso;PNT.lasso=null;PNT.lassoEl.style.display='none';V.ctl.enabled=true;if(!e)return;
  if(e.clientX!=null)L.pts.push({x:e.clientX,y:e.clientY});L.erase=L.erase||e.altKey;
  const xs=L.pts.map(p=>p.x),ys=L.pts.map(p=>p.y),b={x0:Math.min(...xs),x1:Math.max(...xs),y0:Math.min(...ys),y1:Math.max(...ys)};
@@ -389,34 +439,40 @@ function pboxTris(b,poly){const T=THREE,el=V.r.domElement,rc=el.getBoundingClien
 const pkey=d=>KEY+'paint:'+d.name+':'+d.mesh.count;
 let psaveT=0;
 function psave(){clearTimeout(psaveT);psaveT=setTimeout(()=>{if(!doc||!doc.mesh||!doc.mesh.src||doc.sample)return;
- const st=doc.paint,S=doc.mesh.src,e=[];
+ const st=doc.paint,S=doc.mesh.src,e=[],s=sserial();
  if(st)for(const [oi,em] of st.edits){if(!em.size)continue;const a=[];for(const [li,s] of em)a.push(li,s==null?-1:s);e.push([S.objs[oi].fp,S.objs[oi].id,a])}
- try{if(e.length)localStorage.setItem(pkey(doc),JSON.stringify({v:1,e}));else localStorage.removeItem(pkey(doc))}
+ try{if(e.length||s.length)localStorage.setItem(pkey(doc),JSON.stringify({v:1,e,s}));else localStorage.removeItem(pkey(doc))}
  catch(err){if(!PNT.quotaWarned){PNT.quotaWarned=true;toast('塗色太多，瀏覽器存不下；記得先匯出，重新整理會不見')}}},400)}
-function psaved(d){try{const o=JSON.parse(localStorage.getItem(pkey(d))||'null');return o&&o.v===1&&Array.isArray(o.e)&&o.e.length?o:null}catch(e){return null}}
+function psaved(d){try{const o=JSON.parse(localStorage.getItem(pkey(d))||'null');return o&&o.v===1&&Array.isArray(o.e)&&(o.e.length||Array.isArray(o.s)&&o.s.length)?o:null}catch(e){return null}}
+/* 支撐標記的暫存格式：[[模型檔,物件id,[第幾個,0/1/2,...]],...] */
+function sserial(){const ss=doc.sup,S=doc.mesh.src,s=[];if(ss)for(const [oi,em] of ss.edits){if(!em.size)continue;const a=[];for(const [li,v] of em)a.push(li,v);s.push([S.objs[oi].fp,S.objs[oi].id,a])}return s}
 function prestore(o){/* 套用暫存的塗色 (一步，可以復原) */
  const S=doc.mesh.src,idx=new Map(S.objs.map((ob,i)=>[ob.fp+'#'+ob.id,i])),first=new Map();
  S.objs.forEach((ob,i)=>first.set(i,ob.ranges[0]));
- PNT.C=slotColors();const act=[];let n=0,miss=0;
+ PNT.C=slotColors();const act=[];act.sup=false;let n=0,miss=0;const sm=PNT.sup;PNT.sup=false;  /* 塗色那部分照塗色處理 */
  for(const [fp,id,a] of o.e){const oi=idx.get(fp+'#'+id);if(oi===undefined){miss++;continue}
   for(let j=0;j<a.length;j+=2){const li=a[j],s=a[j+1];if(li>=S.objs[oi].n)continue;psrc(first.get(oi)+li,s<0?null:s,act);n++}}
+ PNT.sup=sm;
+ if(Array.isArray(o.s)){const a2=[];a2.sup=true;for(const [fp,id,a] of o.s){const oi=idx.get(fp+'#'+id);if(oi===undefined){miss++;continue}
+  for(let j=0;j<a.length;j+=2){const li=a[j],v=a[j+1];if(li>=S.objs[oi].n||!(v===0||v===1||v===2))continue;ssrc(first.get(oi)+li,v,a2);n++}}
+  if(a2.length){a2.label='讀回支撐標記';a2.slot=-1;a2.n=a2.length;pst(doc).undo.push(a2)}}
  pdone(act);upd3D();return {n,miss}}
 /* ---------- 塗色檔 (.json)：把這次的塗色存成小檔案，換電腦、換瀏覽器或備份用；格式跟瀏覽器暫存一樣，另外記檔名、三角形數、耗材顏色 */
 function pserial(){const st=doc.paint,S=doc.mesh.src,e=[];
  if(st)for(const [oi,em] of st.edits){if(!em.size)continue;const a=[];for(const [li,s] of em)a.push(li,s==null?-1:s);e.push([S.objs[oi].fp,S.objs[oi].id,a])}
- return {v:1,app:'3mf-color-mixer',name:doc.name,count:doc.mesh.count,slots:doc.slots.map(s=>s.hex),e}}
-async function pfileSave(){if(!doc||!doc.mesh||!pcount())return toast('還沒有塗色可以存');const o=pserial(),name=doc.name.replace(/\.3mf$/i,'')+'-塗色.json';
- await saveFile(new Blob([JSON.stringify(o)],{type:'application/json'}),name,`已存成 ${name}（${pcount().toLocaleString()} 個三角形）`)}
+ return {v:1,app:'3mf-color-mixer',name:doc.name,count:doc.mesh.count,slots:doc.slots.map(s=>s.hex),e,s:sserial()}}
+async function pfileSave(){if(!doc||!doc.mesh||(!pcount()&&!scount()))return toast('還沒有塗色或支撐標記可以存');const o=pserial(),name=doc.name.replace(/\.3mf$/i,'')+'-塗色.json';
+ await saveFile(new Blob([JSON.stringify(o)],{type:'application/json'}),name,`已存成 ${name}（${(pcount()+scount()).toLocaleString()} 個三角形）`)}
 async function pfileLoad(f){if(!f||!doc||!doc.mesh||!doc.mesh.src)return;let o;
  try{o=JSON.parse(await f.text())}catch(e){return toast(f.name+' 不是塗色檔（讀不懂內容）')}
  if(!o||o.v!==1||!Array.isArray(o.e))return toast(f.name+' 不是這個工具存的塗色檔');
  if(o.count!==doc.mesh.count&&!confirm(`這個塗色檔是給「${o.name||'別的模型'}」（${(o.count||0).toLocaleString()} 個三角形）的，目前的模型有 ${doc.mesh.count.toLocaleString()} 個三角形。\n\n形狀不同的話塗色會錯位。仍然要套用嗎？`))return;
  const ns=doc.slots.length;let bad=0;const e=o.e.map(([fp,id,a])=>{const b=[];for(let j=0;j<a.length;j+=2){if(a[j+1]>=ns){bad++;continue}b.push(a[j],a[j+1])}return [fp,id,b]});
- PNT.op='讀塗色檔';PNT.opSlot=-1;const r=prestore({v:1,e});
+ PNT.op='讀塗色檔';PNT.opSlot=-1;const r=prestore({v:1,e,s:Array.isArray(o.s)?o.s:[]});
  toast(`已套用塗色檔：${r.n.toLocaleString()} 個三角形`+(r.miss?`；${r.miss} 個物件在這個模型裡找不到`:'')+(bad?`；${bad} 個用到不存在的耗材，略過`:''),'復原',()=>pundo())}
 function pofferRestore(){if(!doc||!doc.mesh||!doc.mesh.src)return;const o=psaved(doc);if(!o)return;
- const n=o.e.reduce((a,x)=>a+x[2].length/2,0);
- setTimeout(()=>{if(psaved(doc)!==null&&!pcount())toast(`這個檔案有上次沒匯出的塗色（${n.toLocaleString()} 個三角形）`,'套用上次塗色',()=>{const r=prestore(o);
+ const n=o.e.concat(o.s||[]).reduce((a,x)=>a+x[2].length/2,0);
+ setTimeout(()=>{if(psaved(doc)!==null&&!pcount()&&!scount())toast(`這個檔案有上次沒匯出的塗色（${n.toLocaleString()} 個三角形）`,'套用上次塗色',()=>{const r=prestore(o);
   toast(`已套用 ${r.n.toLocaleString()} 個三角形的塗色`+(r.miss?`（${r.miss} 個物件對不上，略過）`:'')+'，可以按復原取消')})},3200)}
 function pexported(n){if(doc&&doc.paint)doc.paint.exported=true;try{localStorage.removeItem(pkey(doc))}catch(e){}
  if(n)setTimeout(()=>toast(`匯出的檔案包含 ${n.toLocaleString()} 個三角形的塗色`),2800)}
@@ -436,14 +492,26 @@ function paintPreflight(){if(!doc||!doc.mesh||!doc.mesh.src||!pcount())return Pr
   $('#preClean').onclick=()=>{PNT.C=slotColors();const act=[],r=pclean(PRE_MIN,act);PNT.op='清除小色塊';PNT.opSlot=-1;pdone(act);upd3D();toast(`已清除 ${r.blobs} 個小色塊，接著匯出（可以按復原取消清除）`);done('go')};
   $('#preGo').onclick=()=>done('go');$('#preNo').onclick=()=>done('cancel');d.oncancel=e=>{e.preventDefault();done('cancel')};d.showModal()})}
 /* ---------- 匯出：把塗色寫進各物件的 <triangle paint_color> (file3mf.js 匯出時呼叫) */
-async function paintExport(){const st=doc&&doc.paint;if(!st||!pcount()||!doc.mesh||!doc.mesh.src)return 0;
- const S=doc.mesh.src,byFile=new Map();let n=0;
- for(const [oi,em] of st.edits){if(!em.size)continue;const ob=S.objs[oi];if(!byFile.has(ob.fp))byFile.set(ob.fp,[]);byFile.get(ob.fp).push([ob.id,em]);n+=em.size}
- for(const [fp,list] of byFile){busy('寫入塗色…',.03);let txt=await zip.file(fp).async('string');for(const [id,em] of list)txt=PaintCore.patchObject(txt,id,em,{generic:!!doc.gen});zip.file(fp,txt,{createFolders:false})}
+async function paintExport(){const st=doc&&doc.paint,ss=doc&&doc.sup;if((!pcount()&&!scount())||!doc.mesh||!doc.mesh.src)return 0;
+ const S=doc.mesh.src,byFile=new Map(),g=fp=>{if(!byFile.has(fp))byFile.set(fp,{c:[],s:[]});return byFile.get(fp)};let n=0;
+ if(st)for(const [oi,em] of st.edits){if(!em.size)continue;const ob=S.objs[oi];g(ob.fp).c.push([ob.id,em]);n+=em.size}
+ if(ss)for(const [oi,em] of ss.edits){if(!em.size)continue;const ob=S.objs[oi];g(ob.fp).s.push([ob.id,em]);n+=em.size}  /* 支撐標記 → paint_supports */
+ for(const [fp,L] of byFile){busy('寫入塗色…',.03);let txt=await zip.file(fp).async('string');for(const [id,em] of L.c)txt=PaintCore.patchObject(txt,id,em,{generic:!!doc.gen});for(const [id,em] of L.s)txt=PaintCore.patchSupports(txt,id,em);zip.file(fp,txt,{createFolders:false})}
  return n}
 
 /* ---------- 介面 */
 $('#vpaint').onclick=()=>paintMode(!PNT.on);
+$('#pmode').addEventListener('click',e=>{const b=e.target.closest('[data-m]');if(b)pmodeSet(b.dataset.m==='sup')});
+$('#psupk').addEventListener('click',e=>{const b=e.target.closest('[data-k]');if(b)psupk(+b.dataset.k)});
+$('#psupovh').onchange=e=>{PNT.ovh=e.target.checked;upd3D()};
+$('#psupdeg').oninput=e=>{const v=+e.target.value;if(v>=0&&v<=90){PNT.ovd=v;if(PNT.ovh)upd3D();spvSoon()}};
+$('#psupclr').onclick=psupClear;
+$('#psupprev').onchange=e=>{PNT.spvOn=e.target.checked;spvSoon()};
+$('#psupmode').onchange=e=>{if(typeof ExpOpts!=='undefined')ExpOpts.setStype(e.target.value);spvSoon()};
+{const pd0=pdone;pdone=function(){const r=pd0.apply(this,arguments);if(PNT.sup)spvSoon();return r}}  /* 畫完一筆就更新預覽 */
+{const pm0=paintMode;paintMode=function(){const r=pm0.apply(this,arguments);spvSoon();return r}}
+{const ph0=phideApply;phideApply=function(){const r=ph0.apply(this,arguments);if(PNT.sup)spvSoon();return r}}
+{const pi0=pinfo;pinfo=function(){pi0.apply(this,arguments);const k=scount(),el=$('#pinfo');if(el&&(k||PNT.sup))el.textContent=PNT.sup?(k?`支撐標記改了 ${k.toLocaleString()} 個三角形，匯出時寫進 3mf`:'畫支撐：綠 = 一定要支撐、紅 = 不要支撐；擦除工具可以擦掉'):el.textContent+`；支撐標記 ${k.toLocaleString()} 個`}}
 $('#ptool').addEventListener('click',e=>{const b=e.target.closest('[data-t]');if(b)ptool(b.dataset.t)});
 $('#psize').addEventListener('input',e=>{PNT.v=+e.target.value;psize()});
 $('#pundo').onclick=pundo;
@@ -476,11 +544,12 @@ addEventListener('keydown',e=>{if(!PNT.on||(e.target&&e.target.matches&&e.target
  else if((e.ctrlKey||e.metaKey)&&((e.shiftKey&&e.key.toLowerCase()==='z')||e.key.toLowerCase()==='y')){e.preventDefault();e.stopImmediatePropagation();predo()}
  else if(e.key==='['||e.key===']'){PNT.v=Math.max(0,Math.min(100,PNT.v+(e.key===']'?5:-5)));$('#psize').value=PNT.v;psize()}
  else if(e.key==='Escape'){if(PNT.lasso)plassoEnd(null);else if(PNT.box)pboxEnd(null);else if(typeof Decal!=='undefined'&&Decal.on)Decal.close();else paintMode(false)}
- else if(!e.ctrlKey&&!e.metaKey&&!e.altKey&&/^[1-9]$/.test(e.key)){const i=+e.key-1;if(i<doc.slots.length){e.preventDefault();pick(i)}}  /* 數字鍵 1~9 = 選耗材 */
+ else if(PNT.sup&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&(e.key==='1'||e.key==='2')){e.preventDefault();psupk(+e.key)}  /* 畫支撐：1 強制、2 禁止 */
+ else if(!PNT.sup&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&/^[1-9]$/.test(e.key)){const i=+e.key-1;if(i<doc.slots.length){e.preventDefault();pick(i)}}  /* 數字鍵 1~9 = 選耗材 */
  else if(!e.ctrlKey&&!e.metaKey&&!e.altKey){const t={b:'brush',f:'fill',e:'erase',r:'swap',x:'box',p:'part',l:'lasso'}[e.key.toLowerCase()];if(t){e.preventDefault();ptool(t)}
   else if(e.key.toLowerCase()==='h'){e.preventDefault();$('#phistB').click()}else if(e.key==='?'){e.preventDefault();$('#phelp').click()}}},{capture:true});
 /* 離開前提醒：有塗色還沒匯出就要關掉 / 重新整理分頁時，先問一下 (塗色有暫存在瀏覽器，但還是提醒) */
-addEventListener('beforeunload',e=>{if(doc&&doc.paint&&pcount()&&!doc.paint.exported){e.preventDefault();e.returnValue=''}});
+addEventListener('beforeunload',e=>{if(doc&&doc.paint&&(pcount()||scount())&&!doc.paint.exported){e.preventDefault();e.returnValue=''}});
 /* 選了別的耗材 / 換了檔案時更新塗色列；換到不能塗色的來源就關掉塗色 */
 {const r0=render;render=function(){r0.apply(this,arguments);if(PNT.on){if(!paintable())paintMode(false);else pinfo()}}}
 

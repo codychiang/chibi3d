@@ -23,6 +23,20 @@ const PaintCore=(()=>{
    return a+body+c});
   if(!hit)throw new Error('模型檔裡找不到物件 '+objId);
   return out}
+ /* 支撐繪製：把 edits (Map 第幾個三角形 -> 0 無 / 1 強制 / 2 禁止) 寫進 id=objId 物件的 <triangle paint_supports>。
+    Bambu 的編碼跟 paint_color 一樣 (TriangleSelector)：強制 = 狀態 1 = "4"、禁止 = 狀態 2 = "8"；0 = 拿掉屬性。只改那個物件的 <triangle>。 */
+ function patchSupports(xml,objId,edits){
+  const id=String(objId).replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+  const re=new RegExp(`(<object\\b[^>]*\\bid="${id}"[^>]*>)([\\s\\S]*?)(</object>)`);
+  let hit=false;
+  const out=xml.replace(re,(m,a,body,c)=>{hit=true;let i=-1;
+   body=body.replace(/<triangle\b[^>]*?\/?>/g,tag=>{i++;if(!edits.has(i))return tag;
+    const v=edits.get(i),t=tag.replace(/\s+paint_supports="[^"]*"/,'');
+    if(v!==1&&v!==2)return t;
+    return t.replace(/\s*\/?>$/,end=>` paint_supports="${v===1?'4':'8'}"`+end)});
+   return a+body+c});
+  if(!hit)throw new Error('模型檔裡找不到物件 '+objId);
+  return out}
  /* ---------- 空間格子：大模型時，射線和筆刷只看附近的三角形，不用每次掃全部 ----------
     pos = 每個三角形 9 個數 (三個頂點)，n = 三角形數。把空間切成小格，記下每格有哪些三角形 (看三角形的外框)。
     ray(o,d)：沿著射線一格一格往前 (3D DDA)，找最近的正面三角形，找到就停。回傳 {i,t} 或 null。
@@ -87,5 +101,5 @@ const PaintCore=(()=>{
   const pc=x=>{x-=(x>>>1)&0x55555555;x=(x&0x33333333)+((x>>>2)&0x33333333);return (((x+(x>>>4))&0x0F0F0F0F)*0x01010101)>>>24};
   let s=0,prev=0,multi=0,max=0;const per=new Uint8Array(L);for(let l=0;l<L;l++){const v=m[l];if(!v)continue;const k=pc(v);per[l]=k;if(k>1)multi++;if(k>max)max=k;s+=k-1;if(prev&&!(prev&v))s++;prev=v}
   return {swaps:s,layers:L,multi,max,per,z0,h}}  /* per[l] = 第 l 層用到幾種耗材 */
- return {code,patchObject,grid,vertexIds,swaps}})();
+ return {code,patchObject,patchSupports,grid,vertexIds,swaps}})();
 if(typeof module!=='undefined')module.exports=PaintCore;

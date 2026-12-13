@@ -74,12 +74,15 @@ class Studio:
 
     def settings(self):
         p = self.cfg.setdefault("params", {})
-        return {
+        s = {
             "preset": p.get("preset", "fine"), "height": p.get("height", 80.0),
             "colors": p.get("colors", 6), "mode": p.get("mode", "hy"), "hy_quality": p.get("hy_quality", "fast"),
-            "hy_paint": p.get("hy_paint", True), "res": p.get("res", 256), "relief": p.get("relief", 0.35),
+            "hy_paint": p.get("hy_paint", True), "res": p.get("res", 0), "relief": p.get("relief", 0.35),
             "cpu": p.get("cpu", False), "out": self.cfg.get("out", ""), "bed": p.get("bed", 256),
         }
+        if s["preset"] in core.PRESET_VALUES:  # 參數組以目前程式的定義為準 (舊設定檔可能存了舊的細緻度)
+            s["mode"], s["hy_quality"], s["hy_paint"], s["res"] = core.PRESET_VALUES[s["preset"]]
+        return s
 
     def set_settings(self, s):
         with self.lock:

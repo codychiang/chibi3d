@@ -12,7 +12,7 @@ const clone=o=>JSON.parse(JSON.stringify(o));
 const pred=s=>mixOf(doc.slots,s);
 /* 透明的實體線材 (8 碼顏色、透明度 < 128) = 支撐：有在用 (支撐介面)，只是不參與混色 */
 const isSup=s=>!!(s&&!s.mixed&&s.alpha&&parseInt(s.alpha,16)<128);
-const nameOf=i=>{const s=doc.slots[i],o=doc.orig[i];if(isSup(s))return /PETG/i.test((doc.fil&&doc.fil[i])||'')?'透明支撐（PETG HF）':'透明支撐';if(s.hex==='#ECC3B2')return '膚色';  /* Bambu PLA Lite 膚色 */return s.nm&&o&&o.hex===s.hex?s.nm:hname(s.hex)};  /* 8 碼顏色透明度低 = 透明線材 (支撐預留槽也是) */
+const nameOf=i=>{const s=doc.slots[i],o=doc.orig[i];if(isSup(s)){const f=(doc.fil&&doc.fil[i])||'',m=/PETG[A-Za-z ]*/i.exec(f);return m?'透明支撐（'+m[0].trim()+'）':'透明支撐'}if(s.hex==='#ECC3B2')return '膚色';  /* Bambu PLA Lite 膚色 */return s.nm&&o&&o.hex===s.hex?s.nm:hname(s.hex)};  /* 8 碼顏色透明度低 = 透明線材 (支撐預留槽也是) */
 const modified=i=>JSON.stringify(doc.slots[i])!==JSON.stringify(doc.orig[i]);
 function readSaved(k){try{return JSON.parse(localStorage.getItem(KEY+k)||'null')}catch(e){return null}}
 function save(){try{localStorage.setItem(KEY+(doc.sample?doc.key:doc.name),JSON.stringify(doc.sample?{slots:doc.slots}:{slots:doc.slots,orig:doc.orig}));localStorage.setItem(KEY+'sel:'+cur,sel)}catch(e){}}

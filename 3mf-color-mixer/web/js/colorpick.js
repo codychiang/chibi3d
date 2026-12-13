@@ -2,8 +2,8 @@
    先選、再確認：點色塊只是選取 (加框)，右邊一欄顯示選到的顏色、色碼、名稱、材料，按「確認」才套用 (雙擊色塊或按 Enter 也是確認)。
    套用時設定 input 的值並送出 input / change 事件，原本的程式照常處理。
    input 有 data-alpha-ok="1" 時才顯示「透明」；選透明 = value #ffffff + data-alpha="00" (處理的程式自己讀 dataset.alpha)。
-   input 有 data-fil-ok="1" 時 (轉成混色的線材) 右邊多「材料」(PLA Palette／Basic／Lite／PETG HF)，確認時寫 data-fil；
-   常用色自己帶材料 (名稱下面寫出來)：CMYKW → PLA Palette、淺膚色 → PLA Lite、透明 → PETG HF (支撐)。
+   input 有 data-fil-ok="1" 時 (轉成混色的線材) 右邊多「材料」(PLA Palette／Basic／Lite／PETG Translucent)，確認時寫 data-fil；
+   常用色自己帶材料 (名稱下面寫出來)：CMYKW → PLA Palette、淺膚色 → PLA Lite、透明 → PETG Translucent (支撐)。
    需要 color.js (hname、hx)、app.js ($、esc、KEY、validHex、normHex、toast)。 */
 const ColorPick=(()=>{
  const RK=KEY+'recentColors';
@@ -14,7 +14,7 @@ const ColorPick=(()=>{
   ['#00B1B7','土耳其藍'],['#0086D6','青色'],['#0056B8','鈷藍'],['#0A2989','藍色'],['#5E43B7','紫色'],['#482960','靛紫']];
  /* 常用：[色碼, 名稱, 說明, 材料] */
  const QUICK=[['#0090DA','青 C','青（PLA Palette）','palette'],['#E24585','洋紅 M','洋紅（PLA Palette）','palette'],['#FCE300','黃 Y','黃（PLA Palette）','palette'],['#000000','黑 K','黑（PLA Palette）','palette'],['#FFFFFF','白 W','白（PLA Palette）','palette'],['#ECC3B2','淺膚色','淺膚色（Bambu PLA Lite）','lite']];
- const FILS=[['palette','PLA Palette'],['basic','PLA Basic'],['lite','PLA Lite'],['petghf','PETG HF']],FILLAB=Object.fromEntries(FILS);
+ const FILS=[['palette','PLA Palette'],['basic','PLA Basic'],['lite','PLA Lite'],['petg','PETG Translucent']],FILLAB=Object.fromEntries(FILS);
  /* 系統色票：12 種色相 × 5 種深淺 (每排一種深淺、每欄一種色相) + 12 階灰 */
  const hsl=(h,s,l)=>{s/=100;l/=100;const k=n=>(n+h/30)%12,a=s*Math.min(l,1-l),f=n=>l-a*Math.max(-1,Math.min(k(n)-3,9-k(n),1));return '#'+[f(0),f(8),f(4)].map(v=>Math.round(v*255).toString(16).padStart(2,'0')).join('').toUpperCase()};
  const GRID=[];for(const L of [85,70,55,40,25])for(let i=0;i<12;i++)GRID.push(hsl(i*30,L>80?70:L<30?60:85,L));
@@ -43,7 +43,7 @@ const ColorPick=(()=>{
   el=document.createElement('div');el.className='cpick';el.setAttribute('role','dialog');el.setAttribute('aria-label','選顏色');
   el.innerHTML=`<div class="cphd"><b>選顏色</b><span class="hint" style="margin:0">點色塊選取，按右邊「確認」套用（雙擊色塊或按 Enter 也可以）</span><button type="button" class="btn sm" data-x="1" aria-label="關閉">✕</button></div>
    <div class="cpbody"><div class="cpmain">
-   <div class="cpsec"><h5>常用${filOk?'（自己帶材料）':''}</h5><div class="cprow">${QUICK.map(([h,l,n,f])=>qk(h,l,n,filOk?f:'',filOk)).join('')}${alphaOk?qk('#FFFFFF00','透明',filOk?'透明 PETG HF（支撐介面用，不參與混色）':'透明（支撐、透明線材用）',filOk?'petghf':'',filOk):''}</div></div>
+   <div class="cpsec"><h5>常用${filOk?'（自己帶材料）':''}</h5><div class="cprow">${QUICK.map(([h,l,n,f])=>qk(h,l,n,filOk?f:'',filOk)).join('')}${alphaOk?qk('#FFFFFF00','透明',filOk?'透明 PETG Translucent（支撐介面用，不參與混色）':'透明（支撐、透明線材用）',filOk?'petg':'',filOk):''}</div></div>
    ${R.length?`<div class="cpsec"><h5>最近用過</h5><div class="cprow">${R.map(h=>sw(h,'',false)).join('')}</div></div>`:''}
    <div class="cpsec"><h5>Bambu PLA Basic 常用色</h5><div class="cpgrid">${BASIC.map(([h,n])=>sw(h,n,false)).join('')}</div></div>
    <div class="cpsec"><h5>色票</h5><div class="cpgrid g12">${GRID.map(h=>sw(h,'',false)).join('')}</div></div>

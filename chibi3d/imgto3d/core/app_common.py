@@ -21,6 +21,7 @@ EST_SEC = {
     "hy_base": 60,  # 去背 + 封口、分色、輸出、預覽
     "hy_shape_fast": 60,  # 混元形狀 Turbo 5 步 (含載入模型)
     "hy_shape_fine": 90,  # 混元形狀完整 30 步 + FlashVDM (含載入模型)
+    "hy_shape_ultra": 240,  # 完整版 Hunyuan3D-2, 元件輪流進顯示卡 (實測 2.5～4 分鐘, 含封口 384)
     "hy_paint": 95,  # AI 360 度貼圖 (CPU 混用) + 轉換貼圖顏色
     "hy_project": 45,  # 不用 AI 貼圖, 改照片投影上色
     "ai": 150,  # TripoSR
@@ -28,22 +29,24 @@ EST_SEC = {
     "import": 105,  # 匯入 3D 模型檔
     "trellis": 240,  # TRELLIS 雲端 (排隊 + 運算 + 下載) + 匯入處理
 }
-HY_SHAPE_TIME = {"fast": "快速（約 1 分鐘）", "fine": "精細（約 1.5 分鐘）"}
+HY_SHAPE_TIME = {"fast": "快速（約 1 分鐘）", "fine": "精細（約 1.5 分鐘）", "ultra": "超精細（約 4 分鐘）"}
 HY_PAINT_TIME = "約 1.5 分鐘"
 
 # 參數組: 一般人選一個就好; 「自訂」才打開進階設定
 PRESETS = {
     "fine": ("精細（建議）", "形狀細節較多＋AI 360 度貼圖"),
+    "ultra": ("超精細", "完整版混元形狀，髮束、裙褶等複雜細節最好；第一次要下載約 5 GB"),
     "standard": ("標準", "混元形狀＋AI 貼圖，稍快"),
     "preview": ("快速預覽", "先看形狀，顏色用照片投影"),
     "trellis": ("TRELLIS（雲端）", "Hugging Face 雲端，品質高；免費額度每天幾分鐘，用完要等或付費；要網路、圖片會上傳"),
     "custom": ("自訂", "自己調整進階設定"),
 }
-PRESET_VALUES = {  # mode, 混元形狀品質, AI 貼圖, 細緻度
-    "standard": ("hy", "fast", True, 256),
-    "fine": ("hy", "fine", True, 256),
-    "preview": ("hy", "fast", False, 256),
-    "trellis": ("trellis", "fast", False, 256),  # Hugging Face 雲端 TRELLIS (trellis_cloud.py)
+PRESET_VALUES = {  # mode, 混元形狀品質, AI 貼圖, 細緻度 (0 = 自動: img2print 依形狀品質決定 256 / 384)
+    "standard": ("hy", "fast", True, 0),
+    "fine": ("hy", "fine", True, 0),
+    "ultra": ("hy", "ultra", True, 0),
+    "preview": ("hy", "fast", False, 0),
+    "trellis": ("trellis", "fast", False, 0),  # Hugging Face 雲端 TRELLIS (trellis_cloud.py)
 }
 
 
