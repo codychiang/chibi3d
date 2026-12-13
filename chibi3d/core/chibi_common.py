@@ -91,10 +91,12 @@ TRANSLATE = {"repo": "Helsinki-NLP/opus-mt-zh-en", "allow": ["*.json", "*.spm", 
              "check": "pytorch_model.bin", "gb": 0.32}
 
 # ---------------------------------------------------------------- 圖 -> 3D (imgTo3d)
+FAST_PAINT = ["--paint-steps", "15", "--no-delight"]
 PRESETS_3D = {  # key: (名稱, 說明, img2print 參數, 預估用的 EST_SEC 項目)
-    "fine": ("精細", "混元形狀精細＋AI 360 度貼圖（建議）", ["--mode", "hy", "--hy-quality", "fine"],
+    # AI 生成的概念圖本來就是柔光: 貼圖不做去光影, 多視角繪圖 15 步 (實測 4 GB 顯卡「標準」16.5 -> 11.6 分鐘, 顏色差不多)
+    "fine": ("精細", "混元形狀精細＋AI 360 度貼圖（建議）", ["--mode", "hy", "--hy-quality", "fine", *FAST_PAINT],
              ["hy_base", "hy_shape_fine", "hy_paint"]),
-    "standard": ("標準", "混元形狀快速＋AI 貼圖", ["--mode", "hy", "--hy-quality", "fast"],
+    "standard": ("標準", "混元形狀快速＋AI 貼圖", ["--mode", "hy", "--hy-quality", "fast", *FAST_PAINT],
                  ["hy_base", "hy_shape_fast", "hy_paint"]),
     "preview": ("快速預覽", "混元形狀快速，顏色用圖片投影", ["--mode", "hy", "--hy-quality", "fast", "--no-paint"],
                 ["hy_base", "hy_shape_fast", "hy_project"]),

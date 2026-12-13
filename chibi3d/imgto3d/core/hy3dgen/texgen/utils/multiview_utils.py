@@ -83,6 +83,7 @@ class Multiview_Diffusion_Net():
         kwargs["normal_imgs"] = normal_image
         kwargs["position_imgs"] = position_image
 
-        mvd_image = self.pipeline(input_images, num_inference_steps=30, **kwargs).images
+        # Chibi3D: 步數可調 (img2print --paint-steps); 預設 30 和原版一樣
+        mvd_image = self.pipeline(input_images, num_inference_steps=getattr(self, "num_steps", 30), **kwargs).images
 
         return mvd_image

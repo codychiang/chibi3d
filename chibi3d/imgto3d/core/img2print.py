@@ -503,6 +503,28 @@ def voxel_solid(pts, bounds, res):
     return mesh
 
 
+# 混元 AI 貼圖的加速選項 (main() 依參數設定):
+#   PAINT_STEPS  多視角繪圖的步數 (原版 30; 最久的一步, 步數減半約省一半時間)
+#   NO_DELIGHT   不做「去光影」(原版 50 步, 4 GB 顯卡約 3 分鐘): AI 生成的概念圖本來就是均勻柔光, 不需要;
+#                真實照片 (有陰影、反光) 才需要。不做的話連那個模型都不載入, 也省載入時間
+PAINT_STEPS = 30
+NO_DELIGHT = False
+
+
+class _NoDelight:
+    """代替去光影模型: 圖片原樣交回 (介面和 Light_Shadow_Remover 一樣)"""
+
+    class _P:
+        def enable_model_cpu_offload(self, *a, **kw):
+            pass
+
+    def __init__(self, *a, **kw):
+        self.pipeline = self._P()
+
+    def __call__(self, image):
+        return image
+
+
 def hy_paint(raw, rgba, use_cuda, out_glb):
     """混元 3D 貼圖 (Hunyuan3D-Paint Turbo): AI 從照片畫出 360 度貼圖 (含背面、去掉照片光影)。
     官方建議 16GB 顯示卡; 這裡先把模型都載到 CPU, 再開 CPU 混用 (每個子模型要用時才搬上 GPU),
@@ -525,10 +547,15 @@ def hy_paint(raw, rgba, use_cuda, out_glb):
     models.ensure(models.HY_PAINT, "混元貼圖模型", report=detail)
     detail("貼圖 1/6【載入】貼圖模型 (去光影 + 多視角繪圖，約 17 GB，要一點時間)…")
     tp.Hunyuan3DTexGenConfig.__init__ = cfg_init
+    orig_remover = tp.Light_Shadow_Remover
+    if NO_DELIGHT:
+        tp.Light_Shadow_Remover = _NoDelight
     try:
         pipe = tp.Hunyuan3DPaintPipeline.from_pretrained("tencent/Hunyuan3D-2", subfolder="hunyuan3d-paint-v2-0-turbo")
     finally:
         tp.Hunyuan3DTexGenConfig.__init__ = orig_init
+        tp.Light_Shadow_Remover = orig_remover
+    pipe.models["multiview_model"].num_steps = PAINT_STEPS
     if use_cuda:
         pipe.enable_model_cpu_offload(device="cuda")
 
@@ -539,7 +566,8 @@ def hy_paint(raw, rgba, use_cuda, out_glb):
             return fn(*a, **kw)
         return wrapped
 
-    pipe.models["delight_model"] = announce(pipe.models["delight_model"], "貼圖 2/6【AI 運算】去掉照片的光影和反光…")
+    pipe.models["delight_model"] = announce(pipe.models["delight_model"], "貼圖 2/6【AI 運算】去掉照片的光影和反光…"
+                                            if not NO_DELIGHT else "貼圖 2/6 不用去光影（AI 生成的概念圖本來就是柔光）")
     pipe.render_normal_multiview = announce(pipe.render_normal_multiview, "貼圖 3/6【計算】從 6 個角度算出形狀的法線、位置圖…")
     pipe.models["multiview_model"] = announce(
         pipe.models["multiview_model"], "貼圖 4/6【AI 運算】畫出 6 個角度的外觀 (含背面，最久的一步)…")
@@ -553,7 +581,7 @@ def hy_paint(raw, rgba, use_cuda, out_glb):
 
         def sched_step(*a, **kw):
             cnt["n"] += 1
-            tot = len(getattr(mv_sched, "timesteps", []) or []) or 30
+            tot = len(getattr(mv_sched, "timesteps", []) or []) or PAINT_STEPS
             detail(f"貼圖 4/6【AI 運算】畫出 6 個角度的外觀 (第 {min(cnt['n'], tot)}/{tot} 步，最久的一步)…")
             return orig_sched_step(*a, **kw)
 
@@ -636,6 +664,8 @@ def build_hy(rgba, use_cuda, res, k, paint=True, tmp_dir=None, quality="fast", p
     if paint:
         try:
             paint_key = dict(shape_key, paint="hunyuan3d-paint-v2-0-turbo")
+            if PAINT_STEPS != 30 or NO_DELIGHT:  # 加速選項不同, 結果也不同 (預設值時鍵不變, 舊的快取照樣能用)
+                paint_key.update(steps=PAINT_STEPS, delight=not NO_DELIGHT)
             glb = prog.get("paint", paint_key) if prog else None
             if glb:
                 detail("貼圖【重用】上次畫好的貼圖 (不用重跑 AI)…")
@@ -1347,6 +1377,9 @@ def _main():
     ap.add_argument("--up", choices=["auto", "y", "z"], default="auto", help="匯入模型的朝上軸 (auto: GLB/OBJ=Y, 其他=Z)")
     ap.add_argument("--hy-quality", choices=["fast", "fine"], default="fast",
                     help="混元形狀品質: fast = Turbo 5 步 (快), fine = 完整 30 步、解析度 384 (細節較多)")
+    ap.add_argument("--paint-steps", type=int, default=30, help="混元 AI 貼圖多視角繪圖步數 (原版 30; 15 約快一倍)")
+    ap.add_argument("--no-delight", action="store_true",
+                    help="混元 AI 貼圖不做去光影 (AI 生成的柔光概念圖不需要; 真實照片建議保留)")
     ap.add_argument("--no-paint", action="store_true", help="混元模式不用 AI 貼圖, 改用照片投影上色 (較快, 效果較差)")
     ap.add_argument("--recolor", action="store_true",
                     help="只重新指定印材顏色 (搭配 --palette), 用上次轉換的快取, 不重跑 AI")
@@ -1363,6 +1396,8 @@ def _main():
     ap.add_argument("--restart", action="store_true",
                     help="重新開始: 不用上次留下的去背 / 形狀 / 貼圖 (預設會從中斷處繼續)")
     a = ap.parse_args()
+    global PAINT_STEPS, NO_DELIGHT
+    PAINT_STEPS, NO_DELIGHT = max(4, min(50, a.paint_steps)), a.no_delight
     is_model = os.path.splitext(a.image)[1].lower() in MODEL_EXTS
     if is_model:
         a.mode = "import"
