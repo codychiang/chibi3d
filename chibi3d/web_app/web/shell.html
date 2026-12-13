@@ -92,15 +92,16 @@ document.getElementById("page-ai").src = "index.html" + (hash && !["direct", "im
 // embed: 可以內嵌的網址 (網站沒有禁止被內嵌); 沒有 embed 的只能用瀏覽器開 (Tripo、Meshy 禁止內嵌)
 const TRELLIS_URL = "https://huggingface.co/spaces/trellis-community/TRELLIS";
 const SERVICES = [
-  { key: "trellis", name: "TRELLIS", by: "Microsoft · Hugging Face", embed: "https://trellis-community-trellis.hf.space", url: TRELLIS_URL,
-    quota: "HF 帳號每天幾分鐘 GPU（所有 HF Space 共用）", lic: "MIT，可商用", tip: "也可以在「AI 生圖」「圖片 → 3D」的 3D 選項直接選 TRELLIS（雲端）" },
-  { key: "hy2", name: "混元 3D-2", by: "騰訊 · Hugging Face", embed: "https://tencent-hunyuan3d-2.hf.space", url: "https://huggingface.co/spaces/tencent/Hunyuan3D-2",
-    quota: "HF 帳號每天幾分鐘 GPU（所有 HF Space 共用）", lic: "騰訊混元社群授權：歐盟、英國、韓國不能用" },
-  { key: "triposg", name: "TripoSG", by: "VAST · Hugging Face", embed: "https://vast-ai-triposg.hf.space", url: "https://huggingface.co/spaces/VAST-AI/TripoSG",
-    quota: "HF 帳號每天幾分鐘 GPU（所有 HF Space 共用）", lic: "只有形狀（沒有顏色）；授權看模型頁" },
+  // Hugging Face Space: 內嵌時沒登入 (匿名額度連一次都不夠, 實測一定出現 ZeroGPU quota exceeded), 在內嵌裡登入又存不起來 -> 一律用瀏覽器開
+  { key: "trellis", name: "TRELLIS", by: "Microsoft · Hugging Face", url: TRELLIS_URL, login: "hf",
+    quota: "⚠ 不登入不能用：匿名額度連一次都不夠；登入 HF 帳號後每天幾分鐘（所有 HF Space 共用）", lic: "MIT，可商用", warn: true },
+  { key: "hy2", name: "混元 3D-2", by: "騰訊 · Hugging Face", url: "https://huggingface.co/spaces/tencent/Hunyuan3D-2", login: "hf",
+    quota: "⚠ 不登入不能用：匿名額度連一次都不夠；登入 HF 帳號後每天幾分鐘（所有 HF Space 共用）", lic: "騰訊混元社群授權：歐盟、英國、韓國不能用", warn: true },
+  { key: "triposg", name: "TripoSG", by: "VAST · Hugging Face", url: "https://huggingface.co/spaces/VAST-AI/TripoSG", login: "hf",
+    quota: "⚠ 不登入不能用：匿名額度連一次都不夠；登入 HF 帳號後每天幾分鐘（所有 HF Space 共用）", lic: "只有形狀（沒有顏色）；授權看模型頁", warn: true },
   // 混元官網要微信 / QQ 登入: 內嵌時登入 Cookie 會被瀏覽器當成第三方 Cookie 擋掉 (掃碼打勾後沒反應), 所以用瀏覽器開
   { key: "hyweb", name: "騰訊混元 3D 官網", by: "騰訊", url: "https://3d.hunyuan.tencent.com/", login: true,
-    quota: "登入後每天約 20 次（以官網為準）", lic: "⚠ 要用中國大陸手機號碼註冊，台灣等其他地區的號碼多半不能用", warn: true },
+    quota: "登入後每天約 20 次（以官網為準）", lic: "⚠ 要用中國大陸手機號碼註冊，台灣等其他地區的號碼多半不能用", warn: true, bad: true },
   { key: "tripo", name: "Tripo", by: "VAST", url: "https://www.tripo3d.ai/",
     quota: "每月約 200 點（約十幾個模型）", lic: "免費版作品公開、不能商用", warn: true },
   { key: "meshy", name: "Meshy", by: "Meshy", url: "https://www.meshy.ai/",
@@ -111,7 +112,7 @@ const svcList = document.getElementById("svcList"), svcView = document.getElemen
 for (const s of SERVICES) {
   const b = document.createElement("button");
   b.className = "svc"; b.dataset.k = s.key;
-  b.innerHTML = `<b>${s.name}</b><span class="ext-mark">${s.embed ? "" : "↗ 瀏覽器開"}</span><div>${s.by}</div>`
+  b.innerHTML = `<b>${s.name}</b><span class="ext-mark">${s.embed ? "" : "↗ 瀏覽器開"}</span>${s.bad ? '<span class="ext-mark" style="color:#f87171">✕ 台灣不能用</span>' : ""}<div>${s.by}</div>`
     + `<div>免費：${s.quota}</div><div class="${s.warn ? "warn" : ""}">${s.lic}</div>`;
   b.onclick = () => showSvc(s.key);
   svcList.appendChild(b);
@@ -127,9 +128,11 @@ function showSvc(key) {
     } else {
       el = document.createElement("div");
       el.className = "svc-info";
-      el.innerHTML = `<h3>${s.name}</h3><div>${s.login ? "這個網站要登入（微信 / QQ 掃碼）；內嵌在這裡時登入狀態存不起來（掃碼後沒反應），"
-        : "這個網站不允許被內嵌，"}請用瀏覽器開啟（瀏覽器會記住登入）。<br>`
+      const why = s.login === "hf" ? "Hugging Face 不登入的額度連一次都不夠（會出現 ZeroGPU quota exceeded），內嵌在這裡又登入不了，"
+        : s.login ? "這個網站要登入（微信 / QQ 掃碼）；內嵌在這裡時登入狀態存不起來（掃碼後沒反應），" : "這個網站不允許被內嵌，";
+      el.innerHTML = `<h3>${s.name}</h3><div>${why}請用瀏覽器開啟並登入（瀏覽器會記住登入）。<br>`
         + `免費額度：${s.quota}<br><span style="color:#f5a524">${s.lic}</span><br>`
+        + (s.login === "hf" ? `不想開瀏覽器：在「AI 生圖」右下角「環境設定」填 HF token，3D 選項選「TRELLIS（雲端）」，程式會用你帳號的額度並自動轉成 STL / 3MF。<br>` : "")
         + `做好後下載 GLB（或 OBJ），再用下面的匯入列轉成可列印的 STL / 3MF。</div>`;
       const btn = document.createElement("button");
       btn.className = "btn btn-p"; btn.textContent = `用瀏覽器開啟 ${s.name} ↗`;
@@ -172,7 +175,7 @@ imp.addEventListener("drop", async (e) => {
 });
 
 function show(name) {
-  if (name === "cloud" && !curSvc) showSvc("trellis");
+  if (name === "cloud" && !curSvc) showSvc("trellis");  // 只顯示說明 + 按鈕 (現在全部都是用瀏覽器開)
   tabs.forEach((b) => b.classList.toggle("on", b.dataset.tab === name));
   document.querySelectorAll(".pages > *").forEach((p) => p.classList.toggle("on", p.id === "page-" + name));
   sessionStorage.setItem("tab", name);
