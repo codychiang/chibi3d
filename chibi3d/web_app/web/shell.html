@@ -98,21 +98,23 @@ const SERVICES = [
   { key: "hy2", name: "混元 3D-2", by: "騰訊 · Hugging Face", url: "https://huggingface.co/spaces/tencent/Hunyuan3D-2", login: "hf",
     quota: "⚠ 不登入不能用：匿名額度連一次都不夠；登入 HF 帳號後每天幾分鐘（所有 HF Space 共用）", lic: "騰訊混元社群授權：歐盟、英國、韓國不能用", warn: true },
   { key: "triposg", name: "TripoSG", by: "VAST · Hugging Face", url: "https://huggingface.co/spaces/VAST-AI/TripoSG", login: "hf",
-    quota: "⚠ 不登入不能用：匿名額度連一次都不夠；登入 HF 帳號後每天幾分鐘（所有 HF Space 共用）", lic: "只有形狀（沒有顏色）；授權看模型頁", warn: true },
+    quota: "⚠ 不登入不能用：匿名額度連一次都不夠；登入 HF 帳號後每天幾分鐘（所有 HF Space 共用）", lic: "只有形狀（沒有顏色）；授權看模型頁", warn: true,
+    bad: "✕ 目前故障", badWhy: "實測 2026-12：Space 本身出錯（ZeroGPU worker error / RuntimeError），跟登入無關，要等作者修好" },
   // 混元官網要微信 / QQ 登入: 內嵌時登入 Cookie 會被瀏覽器當成第三方 Cookie 擋掉 (掃碼打勾後沒反應), 所以用瀏覽器開
   { key: "hyweb", name: "騰訊混元 3D 官網", by: "騰訊", url: "https://3d.hunyuan.tencent.com/", login: true,
-    quota: "登入後每天約 20 次（以官網為準）", lic: "⚠ 要用中國大陸手機號碼註冊，台灣等其他地區的號碼多半不能用", warn: true, bad: true },
+    quota: "登入後每天約 20 次（以官網為準）", lic: "⚠ 要用中國大陸手機號碼註冊，台灣等其他地區的號碼多半不能用", warn: true, bad: "✕ 台灣不能用" },
   { key: "tripo", name: "Tripo", by: "VAST", url: "https://www.tripo3d.ai/",
     quota: "每月約 200 點（約十幾個模型）", lic: "免費版作品公開、不能商用", warn: true },
   { key: "meshy", name: "Meshy", by: "Meshy", url: "https://www.meshy.ai/",
     quota: "每月 100 點（約 3～5 個模型）", lic: "免費版 CC BY 4.0：商用要標示出處", warn: true },
 ];
+SERVICES.sort((a, b) => (a.bad ? 1 : 0) - (b.bad ? 1 : 0));  // 故障 / 不能用的排最後
 let curSvc = null;
 const svcList = document.getElementById("svcList"), svcView = document.getElementById("svcView");
 for (const s of SERVICES) {
   const b = document.createElement("button");
   b.className = "svc"; b.dataset.k = s.key;
-  b.innerHTML = `<b>${s.name}</b><span class="ext-mark">${s.embed ? "" : "↗ 瀏覽器開"}</span>${s.bad ? '<span class="ext-mark" style="color:#f87171">✕ 台灣不能用</span>' : ""}<div>${s.by}</div>`
+  b.innerHTML = `<b>${s.name}</b><span class="ext-mark">${s.embed ? "" : "↗ 瀏覽器開"}</span>${s.bad ? `<span class="ext-mark" style="color:#f87171">${s.bad}</span>` : ""}<div>${s.by}</div>`
     + `<div>免費：${s.quota}</div><div class="${s.warn ? "warn" : ""}">${s.lic}</div>`;
   b.onclick = () => showSvc(s.key);
   svcList.appendChild(b);
@@ -130,7 +132,7 @@ function showSvc(key) {
       el.className = "svc-info";
       const why = s.login === "hf" ? "Hugging Face 不登入的額度連一次都不夠（會出現 ZeroGPU quota exceeded），內嵌在這裡又登入不了，"
         : s.login ? "這個網站要登入（微信 / QQ 掃碼）；內嵌在這裡時登入狀態存不起來（掃碼後沒反應），" : "這個網站不允許被內嵌，";
-      el.innerHTML = `<h3>${s.name}</h3><div>${why}請用瀏覽器開啟並登入（瀏覽器會記住登入）。<br>`
+      el.innerHTML = `<h3>${s.name}</h3>${s.badWhy ? `<div style="color:#f87171">${s.bad}：${s.badWhy}</div>` : ""}<div>${why}請用瀏覽器開啟並登入（瀏覽器會記住登入）。<br>`
         + `免費額度：${s.quota}<br><span style="color:#f5a524">${s.lic}</span><br>`
         + (s.login === "hf" ? `不想開瀏覽器：在「AI 生圖」右下角「環境設定」填 HF token，3D 選項選「TRELLIS（雲端）」，程式會用你帳號的額度並自動轉成 STL / 3MF。<br>` : "")
         + `做好後下載 GLB（或 OBJ），再用下面的匯入列轉成可列印的 STL / 3MF。</div>`;
