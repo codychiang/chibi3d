@@ -1058,8 +1058,7 @@ class Studio:
             st = check_trellis_status()
             if not st["ok"]:
                 self.log(f"!! TRELLIS 雲端預檢未通過：{st['msg']}")
-                w.update(status="error", msg=f"TRELLIS 雲端目前無法使用：{st['msg']}", fix=st.get("fix", ""))
-                self.save()
+                self._cloud_blocked(w)
                 return
             self.log(f"✓ TRELLIS 雲端預檢通過：{st['msg']}")
         w["result"] = None
@@ -1118,7 +1117,15 @@ class Studio:
                 self.record(self._tkey("3d", s, preset=preset), self.est_3d(preset)[0], time.time() - w["t0"])
         else:
             self._refresh_result(w)
+            if preset == "trellis" and w.get("status") == "error" and "額度" in (w.get("msg") or ""):
+                self._cloud_blocked(w)  # 預檢過了才發現額度不夠 (HF 查不到剩餘秒數)
         self.save()
+
+    def _cloud_blocked(self, w):
+        """TRELLIS 現在不能用 (額度、Token): 不是作品的錯, 作品保持原狀。原因只顯示在網頁「3D 轉換引擎」的 TRELLIS 選項"""
+        w.update(status="idle", msg="", detail="", fix="", progress=0)
+        self.save()
+        self.emit("job_done", {"id": w["id"], "phase": "雲端 3D", "status": "blocked", "name": w.get("desc") or w["name"]})
 
     # ---------- 檢查新版本 (只有設定了網址才連網; 只送 GET, 不帶使用者資料)
     def update_url(self):

@@ -665,6 +665,7 @@ document.addEventListener("visibilitychange", () => setWindowVisible(!document.h
 // 工作做完時 Python 主動通知 (不用等下一次輪詢)
 onJobDone((d) => {
   if (d.status === "done") toast(`✓ ${d.name}：${{ "概念圖": "概念圖完成", "3D": "3D 模型完成", "雲端 3D": "雲端 3D 模型完成", "底座": "加工完成" }[d.phase] || "完成"}`);
+  else if (d.status === "blocked") toast("TRELLIS 雲端現在不能用（額度或 Token），這次沒有轉", 4500);
   else if (d.status === "error") toast(`✗ ${d.name}：失敗，原因顯示在畫面上方`, 4500);
   poll();
 });

@@ -1667,8 +1667,12 @@ onJobDone((ev) => {
   if (ev && ev.status === "done") {
     toast(`✓ 「${ev.name}」${ev.phase}完成！`, 3800);
   }
-  if (preset3d === "trellis" && ev && is3dPhase(ev.phase)) {
+  const blocked = ev && ev.status === "blocked";  // TRELLIS 不能用: 原因只顯示在 TRELLIS 選項那裡
+  if (preset3d === "trellis" && ev && (blocked || is3dPhase(ev.phase))) {
     refreshTrellisStatus(true);
+    if (blocked) document.getElementById("trellisInlineStatus")?.scrollIntoView({ block: "center", behavior: "smooth" });
+  } else if (blocked) {
+    toast("TRELLIS 雲端現在不能用，這次沒有轉（選 TRELLIS 引擎可以看原因）", 4500);
   }
   poll();
 });
