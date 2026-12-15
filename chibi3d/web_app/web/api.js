@@ -144,6 +144,16 @@ export const openMixerFile = (path = "") => call("open_mixer_file", { path });
 /** 清除最近開啟清單 (不刪檔案) */
 export const clearMixerRecent = () => call("clear_mixer_recent");
 
+// ---------- 👋 Hello 分頁: 上傳網頁到 claude.ai
+/** 檢查必要條件 => {ready, items: [{ok, name, text, fix}], changed, url, version, time, job, prompt} */
+export const helloCheck = () => call("hello_check");
+/** 上傳進度 => {running, msg, ok} */
+export const helloJob = () => call("hello_job");
+/** 開 Claude Code 視窗上傳 (條件不符會失敗) */
+export const helloStartUpload = () => call("hello_start_upload");
+/** 忘記記住的網頁連結 (不刪線上的網頁) */
+export const helloForget = () => call("hello_forget");
+
 // ---------- 分頁
 /** 另外的分頁的網址 => { url: 網址或 null, why: 還不能用的原因 }
  *  name: "direct" = 直接捏塑 (direct/), "image" = 圖片 → 3D (imgto3d/) */

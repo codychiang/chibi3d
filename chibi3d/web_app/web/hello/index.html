@@ -27,6 +27,17 @@
   th, td { text-align: left; vertical-align: top; padding: 7px 10px; border-bottom: 1px solid var(--line); }
   th { color: var(--muted); font-weight: 600; }
   a { color: var(--pink); }
+  .up { background: var(--panel); border: 1px solid var(--pink); border-radius: 12px; padding: 14px 18px; margin: 16px 0; }
+  .up-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+  .up ul { list-style: none; padding: 0; } .up p:empty { display: none; }
+  .up li.ok::before { content: "✓ "; color: #4ade80; } .up li.bad::before { content: "✕ "; color: #f87171; }
+  .up li .fix { display: block; color: #fbbf24; padding-left: 18px; }
+  .up button { border: 1px solid #2d3a58; background: #172036; color: var(--text); border-radius: 8px; padding: 5px 12px; font: inherit; cursor: pointer; }
+  .up button.pri { background: var(--pink); border-color: var(--pink); color: #3b0a24; font-weight: 600; padding: 9px 20px; }
+  .up-btns { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .up .up-btns button { padding: 9px 16px; }
+  .up button:disabled { opacity: .5; cursor: not-allowed; }
+  details { margin: 8px 0; } summary { cursor: pointer; color: var(--muted); }
   .muted { color: var(--muted); }
 </style>
 </head>
@@ -37,7 +48,19 @@
 </section>
 <main>
   <h1>把網頁上傳到 claude.ai</h1>
-  <p class="muted">整理自 3MF 混色調色盤的上傳工具（2026-12 實際用過）。這頁只是筆記，不會自己上傳。</p>
+  <p class="muted">整理自 3MF 混色調色盤的上傳工具（2026-12 實際用過）。按「上傳」並在視窗裡允許之後才會發佈。</p>
+
+  <section class="up" id="up">
+    <div class="up-head"><b>上傳左邊的 Hello</b><button type="button" id="btnCheck">重新檢查</button></div>
+    <ul id="checks"><li class="muted">檢查必要條件中…</li></ul>
+    <p id="link"></p>
+    <div class="up-btns">
+      <button type="button" id="btnUp" class="pri" disabled>檢查中…</button>
+      <button type="button" id="btnOnline" disabled>🌐 開啟 claude.ai 網頁</button>
+      <button type="button" id="btnLocal" title="用瀏覽器開啟本機的 hello/site/index.html">📄 開啟本機 index</button>
+    </div>
+    <p id="msg" role="status"></p>
+  </section>
 
   <h2>整個流程</h2>
   <p>不是用帳號密碼呼叫網站，而是請電腦上已登入的 Claude Code（<code>claude</code> 指令）代為發佈：</p>
@@ -58,24 +81,25 @@
   <p><b>第二關：允許發佈</b>（每次上傳）</p>
   <p>Claude 要執行 <code>publish_files</code> 時會停下來問。先看清楚檔案和目標網頁，再按允許；不允許就不會上傳。不要選「以後都不用再問」，不然這一關就沒了。</p>
 
-  <h2>練習：上傳左邊的 Hello</h2>
+  <h2>按下「上傳」會發生什麼</h2>
   <ol>
-    <li>在檔案總管打開 <code>chibi3d\web_app\web\hello</code>，空白處按右鍵 →「在終端機中開啟」。</li>
-    <li>貼上這行：
-      <div class="cmd"><pre>claude --model haiku --permission-mode default --allowedTools "Read,ToolSearch,mcp__claude-artifacts__get_artifact,mcp__claude-artifacts__list_files" -- "請讀 upload_prompt.md，照裡面的步驟把網頁上傳到 claude.ai。"</pre></div></li>
-    <li>問你要不要執行 <code>publish_files</code> 時，按允許。</li>
-    <li>把拿到的連結貼進 <code>artifact.txt</code> 存檔。下次執行同一行，就會更新同一個網頁。</li>
-    <li>完成後輸入 <code>/exit</code>。</li>
+    <li>再檢查一次必要條件，有一項不符就不會開始。</li>
+    <li>開一個 Claude Code 視窗，自動讀檔、查版本。</li>
+    <li>問你要不要執行 <code>publish_files</code> 時，在那個視窗按允許。</li>
+    <li>成功後自動記住連結並關閉視窗。下次上傳會更新同一個網頁。</li>
   </ol>
   <p>新網頁一開始只有自己看得到。要給別人看，到 claude.ai 打開那個網頁，自己設定分享。</p>
+  <p>有一項沒辦法事先檢查：這個帳號能不能使用 claude.ai 的發佈功能。要到上傳時才知道，不行的話那個視窗會說明原因。</p>
+  <details><summary>看這次會交給 Claude 的步驟</summary><div class="cmd"><pre id="prompt"></pre></div></details>
 
   <h2>指令裡每一段的用途</h2>
   <table>
     <tr><th>參數</th><th>為什麼要加</th></tr>
     <tr><td><code>--permission-mode default</code></td><td>平常如果用 auto 模式，發佈可能不問就直接做了。加了才會照規則詢問。</td></tr>
     <tr><td><code>--allowedTools "…"</code></td><td>只有讀檔和查版本自動允許。故意不列 <code>publish_files</code>，所以發佈一定會問。</td></tr>
+    <tr><td><code>--session-id</code></td><td>指定這次對話的編號，程式才找得到對話記錄，知道有沒有發佈成功、連結是什麼。</td></tr>
     <tr><td><code>--</code></td><td><code>--allowedTools</code> 會把後面的字都當成工具名稱，要用它隔開第一句話。</td></tr>
-    <tr><td><code>--add-dir 路徑</code></td><td>網頁不在目前資料夾底下時才要加，不然會被拒絕附加檔案。這個練習用不到。</td></tr>
+    <tr><td><code>--add-dir 路徑</code></td><td>網頁不在目前資料夾底下時才要加，不然會被拒絕附加檔案。這個範例用不到。</td></tr>
   </table>
 
   <h2>踩過的坑</h2>
@@ -102,6 +126,79 @@
     };
     box.appendChild(b);
   }
+</script>
+<script type="module">
+import { helloCheck, helloJob, helloStartUpload, helloForget, openUrl } from "../api.js";
+import { askConfirm } from "../dialog.js";
+const $ = (id) => document.getElementById(id);
+let timer = 0, onlineUrl = "";
+const openIt = (url) => openUrl(url).catch((e) => { $("msg").textContent = "開啟失敗：" + e.message; });
+$("btnOnline").onclick = () => openIt(onlineUrl);
+$("btnLocal").onclick = () => openIt(new URL("site/index.html", location.href).href);
+
+function showJob(j) {
+  $("msg").textContent = j.msg || "";
+  if (j.running) { $("btnUp").disabled = true; $("btnUp").textContent = "上傳中…"; }
+}
+async function check() {
+  $("btnCheck").disabled = $("btnUp").disabled = true;
+  $("btnUp").textContent = "檢查中…";
+  let c;
+  try { c = await helloCheck(); } catch (e) {
+    $("checks").innerHTML = "";
+    $("btnUp").textContent = "上傳";
+    $("msg").textContent = "檢查失敗：" + e.message + "。剛更新過程式的話，先按右上角「🔄 重啟」。";
+    $("btnCheck").disabled = false;
+    return;
+  }
+  $("checks").replaceChildren(...c.items.map((i) => {
+    const li = document.createElement("li");
+    li.className = i.ok ? "ok" : "bad";
+    li.append(`${i.name}：${i.text}`);
+    if (i.fix) { const f = document.createElement("span"); f.className = "fix"; f.textContent = "→ " + i.fix; li.append(f); }
+    return li;
+  }));
+  onlineUrl = c.url;
+  $("btnOnline").disabled = !c.url;
+  $("btnOnline").title = c.url || "還沒上傳，上傳成功後才能開";
+  $("link").replaceChildren();
+  if (c.url) {
+    const a = document.createElement("a"); a.href = c.url; a.textContent = c.url;
+    a.onclick = (e) => { e.preventDefault(); openIt(c.url); };
+    const b = document.createElement("button"); b.type = "button"; b.textContent = "改成上傳新的網頁"; b.style.marginLeft = "10px";
+    b.onclick = async () => {
+      if (!(await askConfirm("忘記這個連結，下次上傳建立新的網頁？\n線上原本的網頁不會刪除，但這裡不會再顯示它的連結。", { ok: "建立新的" }))) return;
+      try { await helloForget(); } catch (e) { $("msg").textContent = e.message; return; }
+      check();
+    };
+    $("link").append("已上傳：", a, b);
+  }
+  $("prompt").textContent = c.prompt;
+  $("btnUp").textContent = !c.ready ? "條件還沒準備好" : !c.changed ? "內容沒變，不用上傳" : c.url ? "上傳新版本" : "上傳到 claude.ai";
+  $("btnUp").disabled = !c.ready || !c.changed;
+  $("btnCheck").disabled = false;
+  showJob(c.job);
+  if (c.job.running) watch();
+}
+function watch() {
+  clearTimeout(timer);
+  timer = setTimeout(async () => {
+    try {
+      const j = await helloJob();
+      showJob(j);
+      if (!j.running) { check(); return; }
+    } catch (e) { /* 服務重啟中，等下一次 */ }
+    watch();
+  }, 1000);
+}
+$("btnCheck").onclick = check;
+$("btnUp").onclick = async () => {
+  $("btnUp").disabled = true; $("btnUp").textContent = "檢查中…";
+  try { await helloStartUpload(); } catch (e) { await check(); $("msg").textContent = e.message; return; }
+  showJob({ running: true, msg: "已開啟 Claude Code 視窗…" });
+  watch();
+};
+check();
 </script>
 </body>
 </html>

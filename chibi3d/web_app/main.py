@@ -28,6 +28,7 @@ WEB = os.path.join(HERE, "web")
 CORE_DIR = os.path.normpath(os.path.join(HERE, "..", "core"))
 sys.path.insert(0, CORE_DIR)
 import chibi_common as cc  # noqa: E402
+import hello_upload  # noqa: E402
 import licensing  # noqa: E402
 import printest  # noqa: E402
 import prompts  # noqa: E402
@@ -2509,6 +2510,38 @@ def restart_app() -> dict:
 
     threading.Thread(target=_do_restart, daemon=True).start()
     return {"restarting": True, "antigravity_connected": connected}
+
+
+# ---------------------------------------------------------------- 「👋 Hello」分頁: 上傳網頁到 claude.ai 的練習
+HELLO_DIR = os.path.join(WEB, "hello")
+
+
+@app.expose
+def hello_check() -> dict:
+    """檢查上傳 Hello 網頁的必要條件 => {ready, items: [{ok, name, text, fix}], changed, url, version, time, job, prompt}"""
+    return {k: v for k, v in hello_upload.check(HELLO_DIR).items() if not k.startswith("_")}
+
+
+@app.expose
+def hello_job() -> dict:
+    """上傳進行到哪裡 => {running, msg, ok}"""
+    return dict(hello_upload._job)
+
+
+@app.expose
+def hello_start_upload() -> None:
+    """再檢查一次條件，通過就開 Claude Code 視窗上傳 (發佈要使用者在那個視窗按允許)"""
+    err = hello_upload.upload(HELLO_DIR)
+    if err:
+        raise RpcError(err)
+
+
+@app.expose
+def hello_forget() -> None:
+    """忘記記住的 Hello 網頁連結 (線上的網頁不會刪), 下次上傳會建立新的"""
+    if hello_upload._job["running"]:
+        raise RpcError("正在上傳，等它結束再試")
+    hello_upload.forget()
 
 
 # ---------------------------------------------------------------- 另外兩個分頁: 直接捏塑 / 圖片 → 3D
