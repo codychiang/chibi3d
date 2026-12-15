@@ -57,6 +57,8 @@ export const revert3d = (workId) => call("revert_3d", { work_id: workId });
 export const reoutput3d = (workId) => call("reoutput_3d", { work_id: workId });
 /** 取消還沒開始執行的排隊工作（作品留在清單，狀態回到待命） */
 export const cancelQueued = (workId) => call("cancel_queued", { work_id: workId });
+/** 排隊中的工作改成下一個就做 */
+export const queueToFront = (workId) => call("queue_to_front", { work_id: workId });
 /** 關掉作品的錯誤訊息 */
 export const dismissError = (workId) => call("dismiss_error", { work_id: workId });
 /** 匯出作品包 zip → zip 路徑 (同時在檔案總管選取) */

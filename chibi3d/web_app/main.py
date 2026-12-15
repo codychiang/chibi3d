@@ -131,6 +131,8 @@ class Studio:
         # 這一批佇列的進度 (兩條軌合計): 全部閒著時排入第一個就從 0 重新算; 每做完一個 done + 1
         self.batch_total = 0
         self.batch_done = 0
+        self.batch_log = []  # 這一批做完的: {"wid", "name", "what", "lane", "status", "sec"} (「佇列」視窗)
+        self.running_q = {}  # {"local" / "cloud": 正在做的那個佇列項目}
         self.last_ping = time.time()
         self.base_url = ""
         self.hidden = False  # 主視窗縮小 -> 右下角小進度條
@@ -585,6 +587,7 @@ class Studio:
                 and not self.current and not self.cloud_current)
         if idle:
             self.batch_total = self.batch_done = 0
+            self.batch_log = []
         self.batch_total += n
 
     def _batch_drop(self, n):
@@ -650,6 +653,46 @@ class Studio:
         self.log(f"已取消排隊：{w.get('desc') or w.get('name')}")
         return True, ""
 
+    def to_front(self, wid):
+        """排隊中的工作移到它那條軌的最前面 (正在做的不受影響)"""
+        with self.lock:
+            for name in ("queue", "cloud_queue"):
+                q = getattr(self, name)
+                hit = [x for x in q if x["wid"] == wid]
+                if hit:
+                    setattr(self, name, hit + [x for x in q if x["wid"] != wid])
+                    self._renumber()
+                    self._renumber_cloud()
+                    return True
+        return False
+
+    def _q_info(self, q, lane):
+        """佇列項目 → 給網頁看的 {wid, what, engine, lane, est}; est = 預估秒數 (沿用舊結果的、雲端的不估)"""
+        kind = q["kind"]
+        info = {"wid": q["wid"], "lane": lane, "engine": "", "est": None, "what": {
+            "gen": "生圖", "cloud_gen": "生圖", "3d": "轉 3D", "base": "底座 / 掛環", "recolor": "3D 編輯", "revert3d": "還原"}.get(kind, kind)}
+        if kind == "3d":
+            k = q.get("preset3d") if q.get("preset3d") in cc.PRESETS_3D else self.settings()["preset3d"]
+            info["engine"] = cc.PRESETS_3D[k][0]
+            if q.get("reuse"):
+                info["what"] = "重新輸出"
+            elif lane == "local":
+                info["est"] = self.est_3d(k)[1]
+        elif kind == "cloud_gen":
+            info["engine"] = cc.CLOUD_ENGINES.get(q.get("engine") or "antigravity", {}).get("name", "")
+        return info
+
+    def _batch_finish(self, w, q, lane, t0):
+        """一個佇列項目做完 (呼叫端沒拿 lock)"""
+        st = w.get("status")
+        status = "error" if st == "error" else "stopped" if w.get("cancel") else "blocked" if st == "idle" else "done"
+        with self.lock:
+            self.running_q.pop(lane, None)
+            self.batch_done = min(self.batch_total, self.batch_done + 1)
+            self.batch_log.append(dict(self._q_info(q, lane), name=w.get("desc") or w["name"], status=status,
+                                       sec=round(time.time() - t0, 1)))
+            del self.batch_log[:-200]
+
     def _renumber(self):
         for i, q in enumerate(self.queue):
             w = self.work(q["wid"])
@@ -683,6 +726,8 @@ class Studio:
             if not w:
                 self.cloud_current = None
                 continue
+            t_q = time.time()
+            self.running_q["cloud"] = q
             try:
                 if q["kind"] == "3d":
                     self.run_3d(w, q.get("restart", False), preset_override=q.get("preset3d"), lane="cloud", reuse=q.get("reuse", False))
@@ -693,9 +738,8 @@ class Studio:
                 w.update(status="error", msg=f"錯誤：{e}")
                 self.log(f"雲端任務錯誤: {e}")
             finally:
+                self._batch_finish(w, q, "cloud", t_q)
                 self.cloud_current = None
-                with self.lock:
-                    self.batch_done = min(self.batch_total, self.batch_done + 1)
 
     def _worker_loop(self):
         while True:
@@ -714,6 +758,8 @@ class Studio:
             if not w:
                 self.current = None
                 continue
+            t_q = time.time()
+            self.running_q["local"] = q
             try:
                 if q["kind"] == "gen":
                     self.run_gen(w, q.get("then3d", False), q.get("init"))
@@ -732,9 +778,8 @@ class Studio:
                 w.update(status="error", msg=f"錯誤：{e}")
                 self.log(f"錯誤: {e}")
             finally:
+                self._batch_finish(w, q, "local", t_q)
                 self.current = None
-                with self.lock:
-                    self.batch_done = min(self.batch_total, self.batch_done + 1)
 
     def stop(self, target="all"):
         """停止工作: target='3d' 只停 3D/本機佇列, 'cloud' 只停雲端生圖佇列, 'all' 全部停止"""
@@ -1457,6 +1502,10 @@ class Studio:
                 "env": dict(self.env), "job": self.job, "current": self.current, "queue": len(self.queue),
                 "code_stale": code_stale(), "server_started": SERVER_T0,
                 "batch": {"total": self.batch_total, "done": self.batch_done},
+                "queue_view": {"running": [self._q_info(q, lane) for lane, q in list(self.running_q.items())],
+                               "waiting": [self._q_info(q, "local") for q in self.queue]
+                               + [self._q_info(q, "cloud") for q in self.cloud_queue],
+                               "finished": self.batch_log[::-1]},
                 "local_phase": (self.work(self.current) or {}).get("phase", "") if self.current else "",
                 "cloud_job": self.cloud_job, "cloud_current": self.cloud_current, "cloud_queue": len(self.cloud_queue),
                 "cloud_phase": (self.work(self.cloud_current) or {}).get("phase", "") if self.cloud_current else "",
@@ -1996,6 +2045,13 @@ def dismiss_error(work_id: str) -> None:
     w = _work(work_id)
     if w.get("status") == "error":
         w.update(status="idle", msg="", detail="", fix="")
+
+
+@app.expose
+def queue_to_front(work_id: str) -> None:
+    """排隊中的工作改成下一個就做"""
+    if not S.to_front(work_id):
+        raise RpcError("這個工作已經開始或不在佇列裡")
 
 
 @app.expose

@@ -8,7 +8,7 @@ import {
   getState, saveSettings, randomCharacter, chooseImage, makeModel, convertUnconvertedWorks, addBase, stopAll,
   toggleFavorite, removeWork, exportWork, openFolder, openUrl, setWindowVisible, onJobDone,
   saveHfToken, saveGeminiKey, cloudGenerate, cloudGenerateBatch, convert2dImage, buildAntigravityPrompt, importInboxImage,
-  checkTrellisStatus, getWorkDetails, cancelQueued, dismissError, setView3d, reconvertColors, recolor3d, revert3d, reoutput3d,
+  checkTrellisStatus, getWorkDetails, cancelQueued, queueToFront, dismissError, setView3d, reconvertColors, recolor3d, revert3d, reoutput3d,
   mixerRecent, openMixerFile, clearMixerRecent,
 } from "./api.js";
 import { askChoice, askConfirm } from "./dialog.js";
@@ -779,7 +779,7 @@ document.addEventListener("fullscreenchange", () => {
   const on = !!fe && $("centerPane").contains(fe);  // 混色 3D 預覽再全螢幕一層時 (fe = #mixView) 也算
   // 提示訊息、右鍵選單要跟著進出全螢幕的元素，不然全螢幕時看不到
   // 全螢幕裡切到 2D / 3D / 混色都要用得到: 放大看原圖、內容對話框、執行日誌也一起帶進去
-  for (const id of ["toast", "ctxMenu", "lightbox", "dlgInfo", "dlgLog"]) {
+  for (const id of ["toast", "ctxMenu", "lightbox", "dlgInfo", "dlgLog", "dlgQueue"]) {
     const el = $(id);
     if (el) (on ? $("centerPane") : document.body).appendChild(el);
   }
@@ -814,6 +814,64 @@ $("btnBatchUnconverted").onclick = () => {
 document.addEventListener("visibilitychange", () => setWindowVisible(!document.hidden).catch(() => {}));
 
 $("btnLog").onclick = () => { $("preLog").textContent = logLines.join("\n"); $("dlgLog").classList.remove("hidden"); };
+// ---------------------------------------------------------------- 佇列視窗 (開著時跟著狀態每秒更新)
+const Q_STATUS = { done: "✓ 完成", error: "✗ 失敗", stopped: "⏹ 已停止", blocked: "– 沒有轉（雲端不能用）" };
+let qPress = false;  // 滑鼠按住時不重畫: 按鈕被換掉的話這一下就沒反應
+function renderQueue(force = false) {
+  if ($("dlgQueue").classList.contains("hidden") || !S || (qPress && !force)) return;
+  const q = S.queue_view;
+  if (!q) { $("queueBody").innerHTML = `<div class="hint">背景服務還是舊版：重新啟動程式後才能看佇列。</div>`; return; }
+  const work = (id) => S.works.find((w) => w.id === id);
+  const runs = q.running.map((r) => ({ ...r, w: work(r.wid) })).filter((r) => r.w);
+  if (!force && !changed("queue", q, runs.map(({ w }) => [w.phase, w.progress, w.msg, w.elapsed]))) return;
+  const row = (r, no, sub, extra = "", bar = "") => {
+    const w = work(r.wid), img = w && w.images[w.chosen ?? 0];
+    return `<div class="q-row"><span class="no">${no}</span>${img ? `<img src="${fileUrl(img)}" alt="">` : `<span class="ph"></span>`}`
+      + `<div class="q-main"><div class="q-name" data-go="${esc(r.wid)}" title="跳到這個作品">${esc((w && (w.desc || w.name)) || r.name || "（作品已移除）")}</div>`
+      + `<div class="q-sub">${r.lane === "cloud" ? "☁" : "💻"} ${esc(r.what)}${r.engine ? ` · ${esc(r.engine)}` : ""}${sub}</div>${bar}</div>${extra}</div>`;
+  };
+  // 本機、雲端各自一個一個做: 分開加總
+  const est = q.waiting.filter((r) => r.lane === "local").reduce((s, r) => s + (r.est || 0), 0);
+  const order = { local: 0, cloud: 0 };
+  let html = "";
+  if (!runs.length && !q.waiting.length) html += `<div class="hint">目前沒有工作在跑或排隊。</div>`;
+  if (runs.length) {
+    html += `<div class="q-sec">正在做</div>` + runs.map((r) => row(r, "▶", ` · ${esc(r.w.msg || r.w.phase || "")} · ${fmtClock(r.w.elapsed)}`,
+      `<b style="color:var(--pink)">${r.w.progress || 0}%</b>`, `<div class="q-bar"><i style="width:${r.w.progress || 0}%"></i></div>`)).join("");
+  }
+  if (q.waiting.length) {
+    html += `<div class="q-sec">排隊中 ${q.waiting.length} 個${est ? `<small>本機轉 3D 預估共 ${fmtTime(est)}（不含正在做的）</small>` : ""}</div>`
+      + q.waiting.map((r) => {
+        const n = ++order[r.lane];
+        return row(r, n, r.est ? ` · 約 ${fmtTime(r.est)}` : "",
+          (n > 1 ? `<button class="btn btn-ghost" data-front="${esc(r.wid)}" title="下一個就做這個">⬆ 優先</button>` : "")
+          + `<button class="btn btn-ghost" data-cancel="${esc(r.wid)}" title="取消排隊，作品會保留">✕ 取消</button>`);
+      }).join("");
+  }
+  if (q.finished.length) {
+    html += `<div class="q-sec">這一批做完的 ${q.finished.length} 個</div>`
+      + q.finished.map((r) => row(r, "", ` · <span style="color:${r.status === "done" ? "#6ee7b7" : r.status === "error" ? "#fca5a5" : "inherit"}">${Q_STATUS[r.status] || ""}</span> · ${fmtSec(r.sec)}`)).join("");
+  }
+  const b = S.batch || {};
+  $("queueTitle").textContent = `📊 佇列${b.total ? `（${b.done}/${b.total} 完成）` : ""}`;
+  $("queueBody").innerHTML = html;
+}
+$("queueBody").addEventListener("pointerdown", () => { qPress = true; });
+window.addEventListener("pointerup", () => setTimeout(() => { qPress = false; }, 0));
+window.addEventListener("pointercancel", () => { qPress = false; });
+$("queueBody").onclick = (e) => {  // 內容每秒重畫, 事件掛在外層
+  const el = e.target.closest("[data-go], [data-front], [data-cancel]");
+  if (!el) return;
+  if (el.dataset.front) return act(queueToFront(el.dataset.front), "已排到下一個").then(poll);
+  if (el.dataset.cancel) return act(cancelQueued(el.dataset.cancel), "已取消排隊").then(poll);
+  if (!S.works.some((w) => w.id === el.dataset.go)) return;
+  selId = el.dataset.go;
+  $("dlgQueue").classList.add("hidden");
+  poll();
+};
+$("btnQueue").onclick = () => { $("dlgQueue").classList.remove("hidden"); renderQueue(true); };
+$("btnCloseQueue").onclick = () => $("dlgQueue").classList.add("hidden");
+$("dlgQueue").onclick = (e) => { if (e.target === $("dlgQueue")) $("dlgQueue").classList.add("hidden"); };
 $("btnCloseLog").onclick = () => $("dlgLog").classList.add("hidden");
 
 // ================================================================ 作品卡片專屬右鍵選單
@@ -1653,6 +1711,9 @@ async function poll() {
       ? `${prefix}${stParts.join(" ｜ ")} · 關閉視窗仍會背景完成，重開自動連回`
       : "待命";
 
+    const nWait = (s.queue || 0) + (s.cloud_queue || 0);
+    $("btnQueue").textContent = nWait ? `📊 看佇列（${nWait} 個排隊中）` : "📊 看佇列";
+    renderQueue();
     renderRightOptions();
     renderWorks();
     renderCenter();

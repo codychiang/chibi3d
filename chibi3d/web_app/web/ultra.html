@@ -202,6 +202,15 @@
   .modal-head b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .modal-head .btn { flex: none; }
   .modal-box > .log, .modal-box > .info-body { min-height: 0; overflow: auto; }
+  .q-sec { font-weight: 700; margin: 12px 0 4px; } .q-sec:first-child { margin-top: 0; } .q-sec small { color: var(--muted); font-weight: 400; margin-left: 6px; }
+  .q-row { display: flex; align-items: center; gap: 10px; padding: 7px 4px; border-bottom: 1px solid var(--line); }
+  .q-row .no { width: 22px; text-align: center; color: var(--muted); flex: none; }
+  .q-row img, .q-row .ph { width: 40px; height: 40px; border-radius: 8px; object-fit: cover; background: #fff; flex: none; }
+  .q-row .ph { background: var(--panel-2); }
+  .q-row .q-main { flex: 1; min-width: 0; } .q-row .q-name { cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .q-row .q-name:hover { color: var(--pink); } .q-row .q-sub { color: var(--muted); font-size: 12px; }
+  .q-row .btn { flex: none; padding: 4px 9px; font-size: 12px; }
+  .q-bar { height: 6px; border-radius: 4px; background: var(--panel-2); margin-top: 5px; overflow: hidden; } .q-bar i { display: block; height: 100%; background: linear-gradient(90deg, var(--pink), #a78bfa); }
   .info-tabs { display: flex; gap: 4px; flex-wrap: wrap; border-bottom: 1px solid var(--line); padding: 0 2px 6px; margin-bottom: 10px; }
   .info-tabs button { border: 1px solid var(--line-2); background: var(--panel-2); color: var(--muted); border-radius: 8px; padding: 5px 10px; font-size: 12px; cursor: pointer; }
   .info-tabs button.on { border-color: var(--pink); background: var(--pink-bg); color: #fce7f3; font-weight: 600; }
@@ -577,6 +586,7 @@
     <span id="stQueue">待命</span>
     <span id="stStale" class="hidden" style="color:#fbbf24;margin-left:10px" title="程式檔案已經改過，但目前的背景服務還是舊版：按右上角「🔄 重啟」才會套用（只關掉視窗再開不會更新）">⚠ 程式已更新：按右上角「🔄 重啟」套用</span>
     <span class="grow"></span>
+    <button id="btnQueue" class="link" title="看正在做、排隊中、做完的工作">📊 看佇列</button>
     <button id="btnLog" class="link">📋 執行日誌</button>
   </footer>
 </div>
@@ -591,6 +601,14 @@
   <div class="modal-box wide">
     <div class="modal-head"><b>執行日誌</b><span class="grow"></span><button id="btnCloseLog" class="btn btn-ghost">關閉</button></div>
     <pre id="preLog" class="log"></pre>
+  </div>
+</div>
+
+<!-- 佇列：正在做 / 排隊中 / 這一批做完的 -->
+<div id="dlgQueue" class="modal hidden">
+  <div class="modal-box wide">
+    <div class="modal-head"><b id="queueTitle">佇列</b><span class="grow"></span><button id="btnCloseQueue" class="btn btn-ghost">關閉</button></div>
+    <div id="queueBody" class="info-body"></div>
   </div>
 </div>
 
