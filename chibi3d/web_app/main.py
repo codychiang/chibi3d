@@ -1443,7 +1443,7 @@ class Studio:
                                                                loop=bool(s["loop"])))
         if r:
             w.update(base=r, msg="加工完成（另存成 _底座 / _掛環 檔案，原本的不變）")
-            w.setdefault("bases", {})[w.get("view3d") or "local"] = r
+            _dict_field(w, "bases")[w.get("view3d") or "local"] = r
         self.save()
 
     # ---------- 給介面的狀態
@@ -2018,8 +2018,8 @@ def save_mixer_file(name: str, data: str, dir: str = "", work_id: str = "") -> s
     if w and dst.lower().endswith(".3mf"):  # 記進作品: 清單小圖示、右鍵「內容」、匯出作品包
         kind = "edited" if re.search(r"-edited(\(\d+\))?\.3mf$", dst, re.I) else "converted"
         now = time.time()
-        w.setdefault("mixes", []).append({"path": dst, "kind": kind, "t": now, "lane": w.get("view3d")})
-        w["mixes"] = w["mixes"][-30:]
+        # 沒存過的作品從清單讀回來是 None (不是沒有這個欄位): setdefault 會拿到 None
+        w["mixes"] = ((w.get("mixes") or []) + [{"path": dst, "kind": kind, "t": now, "lane": w.get("view3d")}])[-30:]
         run = S._new_run("mix", "mixer", "3MF 混色調色盤（" + ("改色後匯出" if kind == "edited" else "轉成混色專案") + "）",
                          "local", file=os.path.basename(dst))
         run.update(status="done", t_start=now, t_end=now, sec=0, result={"3mf": dst}, steps=[])
