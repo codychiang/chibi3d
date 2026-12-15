@@ -358,7 +358,8 @@ const pushSettings = (part) => { clearTimeout(setTimer); setTimer = setTimeout((
 $("height").oninput = () => { $("heightV").textContent = `${$("height").value} mm`; pushSettings({ height: Number($("height").value) }); };
 $("colors").oninput = () => { $("colorsV").textContent = `${$("colors").value} 色`; pushSettings({ colors: Number($("colors").value) }); };
 $("segQuality").onclick = (e) => { const b = e.target.closest("button"); if (b) pushSettings({ quality: b.dataset.q }); };
-$("btnOut").onclick = () => chooseOutputDir().then(poll);
+// 在 Chibi3D Studio 的分頁裡: 開它的「儲存位置」視窗 (三個工具共用一個資料夾); 單獨執行時自己選
+$("btnOut").onclick = () => parent !== window ? parent.postMessage({ type: "chibi3d:storage" }, "*") : chooseOutputDir().then(poll);
 
 function renderStatus() {
   const env = S.env;

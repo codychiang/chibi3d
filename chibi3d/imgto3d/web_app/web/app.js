@@ -573,7 +573,8 @@ $("rngH").onchange = (e) => pushSettings({ height: +e.target.value });
 $("rngC").oninput = (e) => { setRange(e.target, +e.target.value); $("cVal").textContent = `${e.target.value} 色`; };
 $("rngC").onchange = (e) => pushSettings({ colors: +e.target.value });
 $("selBed").onchange = (e) => { pushSettings({ bed: +e.target.value }); buildBed(+e.target.value); };
-$("btnOut").onclick = async () => { await api("/api/choose_out", {}); refresh(); };
+// 在 Chibi3D Studio 的分頁裡: 開它的「儲存位置」視窗 (三個工具共用一個資料夾); 單獨執行時自己選
+$("btnOut").onclick = async () => { if (parent !== window) return parent.postMessage({ type: "chibi3d:storage" }, "*"); await api("/api/choose_out", {}); refresh(); };
 
 // 印材色塊: 點了改顏色 (先暫存, 按「套用配色」才送出)
 let pickIndex = -1;

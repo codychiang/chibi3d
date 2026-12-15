@@ -6,7 +6,7 @@ import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 const $ = (id) => document.getElementById(id);
 import {
   getState, saveSettings, randomCharacter, generate, generateBatch, generateMore, generateVariant, chooseImage,
-  makeModel, convertUnconvertedWorks, addBase, stopAll, toggleFavorite, removeWork, exportWork, openFolder, openUrl, chooseOutputFolder,
+  makeModel, convertUnconvertedWorks, addBase, stopAll, toggleFavorite, removeWork, exportWork, openFolder, openUrl,
   chooseVenvFolder, repairEnvironment, finishSetup, checkForUpdate, createReport, setWindowVisible, onJobDone,
   faceHint, saveHfToken,
 } from "./api.js";
@@ -261,7 +261,7 @@ $("rngH").oninput = (e) => { $("hVal").textContent = `${e.target.value} mm`; };
 $("rngH").onchange = (e) => setSetting({ height: +e.target.value });
 $("rngC").oninput = (e) => { $("cVal").textContent = `${e.target.value} 色`; };
 $("rngC").onchange = (e) => setSetting({ colors: +e.target.value });
-$("btnOut").onclick = () => act(chooseOutputFolder());
+$("btnOut").onclick = () => parent.postMessage({ type: "chibi3d:storage" }, location.origin);  // 統一在 shell.html 的「儲存位置」設定
 
 // 描述: 隨機角色同時填中文描述和英文 (不用翻譯); 改了中文就清掉英文 (改用翻譯)
 $("btnRandom").onclick = () => act(randomCharacter()).then((r) => {

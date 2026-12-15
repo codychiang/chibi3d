@@ -65,12 +65,10 @@ export const openFolder = (path) => call("open_folder", { path });
 export const openUrl = (url) => call("open_url", { url });
 
 // ---------- 環境與設定
-/** 跳出選資料夾視窗 → 新的輸出資料夾 */
-export const chooseOutputFolder = () => call("choose_output_folder");
-/** 三個工具的儲存資料夾 → { items: [{ key, name, hint, path, default, sub, set, exists, recent }] } */
-export const getStorageFolders = () => call("get_storage_folders");
-/** 一次設定: { ai, direct, image } (image 空字串 = 跟原圖放一起) */
-export const setStorageFolders = (folders) => call("set_storage_folders", { folders });
+/** 儲存位置 → { path, set, default, exists, recent, subs: [{ sub, name }] } */
+export const getStorage = () => call("get_storage");
+/** 設定儲存位置 (裡面自動建三個工具的子資料夾) */
+export const setStorage = (path) => call("set_storage", { path });
 /** 跳出選資料夾視窗 → 路徑 (取消 = "") */
 export const pickFolder = (initial = "") => call("pick_folder", { initial });
 /** 跳出選資料夾視窗 → 新的 venv 路徑 */
