@@ -956,30 +956,51 @@ async function openWorkInfo(wid) {
   $("dlgInfo").classList.remove("hidden");
 }
 
+/** 要顯示的步驟編號: 同一種步驟 (本機 / 雲端的 3D 分開算) 只留最後成功的那次, 都沒成功就留最後一次。
+ *  生圖 / 匯入成功的都留著: 每次做出來的是不同的圖 */
+function mainRuns(runs) {
+  const last = new Map(), keep = new Set();
+  runs.forEach((r, i) => {
+    if (!STATUS_NAME[r.status] || ((r.kind === "gen2d" || r.kind === "import") && r.status === "done")) keep.add(i);
+    const key = r.kind === "3d" ? `3d|${r.lane}` : r.kind, old = last.get(key);
+    if (old === undefined || r.status === "done" || runs[old].status !== "done") last.set(key, i);
+  });
+  last.forEach((i) => keep.add(i));
+  return keep;
+}
+
 function renderWorkInfo() {
   const d = infoData;
   if (!d) return;
+  const keep = mainRuns(d.runs), others = d.runs.map((_, i) => i).filter((i) => !keep.has(i));
   const tabs = [["sum", "📋 總覽"]].concat(d.runs.map((r, i) => [
-    String(i), `${r.kind === "3d" ? "🧊" : r.kind === "gen2d" ? "🖼" : r.kind === "import" ? "📥" : "🔧"} ${(r.engine_name || r.kind_name || "").replace(/（.*?）/g, "")}`,
-  ]));
+    String(i), `${r.kind === "3d" ? "🧊" : r.kind === "gen2d" ? "🖼" : r.kind === "import" ? "📥" : "🔧"} ${(r.engine_name || r.kind_name || "").replace(/（.*?）/g, "")}${keep.has(i) ? "" : "（舊）"}`,
+  ]).filter(([k]) => keep.has(Number(k)) || k === infoTab));
   $("infoTabs").innerHTML = tabs.map(([k, label]) => `<button data-k="${k}" class="${k === infoTab ? "on" : ""}">${esc(label)}</button>`).join("");
   $("infoTabs").querySelectorAll("button").forEach((b) => { b.onclick = () => { infoTab = b.dataset.k; renderWorkInfo(); }; });
 
   let html = "";
   if (infoTab === "sum") {
     const maxSec = Math.max(1, ...d.runs.map((r) => Number(r.sec) || 0));
+    const sumSec = d.runs.reduce((s, r, i) => s + (keep.has(i) ? Number(r.sec) || 0 : 0), 0);
+    const row = (r, i) => `<tr><th>${esc(r.kind_name)}</th><td>${esc(r.engine_name || "")} · ${laneTag(r.lane)} · ${STATUS_NAME[r.status] || esc(r.status || "")}`
+      + ` · <b>${fmtSec(r.sec)}</b>${r.legacy ? ' <span class="hint">（舊作品，細節未記錄）</span>' : ""}`
+      + (keep.has(i) ? "" : ` · <a href="#" data-run="${i}" style="color:var(--pink)">細節</a>`)
+      + `<div class="tl-bar" style="width:${Math.max(1, ((Number(r.sec) || 0) / maxSec) * 100)}%"></div></td></tr>`;
     html += `<table>
       <tr><th>作品名稱</th><td>${esc(d.name)}</td></tr>
       <tr><th>建立時間</th><td>${fmtTs(d.created)}</td></tr>
       <tr><th>資料夾</th><td><a href="#" data-open="${esc(d.dir)}" style="color:var(--pink)">${esc(d.dir)}</a></td></tr>
-      <tr><th>累計耗時</th><td><b>${fmtSec(d.total_sec)}</b>（${d.runs.length} 個步驟）</td></tr>
+      <tr><th>耗時</th><td><b>${fmtSec(sumSec)}</b>（${keep.size} 個步驟）${others.length ? `<span class="hint">　連同之前的紀錄共 ${fmtSec(d.total_sec)}</span>` : ""}</td></tr>
       <tr><th>3D 模型來源</th><td>${d.src3d ? laneTag(d.src3d) : "尚未轉 3D"}</td></tr>
     </table>`;
     html += `<b>流程與耗時</b><table><tr><th>步驟</th><td style="color:var(--muted)">引擎 · 本機 / 雲端 · 狀態 · 耗時</td></tr>`
-      + d.runs.map((r) => `<tr><th>${esc(r.kind_name)}</th><td>${esc(r.engine_name || "")} · ${laneTag(r.lane)} · ${STATUS_NAME[r.status] || esc(r.status || "")}`
-        + ` · <b>${fmtSec(r.sec)}</b>${r.legacy ? ' <span class="hint">（舊作品，細節未記錄）</span>' : ""}`
-        + `<div class="tl-bar" style="width:${Math.max(1, ((Number(r.sec) || 0) / maxSec) * 100)}%"></div></td></tr>`).join("")
+      + d.runs.map((r, i) => (keep.has(i) ? row(r, i) : "")).join("")
       + `</table>`;
+    if (others.length) {
+      html += `<details style="margin-bottom:10px"><summary style="cursor:pointer;color:var(--muted)">之前的紀錄 ${others.length} 筆（停止、失敗或已經重做）</summary>`
+        + `<table>${others.map((i) => row(d.runs[i], i)).join("")}</table></details>`;
+    }
     if (d.images.length) {
       html += `<b>平面圖（${d.images.length} 張）</b><div class="thumbs" style="margin-top:6px">`
         + d.images.map((im, i) => `<figure><img src="${fileUrl(im.path)}" alt=""><div>#${i + 1}${i === d.chosen ? " ✓選中" : ""} ${SRC_ICON[im.src && im.src.lane] || ""}</div>`
@@ -1018,6 +1039,9 @@ function renderWorkInfo() {
   $("infoBody").innerHTML = html;
   $("infoBody").querySelectorAll("[data-open]").forEach((a) => {
     a.onclick = (e) => { e.preventDefault(); openFolder(a.dataset.open); };
+  });
+  $("infoBody").querySelectorAll("[data-run]").forEach((a) => {
+    a.onclick = (e) => { e.preventDefault(); infoTab = a.dataset.run; renderWorkInfo(); };
   });
 }
 $("btnCloseInfo").onclick = () => $("dlgInfo").classList.add("hidden");
