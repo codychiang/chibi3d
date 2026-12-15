@@ -337,13 +337,14 @@ class Studio:
             return
         if EMBEDDED:  # 嵌在 Chibi3D Studio 的分頁裡: 縮小時的小進度條由 Chibi3D 自己顯示
             return
-        if self.mini_proc is None or self.mini_proc.poll() is not None:
-            exe = sys.executable
-            w = os.path.join(os.path.dirname(exe), "pythonw.exe")  # 不要跳出主控台視窗
-            if os.path.isfile(w):
-                exe = w
-            self.mini_proc = subprocess.Popen([exe, os.path.join(HERE, "mini.py"), self.base_url],
-                                              creationflags=NO_WINDOW)
+        with self.lock:  # 好幾個分頁會同時通知「視窗縮小了」: 不鎖的話會各開一個進度框
+            if self.mini_proc is None or self.mini_proc.poll() is not None:
+                exe = sys.executable
+                w = os.path.join(os.path.dirname(exe), "pythonw.exe")  # 不要跳出主控台視窗
+                if os.path.isfile(w):
+                    exe = w
+                self.mini_proc = subprocess.Popen([exe, os.path.join(HERE, "mini.py"), self.base_url],
+                                                  creationflags=NO_WINDOW)
 
     def mini_state(self):
         now = time.time()

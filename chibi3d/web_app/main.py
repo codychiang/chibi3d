@@ -1179,12 +1179,13 @@ class Studio:
         if visible:
             self.mini_dismissed = False
             return
-        if self.mini_proc is None or self.mini_proc.poll() is not None:
-            exe = sys.executable
-            w = os.path.join(os.path.dirname(exe), "pythonw.exe")  # 不要跳出主控台視窗
-            if os.path.isfile(w):
-                exe = w
-            self.mini_proc = subprocess.Popen([exe, os.path.join(HERE, "mini.py"), self.base_url], creationflags=NO_WINDOW)
+        with self.lock:  # 好幾個分頁會同時通知「視窗縮小了」: 不鎖的話會各開一個進度框
+            if self.mini_proc is None or self.mini_proc.poll() is not None:
+                exe = sys.executable
+                w = os.path.join(os.path.dirname(exe), "pythonw.exe")  # 不要跳出主控台視窗
+                if os.path.isfile(w):
+                    exe = w
+                self.mini_proc = subprocess.Popen([exe, os.path.join(HERE, "mini.py"), self.base_url], creationflags=NO_WINDOW)
 
     def queue_info(self, w_loc=None, w_cld=None):
         """佇列進度 (小進度條第 4 行、主畫面狀態列): 這一批做完幾個 / 共幾個、兩條軌各剩幾個、另一條軌在做什麼"""
