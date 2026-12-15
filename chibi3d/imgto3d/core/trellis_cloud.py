@@ -86,11 +86,12 @@ def _clear_quota_cooldown():
         pass
 
 
-def check_status(token=None, timeout=8):
+def check_status(token=None, timeout=8, offline=False):
     """轉 3D 前快速預檢 TRELLIS 雲端是否可用（不消耗 ZeroGPU 額度，約 0.5 秒）：
     0. 檢查本機記錄的 ZeroGPU 額度冷卻倒數（若剛用完會直接擋下並顯示恢復時間）
     1. 檢查是否已設定 Hugging Face Token，並驗證 Token 是否有效（whoami-v2）
     2. 檢查 Hugging Face Space 運行狀態（RUNNING / SLEEPING / BUILDING / RUNTIME_ERROR / PAUSED）
+    offline=True: 只看本機就知道的 (有沒有 Token、額度冷卻), 不連網
     回傳 {"ok": bool, "stage": str, "hardware": str, "user": str, "is_pro": bool, "msg": str, "fix": str}"""
     import json
     import urllib.error
@@ -123,6 +124,9 @@ def check_status(token=None, timeout=8):
             "msg": f"今日 ZeroGPU 免費額度已用完，{_fmt_cooldown(cd['until'])}",
             "fix": "額度恢復前請先改選「超精細（本機混元 1.1B）」繼續免費轉 3D（若換了新 HF Token 或升級 PRO 會自動解除冷卻）",
         }
+
+    if offline:
+        return {"ok": True, "stage": "UNCHECKED", "hardware": "", "user": "", "is_pro": False, "msg": "", "fix": ""}
 
     headers = {"User-Agent": "Chibi3DStudio/0.5.0", "Authorization": f"Bearer {tok}"}
 

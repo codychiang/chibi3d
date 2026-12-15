@@ -502,6 +502,17 @@ let _trellisStatus = null; // null | { loading: true } | { ok, msg, fix }
 function renderTrellisInlineStatus() {
   const el = document.getElementById("trellisInlineStatus");
   if (!el) return;
+  // 沒選 TRELLIS 也要先講不能用 (額度、Token: 本機就知道, 不連網); 可以用就不顯示
+  const picked = preset3d === "trellis", block = S && S.trellis_block;
+  el.classList.toggle("hidden", !picked && !block);
+  if (!picked && !block) return;
+  if (!picked || (block && (!_trellisStatus || _trellisStatus.loading))) {
+    el.style.background = "rgba(248,113,113,.12)";
+    el.style.border = "1px solid rgba(248,113,113,.38)";
+    el.style.color = "#fca5a5";
+    el.innerHTML = `<b>✕ ${esc(block.msg)}</b>`;
+    return;
+  }
   if (!_trellisStatus || _trellisStatus.loading) {
     el.style.background = "rgba(148,163,184,.12)";
     el.style.border = "1px solid rgba(148,163,184,.28)";
@@ -1241,7 +1252,7 @@ function renderRightOptions() {
       div.innerHTML = `<div class="card-top"><b>${esc(p.name)}</b>`
         + `<span class="tag">約 ${fmtTime(p.sec)}</span>${laneIco(p.key === "trellis")}</div>`
         + `<div class="card-desc">${esc(off ? p.lic.why : p.desc)}</div>`
-        + (p.key === "trellis" && preset3d === "trellis"
+        + (p.key === "trellis"
             ? `<div id="trellisInlineStatus" style="margin-top:7px;padding:6px 8px;border-radius:7px;font-size:11.5px;line-height:1.45"></div>`
             : "");
       if (!off) {
@@ -1255,7 +1266,9 @@ function renderRightOptions() {
       box.appendChild(div);
     }
     if (preset3d === "trellis") refreshTrellisStatus(false);
+    renderTrellisInlineStatus();
   }
+  if (changed("trellisBlock", S.trellis_block)) renderTrellisInlineStatus();
 
   // 同步高度/顏色設定值
   if (S.settings && document.activeElement !== $("rngHeight") && document.activeElement !== $("rngColors")) {

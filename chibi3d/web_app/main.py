@@ -1509,6 +1509,7 @@ class Studio:
                 "local_phase": (self.work(self.current) or {}).get("phase", "") if self.current else "",
                 "cloud_job": self.cloud_job, "cloud_current": self.cloud_current, "cloud_queue": len(self.cloud_queue),
                 "cloud_phase": (self.work(self.cloud_current) or {}).get("phase", "") if self.cloud_current else "",
+                "trellis_block": trellis_block(),
                 "hf_token_set": bool(venv) and os.path.isfile(hf_token_path(venv)),
                 "gemini_key_set": has_gemini_key(),
                 "antigravity_connected": antigravity_connected(),
@@ -2129,19 +2130,35 @@ def newest_download_model(hours: float = 6) -> dict:
     return {"path": best[0], "name": os.path.basename(best[0]), "age_min": int((time.time() - best[1]) / 60), "dir": d}
 
 
+def _hf_token() -> str:
+    venv = S.cfg.get("venv", "")
+    p = hf_token_path(venv) if venv else ""
+    if p and os.path.isfile(p):
+        try:
+            with open(p, encoding="utf-8") as f:
+                return f.read().strip()
+        except OSError:
+            pass
+    return ""
+
+
 @app.expose
 def check_trellis_status() -> dict:
     """快速預檢 Hugging Face TRELLIS 雲端 Space 狀態與 HF Token 有效性（約 0.5 秒，不消耗 ZeroGPU 額度）"""
     import trellis_cloud
-    venv = S.cfg.get("venv", "")
-    tok = ""
-    p = hf_token_path(venv) if venv else ""
-    if p and os.path.isfile(p):
-        try:
-            tok = open(p, encoding="utf-8").read().strip()
-        except OSError:
-            pass
-    return trellis_cloud.check_status(token=tok)
+    return trellis_cloud.check_status(token=_hf_token())
+
+
+_trellis_block = [0.0, None]
+
+
+def trellis_block():
+    """不連網就知道 TRELLIS 現在不能用的原因 {msg, fix} 或 None (每秒輪詢都會問: 10 秒看一次檔案)"""
+    if time.time() - _trellis_block[0] > 10:
+        import trellis_cloud
+        r = trellis_cloud.check_status(token=_hf_token(), offline=True)
+        _trellis_block[:] = [time.time(), None if r["ok"] else {"msg": r["msg"], "fix": r["fix"]}]
+    return _trellis_block[1]
 
 
 @app.expose

@@ -412,9 +412,9 @@ function renderSettings() {
     $("selSize").innerHTML = m.sizes.map((z) => `<option value="${z}" ${z === s.size ? "selected" : ""}>${z} × ${z}</option>`).join("")
       + (m.sizes.includes(s.size) ? "" : `<option selected value="${s.size}">${s.size} × ${s.size}（此模型不建議）</option>`);
   $("selCount").value = String(s.count);
-  if (changed("presets", S.presets3d, s.preset3d))
+  if (changed("presets", S.presets3d, s.preset3d, S.trellis_block))
     $("presets").innerHTML = S.presets3d.map((p) => `<button class="card ${p.key === s.preset3d ? "on" : ""} ${p.lic.ok ? "" : "blocked"}" data-k="${p.key}" data-why="${esc(p.lic.why)}">
-      <div class="n">${esc(p.name)}${licTag(p.lic)}<span class="tag sec">約 ${fmtTime(p.sec)}</span>${laneIco(p.key === "trellis")}</div><div class="d">${esc(p.desc)}${p.lic.ok ? "" : `　⛔ ${esc(p.lic.why)}`}</div></button>`).join("");
+      <div class="n">${esc(p.name)}${licTag(p.lic)}<span class="tag sec">約 ${fmtTime(p.sec)}</span>${laneIco(p.key === "trellis")}</div><div class="d">${esc(p.desc)}${p.lic.ok ? "" : `　⛔ ${esc(p.lic.why)}`}</div>${p.key === "trellis" && S.trellis_block ? `<div class="d" style="color:#fca5a5;margin-top:4px">✕ ${esc(S.trellis_block.msg)}</div>` : ""}</button>`).join("");
   $("chkPick").checked = !!s.auto_pick;
   if (document.activeElement !== $("rngStrength")) { $("rngStrength").value = s.strength; $("strVal").textContent = (+s.strength).toFixed(2); }
   $("selBaseShape").value = s.base_shape; $("selBaseH").value = String(s.base_height); $("chkLoop").checked = !!s.loop; $("chkPrintable").checked = s.printable !== false; $("chkClean3d").checked = s.clean3d !== false;
