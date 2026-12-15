@@ -1727,17 +1727,16 @@ async function poll() {
     $("stEnv").textContent = `本機 3D 環境：${s.env?.label || "檢查中"}`;
     $("stStale").classList.toggle("hidden", !s.code_stale);
     if (s.code_stale && !askedStale) { askedStale = true; askRestartStale(s); }
-    const stParts = [];
-    if (s.job === "run") stParts.push(`💻 ${s.local_phase || "本機 GPU"}中（待處理 ${s.queue || 0}）`);
-    if (s.cloud_job === "run") stParts.push(`☁ ${s.cloud_phase || "雲端"}中（待處理 ${s.cloud_queue || 0}）`);
-    const prefix = (s.batch && s.batch.total > 1 && stParts.length ? `📊 佇列 ${s.batch.done}/${s.batch.total} 完成 · ` : "")
-      + (stParts.length >= 2 ? "⚡ 雙軌同步並行：" : "");
-    $("stQueue").textContent = stParts.length
-      ? `${prefix}${stParts.join(" ｜ ")} · 關閉視窗仍會背景完成，重開自動連回`
-      : "待命";
-
-    const nWait = (s.queue || 0) + (s.cloud_queue || 0);
-    $("btnQueue").textContent = nWait ? `📊 看佇列（${nWait} 個排隊中）` : "📊 看佇列";
+    // 佇列狀態本身就是按鈕: 點了開佇列視窗 (細節在視窗裡看, 這裡只放重點)
+    const stParts = [], nWait = (s.queue || 0) + (s.cloud_queue || 0);
+    if (s.job === "run") stParts.push(`💻 ${s.local_phase || "本機"}中`);
+    if (s.cloud_job === "run") stParts.push(`☁ ${s.cloud_phase || "雲端"}中`);
+    if (nWait) stParts.push(`${nWait} 個排隊中`);
+    const busy = stParts.length > 0;
+    $("btnQueue").textContent = busy
+      ? `📊 佇列${s.batch && s.batch.total > 1 ? ` ${s.batch.done}/${s.batch.total} 完成` : ""}：${stParts.join(" · ")} ▸` : "📊 佇列：待命";
+    $("btnQueue").classList.toggle("on", busy);
+    $("btnQueue").title = "點一下看佇列：正在做、排隊中、做完的工作" + (busy ? "\n關閉視窗仍會在背景做完，重開會自動連回" : "");
     renderQueue();
     renderRightOptions();
     renderWorks();

@@ -202,6 +202,8 @@
   .modal-head b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .modal-head .btn { flex: none; }
   .modal-box > .log, .modal-box > .info-body { min-height: 0; overflow: auto; }
+  .st-queue { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .st-queue.on { color: var(--text); }
   .q-sec { font-weight: 700; margin: 12px 0 4px; } .q-sec:first-child { margin-top: 0; } .q-sec small { color: var(--muted); font-weight: 400; margin-left: 6px; }
   .q-row { display: flex; align-items: center; gap: 10px; padding: 7px 4px; border-bottom: 1px solid var(--line); }
   .q-row .no { width: 22px; text-align: center; color: var(--muted); flex: none; }
@@ -582,11 +584,9 @@
   <!-- 底部狀態列 -->
   <footer class="status">
     <span id="stEnv">檢查環境中…</span>
-    <span class="sep">·</span>
-    <span id="stQueue">待命</span>
     <span id="stStale" class="hidden" style="color:#fbbf24;margin-left:10px" title="程式檔案已經改過，但目前的背景服務還是舊版：按右上角「🔄 重啟」才會套用（只關掉視窗再開不會更新）">⚠ 程式已更新：按右上角「🔄 重啟」套用</span>
     <span class="grow"></span>
-    <button id="btnQueue" class="link" title="看正在做、排隊中、做完的工作">📊 看佇列</button>
+    <button id="btnQueue" class="link st-queue" title="點一下看佇列：正在做、排隊中、做完的工作">📊 佇列：待命</button>
     <button id="btnLog" class="link">📋 執行日誌</button>
   </footer>
 </div>
