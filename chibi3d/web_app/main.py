@@ -1475,7 +1475,7 @@ app.on_request = lambda path="": None if path in MINI_CALLS else setattr(S, "las
 app.file_route("/file", allowed_file)
 
 
-# 3MF 混色調色盤已移植進 web/mixer/ (原本的 3mf-color-mixer 專案不再需要): 一般靜態檔,
+# 3MF 混色調色盤已移植進 web/mixer/ (獨立版在 tools/3mf-color-mixer/): 一般靜態檔,
 # 由「超精緻 3D」頁面中間的「🎨 混色」檢視載入 (web/mixer/mx_host.js, 放在 Shadow DOM 裡)
 S.emit = app.emit  # Studio 做完工作時通知網頁 (job_done 事件)
 
