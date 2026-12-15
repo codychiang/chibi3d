@@ -1,0 +1,7 @@
+# 產生出來的模型和預覽圖 (約 1 GB): 只保留產生它們的腳本
+/other_3mf/
+/cute_chibi_3mf/**
+!/cute_chibi_3mf/**/
+!/cute_chibi_3mf/**/*.py
+__pycache__/
+*.pyc
