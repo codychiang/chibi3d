@@ -8,7 +8,7 @@ import {
   getState, saveSettings, randomCharacter, chooseImage, makeModel, convertUnconvertedWorks, addBase, stopAll,
   toggleFavorite, removeWork, exportWork, openFolder, openUrl, setWindowVisible, onJobDone,
   saveHfToken, saveGeminiKey, cloudGenerate, cloudGenerateBatch, convert2dImage, buildAntigravityPrompt, importInboxImage,
-  checkTrellisStatus, getWorkDetails, cancelQueued, setView3d, reconvertColors, recolor3d, revert3d, reoutput3d,
+  checkTrellisStatus, getWorkDetails, cancelQueued, dismissError, setView3d, reconvertColors, recolor3d, revert3d, reoutput3d,
   mixerRecent, openMixerFile, clearMixerRecent,
 } from "./api.js";
 import { askChoice, askConfirm } from "./dialog.js";
@@ -1277,10 +1277,10 @@ function renderWorks() {
         + `${both ? `（目前檢視：${SRC_TIP[w.src3d] || ""}）` : ""}">🧊${lanes.map((l) => SRC_ICON[l] || "").join("")}</span>`);
     }
     const thumb = `<div class="thumb">${thumbImg}</div>`;
-    const stClass = w.status === "running" ? "running" : w.status === "error" ? "error" : w.result ? "done" : "";
+    const stClass = w.status === "running" ? "running" : w.status === "error" && !w.result ? "error" : w.result ? "done" : "";
     const stText = w.status === "running" ? `${w.phase} · ${w.progress}%`
       : w.status === "queued" ? w.msg
-      : w.status === "error" ? "✗ 失敗（點此看原因）"
+      : w.status === "error" ? (w.result ? "✓ 3D 模型還在 · ⚠ 剛才的動作沒成功" : "✗ 失敗（點此看原因）")
       : w.result ? "✓ 已完成 3D 模型"
       : w.images.length ? `🖼 ${w.images.length} 張圖` : "待命";
     div.innerHTML = `${thumb}<div class="info">`
@@ -1455,7 +1455,7 @@ function renderCenter() {
   if (w && w.status === "error") {
     $("errBox").classList.remove("hidden");
     $("errMsg").textContent = w.msg || "執行失敗";
-    $("errFix").textContent = w.fix || "";
+    $("errFix").textContent = (w.result ? "這次沒有成功，原本做好的 3D 模型還在，沒有受影響。\n" : "") + (w.fix || "");
   } else {
     $("errBox").classList.add("hidden");
   }
@@ -1939,6 +1939,7 @@ $("edApply").onclick = async () => {
   renderCenter();
 };
 $("edBase").onclick = () => { const w = curWork(); if (w) act(addBase(w.id), "已排入底座／掛環加工"); };
+$("errClose").onclick = () => { const w = curWork(); if (w) act(dismissError(w.id)); };
 $("edReout").onclick = async () => {
   const w = curWork(); if (!w) return;
   const st = S && S.settings ? S.settings : {};

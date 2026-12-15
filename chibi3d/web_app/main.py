@@ -11,6 +11,7 @@ Chibi3D Studio — 用文字描述或隨機產生 Q 版角色, 再轉成 3D 列�
       ../../imgTo3d/core/img2print.py   概念圖 -> STL / 3MF (直接用 imgTo3d 的核心)
 """
 import base64
+import filecmp
 import glob
 import json
 import os
@@ -684,7 +685,7 @@ class Studio:
                 continue
             try:
                 if q["kind"] == "3d":
-                    self.run_3d(w, q.get("restart", False), preset_override=q.get("preset3d"), lane="cloud")
+                    self.run_3d(w, q.get("restart", False), preset_override=q.get("preset3d"), lane="cloud", reuse=q.get("reuse", False))
                     self._chain_next(w, q)
                 else:
                     self.run_cloud_gen(w, **q)
@@ -725,7 +726,7 @@ class Studio:
                 elif q["kind"] == "revert3d":
                     self.run_revert3d(w)
                 else:
-                    self.run_3d(w, q.get("restart", False), preset_override=q.get("preset3d"))
+                    self.run_3d(w, q.get("restart", False), preset_override=q.get("preset3d"), reuse=q.get("reuse", False))
                     self._chain_next(w, q)
             except Exception as e:
                 w.update(status="error", msg=f"錯誤：{e}")
@@ -1014,7 +1015,24 @@ class Studio:
             w["status"] = "idle"
             self.enqueue("3d", w, restart=False, preset3d=preset)
 
-    def run_3d(self, w, restart=False, preset_override=None, lane=None):
+    def _ready_input(self, w, img, lane, reuse):
+        """不用重新整理概念圖就能拿去轉的輸入圖, 沒有就 None。
+        續跑紀錄認的是圖片的大小和修改時間: 重寫一次一樣的圖, 存好的形狀、貼圖、雲端模型就全部作廢"""
+        done = (w.get("res_paths") or {}).get(lane)
+        if reuse and done and os.path.isfile(done):  # 重新輸出: 就用做出那份 3D 的那張圖
+            return done
+        src = img
+        if self.settings()["clean3d"]:
+            s3 = w.get("src3d") or {}
+            src = s3.get("path") if s3.get("from") == img else None
+            try:
+                if not src or os.path.getmtime(src) < os.path.getmtime(img):
+                    return None
+            except OSError:
+                return None
+        return src
+
+    def run_3d(self, w, restart=False, preset_override=None, lane=None, reuse=False):
         s = self.settings()
         preset = preset_override if preset_override in cc.PRESETS_3D else s["preset3d"]
         lane = lane or ("cloud" if preset == "trellis" else "local")
@@ -1027,8 +1045,14 @@ class Studio:
             w.update(status="error", msg="還沒有選概念圖")
             return
         # 若選 TRELLIS 雲端: 在跑去背與啟動 PyTorch 之前先做 0.5 秒快速預檢，不可用就立刻回報不浪費時間
+        # 已經有存好的雲端模型就不用連網, 額度用完也能重新輸出
+        ready = None if restart else self._ready_input(w, img, lane, reuse)
         t_pre = time.time()
-        if preset == "trellis":
+        has_cloud = False
+        if preset == "trellis" and ready:
+            kept = ready if reuse and ready == (w.get("res_paths") or {}).get(lane) else self.cloud_copy(ready)
+            has_cloud = "trellis" in progress_state.usable_stages(progress_state.load(kept))
+        if preset == "trellis" and not has_cloud:
             w.update(status="running", phase="雲端預檢", progress=2, msg="檢查 TRELLIS 雲端狀態…",
                      detail="驗證 Hugging Face Token 與 TRELLIS Space 運行狀態…", t0=time.time())
             st = check_trellis_status()
@@ -1040,8 +1064,10 @@ class Studio:
             self.log(f"✓ TRELLIS 雲端預檢通過：{st['msg']}")
         w["result"] = None
         self.log(f"\n===== 轉成 3D：{os.path.basename(img)}（{cc.PRESETS_3D[preset][0]}）=====")
-        src = img
-        if s["clean3d"]:  # 先整理概念圖: 拿掉旁邊多的角色和雜物、主角置中 (ONNX u2netp 在 CPU 跑，幾秒鐘不搶 GPU)
+        src = ready or img
+        if ready:
+            self.log("  · 沿用上次整理好的概念圖")
+        elif s["clean3d"]:  # 先整理概念圖: 拿掉旁邊多的角色和雜物、主角置中 (ONNX u2netp 在 CPU 跑，幾秒鐘不搶 GPU)
             pr = self._run_job(w, "整理", [cc.venv_python(self.cfg["venv"]), "-u", cc.PREP_WORKER, img],
                                quiet=True, lane=lane,
                                run=self._new_run("prep", "u2netp", "概念圖整理（u2netp 去雜物、置中，CPU）", "local",
@@ -1053,11 +1079,14 @@ class Studio:
                 return
             else:
                 self.log("  · 整理概念圖失敗，改用原圖轉 3D")
-        w["src3d"] = {"from": img, "path": src} if src != img else None
-        if lane == "cloud":  # 雲端結果另存一份 (xxx_cloud.*), 不覆蓋本機做好的 3D
+        keep_src = reuse and src == (w.get("res_paths") or {}).get(lane)  # 重新輸出: 蓋掉原本那份, 輸入圖不變
+        if not keep_src:
+            w["src3d"] = {"from": img, "path": src} if src != img else None
+        if lane == "cloud" and not keep_src:  # 雲端結果另存一份 (xxx_cloud.*), 不覆蓋本機做好的 3D
             cp = self.cloud_copy(src)
             try:
-                shutil.copyfile(src, cp)
+                if not (os.path.isfile(cp) and filecmp.cmp(src, cp, shallow=False)):  # 一樣就不重寫 (續跑紀錄才不會作廢)
+                    shutil.copyfile(src, cp)
                 src = cp
             except OSError as e:
                 self.log(f"  · 複製雲端輸入圖失敗（{e}），改用原圖（會覆蓋同一張圖的本機結果）")
@@ -1669,7 +1698,7 @@ def reoutput_3d(work_id: str) -> None:
     info = S.lane_info(w).get(w.get("view3d") or "local")
     if not w.get("result") or not info:
         raise RpcError("要先轉成 3D")
-    _enqueue("3d", w, restart=False, preset3d=info["preset"])
+    _enqueue("3d", w, restart=False, preset3d=info["preset"], reuse=True)
 
 
 @app.expose
@@ -1952,6 +1981,14 @@ def set_view3d(work_id: str, lane: str) -> None:
     if not S.set_view3d(w, lane):
         raise RpcError("這個作品沒有這一份 3D 模型")
     S.save()
+
+
+@app.expose
+def dismiss_error(work_id: str) -> None:
+    """關掉作品的錯誤訊息 (看過了)"""
+    w = _work(work_id)
+    if w.get("status") == "error":
+        w.update(status="idle", msg="", detail="", fix="")
 
 
 @app.expose
