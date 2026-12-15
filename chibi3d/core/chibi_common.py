@@ -10,7 +10,7 @@ import os
 import sys
 
 APP_NAME = "Chibi3D Studio"
-VERSION = "0.5.0"
+VERSION = "0.5.1"
 # 檢查新版本: 版本資訊 JSON 的網址 ({"version": "0.6.0", "url": 下載頁, "notes": 更新說明})。
 # 空白 = 不檢查 (不連網); 使用者也可以在「關於」裡自己設定 (config.json 的 update_url)
 UPDATE_URL = ""
