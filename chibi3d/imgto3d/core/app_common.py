@@ -8,6 +8,8 @@ import shutil
 import subprocess
 import sys
 
+import datadir
+
 CORE_DIR = os.path.dirname(os.path.abspath(__file__))
 WORKER = os.path.join(CORE_DIR, "img2print.py")  # 轉換程式 (在 venv 裡執行)
 MODELS_SCRIPT = os.path.join(CORE_DIR, "models.py")  # 預先下載 AI 模型 (在 venv 裡執行)
@@ -74,7 +76,6 @@ def is_model_file(path):
 
 CFG_DIR = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "img2print")
 CFG_FILE = os.path.join(CFG_DIR, "config.json")
-RESULTS_FILE = os.path.join(CFG_DIR, "results.json")  # 每張圖最後一次轉換的結果 (重新開啟時顯示預覽)
 MAX_SAVED_RESULTS = 300
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
@@ -126,15 +127,40 @@ print("CHECK " + json.dumps(info))
 
 
 # ---------------------------------------------------------------- 設定檔
+def results_file():
+    """每張圖最後一次轉換的結果 (重新開啟時顯示預覽)"""
+    return datadir.path("image_results.json", os.path.join(CFG_DIR, "results.json"))
+
+
+def images_file():
+    """圖片清單; 有作品庫時放在作品庫, 沒有時 ("") 在 config.json 的 images"""
+    return datadir.path("image_list.json", "")
+
+
 def load_cfg():
     try:
         with open(CFG_FILE, encoding="utf-8-sig") as f:  # 容許記事本等工具加上的 BOM
-            return json.load(f)
+            cfg = json.load(f)
     except Exception:
-        return {}
+        cfg = {}
+    p = images_file()
+    if p:
+        try:
+            with open(p, encoding="utf-8-sig") as f:
+                cfg["images"] = json.load(f)
+        except Exception:
+            cfg["images"] = []
+    return cfg
 
 
 def save_cfg(cfg):
+    p = images_file()
+    if p:
+        cfg = dict(cfg)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p + ".tmp", "w", encoding="utf-8") as f:
+            json.dump(cfg.pop("images", None) or [], f, ensure_ascii=False, indent=1)
+        os.replace(p + ".tmp", p)
     os.makedirs(CFG_DIR, exist_ok=True)
     with open(CFG_FILE, "w", encoding="utf-8") as f:
         json.dump(cfg, f, ensure_ascii=False, indent=2)
@@ -146,7 +172,7 @@ def result_key(path):
 
 def load_results():
     try:
-        with open(RESULTS_FILE, encoding="utf-8-sig") as f:
+        with open(results_file(), encoding="utf-8-sig") as f:
             data = json.load(f)
         return data if isinstance(data, dict) else {}
     except Exception:
@@ -156,11 +182,12 @@ def load_results():
 def save_results(results):
     # 只留最近的 N 筆 (dict 保持插入順序, 新的在後面)
     items = list(results.items())[-MAX_SAVED_RESULTS:]
-    os.makedirs(CFG_DIR, exist_ok=True)
-    tmp = RESULTS_FILE + ".tmp"
+    dst = results_file()
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    tmp = dst + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(dict(items), f, ensure_ascii=False)
-    os.replace(tmp, RESULTS_FILE)
+    os.replace(tmp, dst)
 
 
 def sidecar_result(path):
@@ -168,7 +195,7 @@ def sidecar_result(path):
     import hashlib
     name = os.path.splitext(os.path.basename(path))[0]
     key = hashlib.md5(os.path.abspath(path).lower().encode()).hexdigest()[:8]
-    base = os.path.join(os.environ.get("LOCALAPPDATA", ""), "img2print", "previews")
+    base = datadir.path("previews", os.path.join(os.environ.get("LOCALAPPDATA", ""), "img2print", "previews"))
     try:
         with open(os.path.join(base, f"{name}_{key}_result.json"), encoding="utf-8-sig") as f:
             return json.load(f)

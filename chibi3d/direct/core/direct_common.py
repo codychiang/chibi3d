@@ -18,6 +18,7 @@ LLM_GB = 3.1
 
 sys.path.insert(0, IMG_CORE)
 import app_common as img_common  # noqa: E402  imgTo3d/core/app_common.py
+import datadir  # noqa: E402
 
 NO_WINDOW = img_common.NO_WINDOW
 venv_python = img_common.venv_python
@@ -49,7 +50,6 @@ def llm_cached(venv):
 
 CFG_DIR = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "chibi3d_direct")
 CFG_FILE = os.path.join(CFG_DIR, "config.json")
-WORKS_FILE = os.path.join(CFG_DIR, "works.json")
 LOCAL_DIR = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "chibi3d_direct")
 DEFAULT_OUT = os.path.join(os.path.expanduser("~"), "Documents", "Chibi3D_direct")
 
@@ -84,9 +84,13 @@ def save_cfg(cfg):
     _save_json(CFG_FILE, cfg)
 
 
+def works_file():
+    return datadir.path("direct_works.json", os.path.join(CFG_DIR, "works.json"))
+
+
 def load_works():
-    return _load_json(WORKS_FILE, [])
+    return _load_json(works_file(), [])
 
 
 def save_works(works):
-    _save_json(WORKS_FILE, works[-300:])
+    _save_json(works_file(), works[-300:])

@@ -35,6 +35,7 @@ PREP_WORKER = os.path.join(CORE_DIR, "prep3d.py")  # 轉 3D 前整理概念圖: 
 
 sys.path.insert(0, IMG_CORE)
 import app_common as img_common  # noqa: E402  imgTo3d/core/app_common.py
+import datadir  # noqa: E402
 
 NO_WINDOW = img_common.NO_WINDOW
 venv_python = img_common.venv_python
@@ -57,13 +58,11 @@ REQUIRED = dict(img_common.REQUIRED, sentencepiece="sentencepiece", sacremoses="
 # CHIBI3D_HOME: 測試用, 指到別的資料夾就不會動到使用者自己的設定和作品清單
 CFG_DIR = os.environ.get("CHIBI3D_HOME") or os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "chibi3d")
 CFG_FILE = os.path.join(CFG_DIR, "config.json")
-WORKS_FILE = os.path.join(CFG_DIR, "works.json")
 LOCAL_DIR = (os.path.join(os.environ["CHIBI3D_HOME"], "local") if os.environ.get("CHIBI3D_HOME")
              else os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "chibi3d"))
 GEMINI_KEY_FILE = os.path.join(LOCAL_DIR, "gemini_key")  # Google AI Studio 金鑰 (本機存放, 不進日誌)
 SERVER_FILE = os.path.join(LOCAL_DIR, "server.json")  # 目前執行中的後端服務網址與 PID (關視窗背景續跑、下次啟動自動重連用)
 DEFAULT_OUT = os.path.join(os.path.expanduser("~"), "Documents", "Chibi3D")
-PREVIEW_DIR_3D = os.path.join(os.environ.get("LOCALAPPDATA", ""), "img2print", "previews")  # img2print 的預覽
 
 # ---------------------------------------------------------------- 文字 -> 圖 模型
 # allow: 只下載 fp16 權重 (CPU 執行時載入後轉成 float32), 不下載 repo 裡用不到的單檔版本
@@ -237,9 +236,13 @@ def save_cfg(cfg):
     _save_json(CFG_FILE, cfg)
 
 
+def works_file():
+    return datadir.path("works.json", os.path.join(CFG_DIR, "works.json"))
+
+
 def load_works():
-    return _load_json(WORKS_FILE, [])
+    return _load_json(works_file(), [])
 
 
 def save_works(works):
-    _save_json(WORKS_FILE, works[-300:])
+    _save_json(works_file(), works[-300:])

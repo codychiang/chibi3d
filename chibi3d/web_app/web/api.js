@@ -65,10 +65,12 @@ export const openFolder = (path) => call("open_folder", { path });
 export const openUrl = (url) => call("open_url", { url });
 
 // ---------- 環境與設定
-/** 儲存位置 → { path, set, default, exists, recent, subs: [{ sub, name }] } */
+/** 儲存位置 → { path, set, default, exists, recent, subs: [{ sub, name }], items, bytes (現有作品數量、大小) } */
 export const getStorage = () => call("get_storage");
-/** 設定儲存位置 (裡面自動建三個工具的子資料夾) */
-export const setStorage = (path) => call("set_storage", { path });
+/** 換儲存位置 (背景執行): mode "switch" 開那邊的作品庫 / "move" 整個搬過去 / "copy" 複製過去 */
+export const setStorage = (path, mode = "switch") => call("set_storage", { path, mode });
+/** 換儲存位置的進度 → { running, pct, msg, error, done } */
+export const storageJob = () => call("storage_job");
 /** 跳出選資料夾視窗 → 路徑 (取消 = "") */
 export const pickFolder = (initial = "") => call("pick_folder", { initial });
 /** 跳出選資料夾視窗 → 新的 venv 路徑 */

@@ -1756,7 +1756,8 @@ def _main():
     # 預覽圖存在不會被系統清掉的地方, GUI 下次開同一張圖時直接顯示;
     # 檔名帶圖片完整路徑的雜湊, 不同資料夾的同名圖片不會互相覆蓋
     import hashlib
-    prev = os.path.join(os.environ.get("LOCALAPPDATA", tempfile.gettempdir()), "img2print", "previews")
+    from progress_state import preview_dir
+    prev = preview_dir()
     os.makedirs(prev, exist_ok=True)
     name_key = f"{name}_{hashlib.md5(os.path.abspath(a.image).lower().encode()).hexdigest()[:8]}"
 

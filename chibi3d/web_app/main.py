@@ -31,10 +31,12 @@ WEB = os.path.join(HERE, "web")
 CORE_DIR = os.path.normpath(os.path.join(HERE, "..", "core"))
 sys.path.insert(0, CORE_DIR)
 import chibi_common as cc  # noqa: E402
+import datadir  # noqa: E402  imgTo3d/core: 作品庫 (儲存位置) 裡的清單、預覽圖在哪
 import hello_upload  # noqa: E402
 import licensing  # noqa: E402
 import printest  # noqa: E402
 import prompts  # noqa: E402
+import storage_move  # noqa: E402
 import progress_state  # noqa: E402  imgTo3d/core (chibi_common 已把路徑加進 sys.path)
 import webrpc  # noqa: E402  網頁 <-> Python 的連線 (網頁呼叫下面 @app.expose 的函式)
 import worker  # noqa: E402  Python <-> AI 子程序的連線 (run_worker)
@@ -135,13 +137,20 @@ class Studio:
         self.mini_proc = None
         self.last_end = None  # 最近一個做完的工作 (小進度條顯示「完成 / 失敗」20 秒)
         self.update = {"state": "off"}  # 檢查新版本: off / checking / latest / new / error
+        datadir.set_root(self.cfg.get("storage_root"))
         self.works = []
+        self.load_works()
+
+    def load_works(self):
+        """從作品庫讀作品清單 (啟動時、換儲存位置後)"""
+        works = []
         for w in cc.load_works():
             if isinstance(w, dict) and w.get("id"):
                 w["images"] = [im for im in w.get("images") or [] if os.path.isfile(im.get("path", ""))]
                 w.update(status="idle", progress=0, msg="", detail="")
                 self._refresh_result(w)
-                self.works.append(w)
+                works.append(w)
+        self.works = works
 
     # ---------- 共用
     def log(self, s):
@@ -159,6 +168,8 @@ class Studio:
 
     def save(self):
         with self.lock:
+            if self.job == "move":  # 作品庫正在搬, 寫了會在舊位置又長出一份清單
+                return
             cc.save_works([{k: w.get(k) for k in WORK_KEYS} for w in self.works])
 
     def settings(self):
@@ -1491,7 +1502,7 @@ def allowed_file(path):
     if any(_same_path(path, p) for p in S.cfg.get("mixer_recent") or []):
         return True
     path = os.path.normcase(os.path.abspath(path))
-    roots = [cc.PREVIEW_DIR_3D] + [w["dir"] for w in S.works]
+    roots = [progress_state.preview_dir()] + [w["dir"] for w in S.works]
     return any(path.startswith(os.path.normcase(os.path.abspath(r)) + os.sep) for r in roots if r)
 
 
@@ -1527,6 +1538,8 @@ def _ready(gen=True, make3d=False, preset3d=None, engine=None):
 
 
 def _enqueue(kind, w, **kw):
+    if S.job == "move":
+        raise RpcError("正在搬移作品，等它結束再試")
     if not S.enqueue(kind, w, **kw):
         raise RpcError("這個作品已經在佇列裡")
 
@@ -2615,12 +2628,13 @@ class SideTab:
         threading.Thread(target=self._read, daemon=True).start()
 
     def _read(self):
-        for line in self.proc.stdout:
+        proc = self.proc
+        for line in proc.stdout:
             line = line.strip()
             if line.startswith("http://127.0.0.1:"):
                 self.url, self.why = line, ""
                 S.log(f"{self.label}分頁：{line}")
-        if not self.url:
+        if not self.url and proc is self.proc:  # 搬移作品時會重新啟動, 舊行程的不算
             self.why = f"{self.label}的服務沒有啟動成功"
 
     def info(self):
@@ -2629,6 +2643,10 @@ class SideTab:
     def stop(self):
         if self.proc and self.proc.poll() is None:
             self.proc.terminate()
+            try:
+                self.proc.wait(5)
+            except subprocess.TimeoutExpired:
+                pass
 
 
 TABS = {"direct": SideTab("直接捏塑", cc.DIRECT_MAIN), "image": SideTab("圖片 → 3D", cc.IMAGE_MAIN)}
@@ -2643,60 +2661,208 @@ def get_side_tab(tab: str) -> dict:
     return t.info()
 
 
-# ---------------------------------------------------------------- 儲存位置: 使用者只選一個資料夾, 三個工具各用裡面的一個子資料夾
+# ---------------------------------------------------------------- 儲存位置 = 一個作品庫: 三個工具的作品各一個子資料夾,
+# 作品清單、預覽圖、快取在「系統資料」(imgto3d/core/datadir.py)。換資料夾 = 換作品庫
 STORAGE_SUBS = (("ai", "AI生圖", "超精緻 3D、AI 生圖"), ("direct", "直接捏塑", "直接捏塑"), ("image", "圖片轉3D", "圖片 → 3D"))
+WORK_DIRS = [s for _, s, _ in STORAGE_SUBS]
+LIB_DIRS = WORK_DIRS + [datadir.SUB]
+SIDE_DIRS = {"direct": "chibi3d_direct", "image": "img2print"}  # 另外兩個工具在 %APPDATA% 的設定資料夾
+APPDATA = os.environ.get("APPDATA", os.path.expanduser("~"))
 
-
-def _set_side_out(key, path) -> None:
-    """改另一個工具的輸出資料夾。它的服務把設定放在記憶體, 要透過 /api/settings 改才不會被蓋回去;
-    剛啟動時服務可能還沒好, 等一下"""
-    tab = TABS[key]
-    for _ in range(50):
-        if tab.url:
-            break
-        time.sleep(0.2)
-    else:
-        raise RpcError(f"{tab.label}還沒啟動好，等幾秒再按一次確定")
-    req = urllib.request.Request(urllib.parse.urljoin(tab.url, "/api/settings"), json.dumps({"out": path}).encode("utf-8"),
-                                 {"Content-Type": "application/json"})
-    try:
-        with urllib.request.urlopen(req, timeout=10) as r:
-            r.read()
-    except OSError as e:
-        raise RpcError(f"{tab.label}的儲存位置沒有存成功：{e}") from None
+# 換位置在背景執行; 網頁每半秒問 storage_job()
+_move = {"running": False, "pct": 0, "msg": "", "error": "", "done": ""}
 
 
 @app.expose
 def get_storage() -> dict:
-    """儲存位置 => {path, set, default, exists, recent, subs: [{sub, name}]}; set = 使用者設定過"""
+    """儲存位置 => {path, set, missing, default, exists, recent, subs: [{sub, name}], items, bytes}
+    set = 設定過而且資料夾還在; missing = 設定過但找不到 (外接硬碟沒接、被刪掉)"""
     root = S.cfg.get("storage_root") or ""
     path = root or S.cfg.get("out") or cc.DEFAULT_OUT  # 舊版只設過 AI 生圖的輸出資料夾: 拿來當建議值
-    return {"path": path, "set": bool(root), "default": cc.DEFAULT_OUT, "exists": os.path.isdir(path),
-            "recent": S.cfg.get("storage_recent") or [], "subs": [{"sub": s, "name": n} for _, s, n in STORAGE_SUBS]}
+    ok = bool(root) and os.path.isdir(root)
+    return {"path": path, "set": ok, "missing": bool(root) and not ok, "default": cc.DEFAULT_OUT, "exists": os.path.isdir(path),
+            "recent": S.cfg.get("storage_recent") or [],
+            "subs": [{"sub": s, "name": n} for _, s, n in STORAGE_SUBS] + [{"sub": datadir.SUB, "name": "作品清單、預覽圖、快取（不要刪）"}],
+            "items": storage_move.summary(root, WORK_DIRS)["items"] if ok else 0,
+            "bytes": storage_move.summary(root, LIB_DIRS)["bytes"] if ok else 0}
 
 
-@app.expose
-def set_storage(path: str) -> None:
-    """設定儲存位置: 建好三個子資料夾, 並讓三個工具都改用它"""
+def _prepare_storage(path) -> str:
+    """檢查資料夾能寫入 => 整理過的路徑"""
     root = os.path.normpath(path.strip()) if path.strip() else ""
     if not os.path.isabs(root):
         raise RpcError("請選擇一個資料夾")
     try:
-        for _, sub, _ in STORAGE_SUBS:
+        for sub in LIB_DIRS:
             d = os.path.join(root, sub)
             os.makedirs(d, exist_ok=True)
             with tempfile.TemporaryFile(dir=d):  # 確認真的能寫入
                 pass
     except OSError as e:
         raise RpcError(f"不能存到這個資料夾，請換一個：\n{root}（{e.strerror or e}）") from None
-    for key, sub, _ in STORAGE_SUBS:
-        if key != "ai":
-            _set_side_out(key, os.path.join(root, sub))
+    return root
+
+
+def _side_busy(key) -> bool:
+    """另外兩個工具正在工作 (剛開程式時它們還在啟動: 先等一下)"""
+    tab = TABS[key]
+    for _ in range(50):
+        if tab.url or not tab.why.endswith("…"):
+            break
+        time.sleep(0.2)
+    if not tab.url:
+        return False  # 沒有啟動成功, 不會有工作
+    try:
+        with urllib.request.urlopen(urllib.parse.urljoin(tab.url, "/api/state"), timeout=10) as r:
+            return bool(json.load(r).get("job"))
+    except (OSError, ValueError):
+        return False
+
+
+@app.expose
+def set_storage(path: str, mode: str = "switch") -> None:
+    """換儲存位置 (背景執行, 進度問 storage_job): "switch" = 開那個資料夾的作品庫, 現在的留在原處;
+    "move" / "copy" = 把現在的作品庫整個搬 / 複製過去"""
+    if mode not in ("switch", "move", "copy"):
+        raise RpcError(f"沒有這個方式：{mode}")
+    old = S.cfg.get("storage_root") or ""
+    if mode != "switch" and not os.path.isdir(old):
+        raise RpcError("現在的儲存位置不存在，只能切換，不能搬移")
+    for key in SIDE_DIRS:
+        if _side_busy(key):
+            raise RpcError(f"「{TABS[key].label}」正在工作，等它結束再換")
     with S.lock:
-        S.cfg["storage_recent"] = list(dict.fromkeys(
-            p for p in [root, S.cfg.get("storage_root"), *(S.cfg.get("storage_recent") or [])] if p))[:8]
-        S.cfg["storage_root"] = root
-    S.set_settings({"out": os.path.join(root, STORAGE_SUBS[0][1])})
+        if S.job or S.current or S.queue or S.cloud_job or S.cloud_current or S.cloud_queue:
+            raise RpcError("還有作品正在產生或轉換，等全部做完再換")
+        S.job = "move"  # 擋住新工作和存檔; 視窗關掉時服務也會等做完才結束
+    try:
+        new = _prepare_storage(path)
+        items = [] if mode == "switch" else storage_move.plan(old, new, LIB_DIRS, mode)
+    except storage_move.MoveError as e:
+        S.job = None
+        raise RpcError(str(e)) from None
+    except Exception:
+        S.job = None
+        raise
+    _move.update(running=True, pct=0, msg="準備中…", error="", done="")
+    threading.Thread(target=_run_move, args=(old, new, items, mode), daemon=True).start()
+
+
+def _run_move(old, new, items, mode):
+    word = {"copy": "複製", "move": "搬移", "switch": "切換"}[mode]
+    S.log(f"{word}儲存位置：{old or '（還沒設定）'} → {new}" + (f"（{len(items)} 個項目）" if items else ""))
+    bad, left = [], []
+    try:
+        total = max(1, storage_move.summary(old, LIB_DIRS)["bytes"]) if items else 1
+        done = [0]
+
+        def tick(n):
+            done[0] += n
+            _move.update(pct=min(90, round(done[0] / total * 90)), msg=f"{word}檔案… {done[0] / 1e6:,.0f} / {total / 1e6:,.0f} MB")
+
+        # 另外兩個服務把清單放在記憶體: 先停掉, 換好再開
+        for key in SIDE_DIRS:
+            TABS[key].stop()
+        try:
+            if items:
+                _move["msg"] = f"{word}檔案…"
+                remains = storage_move.transfer(items, mode, tick)
+                _move.update(pct=92, msg="更新作品清單和預覽圖的路徑…")
+                link = storage_move.Relinker(old, new, LIB_DIRS, items, os.path.join(new, datadir.SUB, "previews"))
+                bad = link.run(items, [os.path.join(APPDATA, d, "config.json") for d in SIDE_DIRS.values()])
+                S.cfg["mixer_recent"] = link.obj(S.cfg.get("mixer_recent") or [])
+            _use_storage(new)
+            if not old:
+                bad += _adopt_legacy()
+            S.load_works()
+            if items and mode == "move":
+                if remains:
+                    _move.update(pct=97, msg="刪除舊檔…")
+                    left = storage_move.remove_sources(items)
+                storage_move.remove_empty(old, LIB_DIRS)
+        finally:
+            _move["msg"] = "重新啟動其他分頁…"
+            for key in SIDE_DIRS:
+                TABS[key].url = None
+                TABS[key].start()
+            for _ in range(50):
+                if all(TABS[k].url for k in SIDE_DIRS):
+                    break
+                time.sleep(0.2)
+        for p, why in bad:
+            S.log(f"⚠ 路徑沒有更新：{p}（{why}）")
+        for p in left:
+            S.log(f"⚠ 舊檔刪不掉：{p}")
+        note = (f"\n⚠ 有 {len(bad)} 個紀錄檔沒有更新成功，詳情在執行日誌。" if bad else "") \
+            + (f"\n⚠ 有 {len(left)} 個舊檔刪不掉（可能正在使用），要自己刪，詳情在執行日誌。" if left else "")
+        _move.update(pct=100, msg="", done=f"{word}完成。"
+                     + ("\n舊資料夾保留著，現在開的是新的那一份。" if mode == "copy" else "") + note)
+        S.log(f"{word}儲存位置完成")
+    except Exception as e:  # 一定要讓網頁知道結束了
+        _move["error"] = str(e) if isinstance(e, storage_move.MoveError) else f"{word}失敗：{type(e).__name__}: {e}"
+        S.log(f"✗ {_move['error']}")
+    finally:
+        S.job = None
+        _move["running"] = False
+
+
+def _use_storage(root) -> None:
+    """三個工具都改用這個作品庫 (另外兩個工具的設定檔只能在它們的服務停著時改)"""
+    old = S.cfg.get("storage_root")
+    S.cfg["storage_recent"] = list(dict.fromkeys(p for p in [root, old, *(S.cfg.get("storage_recent") or [])] if p))[:8]
+    S.cfg["storage_root"] = root
+    datadir.set_root(root)
+    for key, sub, _ in STORAGE_SUBS:
+        out = os.path.join(root, sub)
+        if key == "ai":
+            S.set_settings({"out": out})
+            continue
+        p = os.path.join(APPDATA, SIDE_DIRS[key], "config.json")
+        cfg = {}
+        if os.path.isfile(p):
+            with open(p, encoding="utf-8-sig") as f:
+                cfg = json.load(f)
+        _write_json(p, dict(cfg, out=out))
+
+
+def _write_json(p, data) -> None:
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=1)
+    os.replace(p + ".tmp", p)
+
+
+def _adopt_legacy() -> list:
+    """以前清單在 %APPDATA%、預覽圖在 %LOCALAPPDATA%: 收進作品庫 (已經收過就沒事)。另外兩個服務要停著"""
+    root = S.cfg.get("storage_root") or ""
+    if not os.path.isdir(root):
+        return []
+    img, local = os.path.join(APPDATA, "img2print"), os.path.join(os.environ.get("LOCALAPPDATA", ""), "img2print")
+    data, cfg_file = os.path.join(root, datadir.SUB), os.path.join(img, "config.json")
+    try:
+        with open(cfg_file, encoding="utf-8-sig") as f:
+            cfg = json.load(f)
+        if "images" in cfg:  # 圖片清單以前在設定檔裡
+            images, lst = cfg.pop("images"), os.path.join(data, "image_list.json")
+            if not os.path.exists(lst):
+                _write_json(lst, images)
+            _write_json(cfg_file, cfg)
+    except (OSError, ValueError):
+        pass
+    bad = storage_move.adopt_legacy(root, LIB_DIRS, data, [
+        (os.path.join(cc.CFG_DIR, "works.json"), "works.json"),
+        (os.path.join(APPDATA, "chibi3d_direct", "works.json"), "direct_works.json"),
+        (os.path.join(img, "results.json"), "image_results.json"),
+        (os.path.join(local, "previews"), "previews"), (os.path.join(local, "uploads"), "uploads")], [cfg_file])
+    for p, why in bad:
+        S.log(f"⚠ 收進作品庫時路徑沒有更新：{p}（{why}）")
+    return bad
+
+
+@app.expose
+def storage_job() -> dict:
+    """換儲存位置的進度 => {running, pct, msg, error, done}"""
+    return dict(_move)
 
 
 @app.expose
@@ -2737,6 +2903,8 @@ def main():
     clean_old_logs()
     S.log(f"{cc.APP_NAME} {cc.VERSION} 啟動")
     threading.Thread(target=S.check_update, daemon=True).start()
+    _adopt_legacy()  # 上一版已經選過儲存位置, 但清單、預覽圖還在 AppData
+    S.load_works()
     for tab in TABS.values():
         tab.start()
     if print_url:

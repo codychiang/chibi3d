@@ -29,11 +29,12 @@ CORE_DIR = os.path.normpath(os.path.join(HERE, "..", "core"))
 # 共用的環境 / 設定 / 預估函式 (core/app_common.py)
 sys.path.insert(0, CORE_DIR)
 import app_common as core  # noqa: E402
+import datadir  # noqa: E402
 import progress_state  # noqa: E402  圖片旁邊的轉換進度狀態檔
 
 NO_WINDOW = core.NO_WINDOW
-UPLOAD_DIR = os.path.join(os.environ.get("LOCALAPPDATA", HERE), "img2print", "uploads")
-PREVIEW_DIR = os.path.join(os.environ.get("LOCALAPPDATA", HERE), "img2print", "previews")
+UPLOAD_DIR = datadir.path("uploads", os.path.join(os.environ.get("LOCALAPPDATA", HERE), "img2print", "uploads"))
+PREVIEW_DIR = progress_state.preview_dir()
 IMG_EXTS = (".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff")
 
 

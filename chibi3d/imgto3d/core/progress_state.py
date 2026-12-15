@@ -17,6 +17,8 @@ import json
 import os
 import time
 
+import datadir
+
 SUFFIX = ".imgTo3d.json"
 STAGE_NAMES = {"nobg": "去背", "shape": "形狀", "paint": "AI 貼圖", "trellis": "TRELLIS 雲端模型"}
 STAGE_ORDER = ["nobg", "shape", "paint", "trellis"]
@@ -24,7 +26,7 @@ STAGE_ORDER = ["nobg", "shape", "paint", "trellis"]
 
 def preview_dir():
     import tempfile
-    return os.path.join(os.environ.get("LOCALAPPDATA", tempfile.gettempdir()), "img2print", "previews")
+    return datadir.path("previews", os.path.join(os.environ.get("LOCALAPPDATA", tempfile.gettempdir()), "img2print", "previews"))
 
 
 def name_key(image):
