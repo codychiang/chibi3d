@@ -29,7 +29,10 @@ let centerTab = "img";       // "img" = 圖片 / "3d" = 360° 3D 模型
 let viewMode = "full";       // "full" / "ams" / "wire"
 let showBase = true;
 let cloudStyle = "scale";
+const ENGINE_KEY = "chibi3d.engine2d";
 let cloudEngine = "antigravity";
+try { cloudEngine = localStorage.getItem(ENGINE_KEY) || cloudEngine; } catch (e) { /* 無痕模式 */ }
+let autoEngine = false;  // 目前的引擎是程式代選的 (想用的不能用): 狀況變了要重選, 也不要記成使用者的選擇
 let preset3d = "ultra";
 let restyle2d = false;
 
@@ -376,7 +379,7 @@ $("restyleCards").querySelectorAll(".card").forEach((c) => {
   c.onclick = () => {
     restyle2d = c.dataset.restyle === "1";
     $("restyleCards").querySelectorAll(".card").forEach((x) => x.classList.toggle("sel", x === c));
-    if (restyle2d && cloudEngine === "flux-hf") cloudEngine = "nano-banana";
+    if (restyle2d && cloudEngine === "flux-hf") { cloudEngine = "nano-banana"; autoEngine = false; }
     renderRightOptions();
     updateModeUI();
   };
@@ -1159,12 +1162,14 @@ function renderRightOptions() {
   // 不是由 Antigravity 啟動 → Antigravity 精繪不能用: 卡片停用，已選的話自動改選其他可用引擎
   const agOff = (e) => e && e.provider === "antigravity" && !S.antigravity_connected;
   const curEng = (S.cloud_engines || []).find((x) => x.key === cloudEngine);
-  if (agOff(curEng)) {
+  if (!curEng || agOff(curEng) || autoEngine) {
     const others = (S.cloud_engines || []).filter((e) => !agOff(e));
-    const ready = others.find((e) => (e.provider === "local" && S.env && S.env.ok)
-      || (e.provider === "gemini" && S.gemini_key_set) || (e.provider === "hf" && S.hf_token_set));
-    const pick = ready || others.find((e) => e.provider === "local") || others[0];
-    if (pick) cloudEngine = pick.key;
+    // 剛啟動時本機環境還在檢查 (要幾秒): 先當成可以用, 不然會跳去選雲端的; 檢查完真的不能用再換
+    const localOk = !!S.env && (S.env.ok || S.env.busy);
+    const pick = others.find((e) => (e.provider === "local" && localOk)
+      || (e.provider === "gemini" && S.gemini_key_set) || (e.provider === "hf" && S.hf_token_set))
+      || others.find((e) => e.provider === "local") || others[0];
+    if (pick) { cloudEngine = pick.key; autoEngine = true; }
   }
   const engInfo = (S.cloud_engines || []).find((x) => x.key === cloudEngine) || (S.cloud_engines || [])[0];
   const isEngineReady = (e) => {
@@ -1219,7 +1224,12 @@ function renderRightOptions() {
         div.title = "目前不是由 Antigravity 啟動，無法使用 Antigravity 精繪";
         div.onclick = () => toast("⚠ 目前不是由 Antigravity 啟動，無法使用 Antigravity 精繪：請在 Antigravity 說「幫我開 Chibi3D」，或用下方「📋 複製 Prompt」橋接", 5200);
       } else if (!disabled) {
-        div.onclick = () => { cloudEngine = e.key; renderRightOptions(); };
+        div.onclick = () => {
+          cloudEngine = e.key;
+          autoEngine = false;
+          try { localStorage.setItem(ENGINE_KEY, e.key); } catch (x) { /* 無痕模式 */ }
+          renderRightOptions();
+        };
       }
       box.appendChild(div);
     }
