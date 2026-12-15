@@ -588,7 +588,7 @@ class Handler(BaseHTTPRequestHandler):
         if p == "/api/open":
             path = b.get("path", "")
             if path and os.path.exists(path):
-                os.startfile(path if os.path.isdir(path) else os.path.dirname(path))
+                core.open_folder_focused(path)
             return self._json({"ok": True})
         if p == "/api/quit":
             threading.Thread(target=lambda: (time.sleep(0.3), os._exit(0)), daemon=True).start()

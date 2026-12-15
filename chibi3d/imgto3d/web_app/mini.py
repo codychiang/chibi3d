@@ -7,6 +7,7 @@
 點一下 = 叫回主視窗; 右上角 × = 先隱藏 (下次縮小再出現)。
 """
 import json
+import os
 import sys
 import threading
 import tkinter as tk
@@ -14,6 +15,7 @@ import urllib.request
 
 BASE = sys.argv[1].rstrip("/") if len(sys.argv) > 1 else "http://127.0.0.1:8000"
 MAIN_TITLE = "Img2Print Studio"  # 主視窗 (Edge App 模式) 的標題開頭, 用來找視窗叫回來
+POS_FILE = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "img2print", "mini_pos.json")
 
 BG, PANEL, LINE, TEXT, MUTED = "#0f172a", "#1e293b", "#334155", "#e2e8f0", "#94a3b8"
 GREEN, AMBER, RED = "#34d399", "#fbbf24", "#f87171"
@@ -36,6 +38,50 @@ def work_area():
         except Exception:
             pass
     return None
+
+
+def virtual_bounds():
+    if ctypes:
+        try:
+            u32 = ctypes.windll.user32
+            vx, vy = u32.GetSystemMetrics(76), u32.GetSystemMetrics(77)
+            vw, vh = u32.GetSystemMetrics(78), u32.GetSystemMetrics(79)
+            if vw > 0 and vh > 0:
+                return vx, vy, vx + vw, vy + vh
+        except Exception:
+            pass
+    wa = work_area()
+    return wa if wa else (0, 0, 1920, 1080)
+
+
+def load_saved_pos():
+    try:
+        with open(POS_FILE, encoding="utf-8") as f:
+            d = json.load(f)
+        if isinstance(d, dict) and isinstance(d.get("x"), int) and isinstance(d.get("y"), int):
+            return d["x"], d["y"]
+    except Exception:
+        pass
+    return None
+
+
+def save_pos(x: int, y: int):
+    try:
+        os.makedirs(os.path.dirname(POS_FILE), exist_ok=True)
+        tmp = POS_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"x": int(x), "y": int(y)}, f)
+        os.replace(tmp, POS_FILE)
+    except OSError:
+        pass
+
+
+def clear_saved_pos():
+    try:
+        if os.path.isfile(POS_FILE):
+            os.remove(POS_FILE)
+    except OSError:
+        pass
 
 
 def restore_main():
@@ -86,32 +132,89 @@ class Mini(tk.Tk):
         self.w, self.h = int(420 * s), int(74 * s)
         self.cv = tk.Canvas(self, width=self.w - 2, height=self.h - 2, bg=BG, highlightthickness=0, cursor="hand2")
         self.cv.pack(padx=1, pady=1)  # 外面 1px 的 LINE 色當邊框
-        self.cv.bind("<Button-1>", self.on_click)
+        self.cv.bind("<ButtonPress-1>", self.on_press)
+        self.cv.bind("<B1-Motion>", self.on_drag)
+        self.cv.bind("<ButtonRelease-1>", self.on_release)
+        self.cv.bind("<Button-3>", self.on_right_click)
         self.f_title = ("Microsoft JhengHei UI", 10, "bold")
         self.f_small = ("Microsoft JhengHei UI", 9)
         self.fails = 0
         self.shown = False
         self.data = None
-        self.place_corner()
+        self._drag = None
+        self.place_window()
         self.poll()
 
-    def place_corner(self):
+    def _default_corner(self):
         wa = work_area()
         m = int(14 * self.sf)
         if wa:
-            x, y = wa[2] - self.w - m, wa[3] - self.h - m
+            return wa[2] - self.w - m, wa[3] - self.h - m
+        return self.winfo_screenwidth() - self.w - m, self.winfo_screenheight() - self.h - int(60 * self.sf)
+
+    def _clamp_pos(self, x: int, y: int):
+        vx0, vy0, vx1, vy1 = virtual_bounds()
+        pad = int(28 * self.sf)
+        x = max(vx0 - self.w + pad, min(x, vx1 - pad))
+        y = max(vy0, min(y, vy1 - pad))
+        return int(x), int(y)
+
+    def place_window(self):
+        pos = load_saved_pos()
+        if pos is not None:
+            x, y = self._clamp_pos(pos[0], pos[1])
         else:
-            x, y = self.winfo_screenwidth() - self.w - m, self.winfo_screenheight() - self.h - int(60 * self.sf)
+            x, y = self._default_corner()
         self.geometry(f"{self.w}x{self.h}+{x}+{y}")
 
-    def on_click(self, e):
+    def on_press(self, e):
+        self._drag = {
+            "sx": e.x_root, "sy": e.y_root,
+            "wx": self.winfo_x(), "wy": self.winfo_y(),
+            "lx": e.x, "ly": e.y, "moved": False,
+        }
+
+    def on_drag(self, e):
+        if not self._drag:
+            return
+        dx, dy = e.x_root - self._drag["sx"], e.y_root - self._drag["sy"]
+        if not self._drag["moved"] and (abs(dx) > 4 or abs(dy) > 4):
+            self._drag["moved"] = True
+            self.cv.configure(cursor="fleur")
+        if self._drag["moved"]:
+            nx, ny = self._clamp_pos(self._drag["wx"] + dx, self._drag["wy"] + dy)
+            self.geometry(f"{self.w}x{self.h}+{nx}+{ny}")
+
+    def on_release(self, e):
+        d = self._drag
+        self._drag = None
+        self.cv.configure(cursor="hand2")
+        if not d:
+            return
+        if d["moved"]:
+            save_pos(self.winfo_x(), self.winfo_y())
+            return
         s = self.sf
-        if e.x > self.w - 30 * s and e.y < 26 * s:  # 右上角 ×: 先隱藏
+        if d["lx"] > self.w - 30 * s and d["ly"] < 26 * s:  # 右上角 ×: 先隱藏
             threading.Thread(target=lambda: self._try(api, "/api/mini_dismiss", {}), daemon=True).start()
             self.withdraw()
             self.shown = False
             return
         restore_main()
+
+    def on_right_click(self, e):
+        menu = tk.Menu(self, tearoff=0)
+        menu.add_command(label="🗔 回到主視窗", command=restore_main)
+        menu.add_command(label="↘ 重設回右下角預設位置", command=lambda: (clear_saved_pos(), self.place_window()))
+        menu.add_separator()
+        menu.add_command(label="✕ 暫時隱藏小窗", command=lambda: (
+            threading.Thread(target=lambda: self._try(api, "/api/mini_dismiss", {}), daemon=True).start(),
+            self.withdraw(), setattr(self, "shown", False)
+        ))
+        try:
+            menu.tk_popup(e.x_root, e.y_root)
+        finally:
+            menu.grab_release()
 
     @staticmethod
     def _try(fn, *a):
@@ -142,7 +245,7 @@ class Mini(tk.Tk):
             return
         self.draw(d)
         if not self.shown:
-            self.place_corner()  # 解析度 / 工作列位置可能變了
+            self.place_window()
             self.deiconify()
             self.attributes("-topmost", True)
             self.shown = True
@@ -170,8 +273,11 @@ class Mini(tk.Tk):
         # 第 2、3 行: 正在做什麼 / 運作中還是卡住
         c.create_text(pad, int(47 * s), anchor="w", fill=TEXT, font=self.f_small,
                       text=self.fit(d.get("detail") or "", w - pad * 2, self.f_small))
+        act_str = d.get("act") or "點一下回到主視窗"
+        if "拖曳" not in act_str:
+            act_str = f"{act_str}  ·  按住可拖曳移動"
         c.create_text(pad, int(63 * s), anchor="w", fill=AMBER if d.get("warn") else MUTED, font=self.f_small,
-                      text=self.fit(d.get("act") or "點一下回到主視窗", w - pad * 2, self.f_small))
+                      text=self.fit(act_str, w - pad * 2, self.f_small))
 
     def fit(self, text, width, font):
         """太長就截斷加「…」"""

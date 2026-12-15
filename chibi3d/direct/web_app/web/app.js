@@ -37,9 +37,9 @@ const camera = new THREE.PerspectiveCamera(32, 1, 1, 5000);
 camera.position.set(0, 60, 260);
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true; controls.dampingFactor = 0.08; controls.target.set(0, 40, 0);
-scene.add(new THREE.HemisphereLight(0xffffff, 0x2a3550, 1.6));
-const key = new THREE.DirectionalLight(0xffffff, 1.7); key.position.set(150, 260, 200); scene.add(key);
-const fill = new THREE.DirectionalLight(0xbcd4ff, 0.6); fill.position.set(-200, 120, -150); scene.add(fill);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x8a95ad, 0.58));
+const key = new THREE.DirectionalLight(0xffffff, 0.58); key.position.set(150, 240, 220); scene.add(key);
+const fill = new THREE.DirectionalLight(0xffffff, 0.24); fill.position.set(-200, 120, -150); scene.add(fill);
 
 let bed = null;
 function buildBed(size) {
@@ -96,6 +96,21 @@ function placeShadow(box) {
 }
 const rim = new THREE.DirectionalLight(0xffe0f0, 0.8); rim.position.set(-120, 160, -220); scene.add(rim);
 
+const srgbToLinear = (c) => (c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
+function convertGeoColorsToLinear(geo) {
+  const col = geo.attributes.color;
+  if (!col || col.userData?._linearFixed) return;
+  const n = col.count, itemSize = col.itemSize || 3, out = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) {
+    out[i * 3] = srgbToLinear(col.getX(i));
+    out[i * 3 + 1] = srgbToLinear(col.getY(i));
+    out[i * 3 + 2] = srgbToLinear(itemSize >= 3 ? col.getZ(i) : 0);
+  }
+  const attr = new THREE.BufferAttribute(out, 3);
+  attr.userData = { _linearFixed: true };
+  geo.setAttribute("color", attr);
+}
+
 const loader = new GLTFLoader();
 function setEmpty(title, sub, loading = false) {
   const el = $("empty");
@@ -127,6 +142,7 @@ function showModel(w) {
     g.scene.traverse((o) => {
       if (!o.isMesh) return;
       if (!o.geometry.attributes.normal) o.geometry.computeVertexNormals();
+      convertGeoColorsToLinear(o.geometry);
       // 搪膠公仔的質感: 微亮的透明漆
       model.add(new THREE.Mesh(o.geometry, new THREE.MeshPhysicalMaterial({
         vertexColors: true, roughness: 0.5, clearcoat: 0.55, clearcoatRoughness: 0.35, sheen: 0.2 })));

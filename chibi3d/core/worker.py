@@ -21,6 +21,7 @@ imgTo3d 的 img2print.py 印的是同一套 (STEP 寫成 PROGRESS), 所以 run_w
 import json
 import os
 import subprocess
+import threading
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -30,8 +31,13 @@ NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 # ================================================================ 子程序這邊 (AI 程式)
+_SAY_LOCK = threading.Lock()
+
+
 def _say(line):
-    print(line, flush=True)  # 一定要 flush, 不然主程式要等很久才讀得到
+    with _SAY_LOCK:  # 背景執行緒 (讀模型 / 心跳) 也會回報: 一行一次寫完, 不會兩行黏在一起
+        sys.stdout.write(f"{line}\n")
+        sys.stdout.flush()  # 一定要 flush, 不然主程式要等很久才讀得到
 
 
 def report_step(i, total, msg):

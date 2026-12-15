@@ -10,6 +10,7 @@ Chibi3D Studio — 用文字描述或隨機產生 Q 版角色, 再轉成 3D 列�
       ../core/chibi_gen.py              文字 -> Q 版概念圖 (含適合度評分)
       ../../imgTo3d/core/img2print.py   概念圖 -> STL / 3MF (直接用 imgTo3d 的核心)
 """
+import base64
 import glob
 import json
 import os
@@ -37,18 +38,39 @@ from webrpc import RpcError  # noqa: E402
 
 NO_WINDOW = cc.NO_WINDOW
 WORK_KEYS = ("id", "name", "dir", "desc", "subject", "style", "created", "images", "chosen", "gen", "preset3d", "base", "fav",
-             "src3d")
+             "src3d", "runs", "view3d", "bases", "mixes", "edits3d")
+RUN_KIND_NAME = {"gen2d": "生圖", "prep": "整理概念圖", "3d": "轉 3D", "base": "底座 / 掛環", "import": "匯入圖片",
+                 "mix": "混色調色盤", "recolor": "3D 編輯（換色 / 塗色）"}
 WORK_DIR_RE = re.compile(r"^\d{8}-\d{6}_[a-z0-9_]+$")  # 本程式建立的作品資料夾 (刪除檔案前檢查)
 LOG_DIR = os.path.join(cc.LOCAL_DIR, "logs")  # 每天一個日誌檔, 留 14 天
 REPORT_DIR = os.path.join(cc.LOCAL_DIR, "reports")
 
 
 def redact(text):
-    """問題回報不帶個人資料: 使用者目錄換成 %USERPROFILE%, Hugging Face token 遮掉"""
+    """問題回報不帶個人資料: 使用者目錄換成 %USERPROFILE%, Hugging Face / Gemini 金鑰遮掉"""
     home = os.path.expanduser("~")
     for h in {home, home.replace("\\", "/"), home.lower()}:
         text = text.replace(h, "%USERPROFILE%")
-    return re.sub(r"hf_[A-Za-z0-9]{8,}", "hf_***", text)
+    text = re.sub(r"hf_[A-Za-z0-9]{8,}", "hf_***", text)
+    return re.sub(r"AIza[A-Za-z0-9_-]{16,}", "AIza***", text)
+
+
+def has_gemini_key():
+    """本機設定檔或環境變數是否已有 Google Gemini API Key"""
+    if os.path.isfile(cc.GEMINI_KEY_FILE):
+        try:
+            with open(cc.GEMINI_KEY_FILE, encoding="utf-8") as f:
+                if f.read().strip():
+                    return True
+        except OSError:
+            pass
+    return bool((os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or "").strip())
+
+
+def antigravity_connected():
+    """目前行程是否由 Antigravity 啟動並具備官方 ConversationService 連線資訊"""
+    return bool((os.environ.get("ANTIGRAVITY_LS_ADDRESS") or "").strip()
+                and (os.environ.get("ANTIGRAVITY_CSRF_TOKEN") or "").strip())
 
 
 def hf_token_path(venv):
@@ -71,6 +93,14 @@ def ts_name():
     return time.strftime("%Y%m%d-%H%M%S")
 
 
+def _dict_field(w, key):
+    """作品裡的 dict 欄位 (沒有或壞掉就建一個新的放回去)。注意: 不能寫 (w.setdefault(k, {}) or {}) — 空 dict 是 False, 會寫到丟掉的那個"""
+    v = w.get(key)
+    if not isinstance(v, dict):
+        v = w[key] = {}
+    return v
+
+
 class Studio:
     """全部狀態 (介面每秒輪詢 /api/state 取得)"""
 
@@ -80,11 +110,20 @@ class Studio:
         self.log_lines = []
         self.env = {"ok": False, "label": "尚未檢查", "busy": False, "venv": self.cfg.get("venv", ""),
                     "gpu": None, "torch": None, "cuda": False}
-        self.job = None  # None / "run" (佇列在跑) / "install"
+        self.job = None  # None / "run" (本機 GPU 佇列在跑) / "install"
         self.proc = None
         self.current = None
-        self.queue = []  # 等待中的工作: {"kind": "gen"/"3d", "wid", "then3d", "restart"}
+        self.queue = []  # 本機 GPU/3D 工作佇列: {"kind": "gen"/"3d"/"base", "wid", ...}
         self.worker = None
+        # 獨立雲端精繪通道: 不佔本機顯示卡，轉 3D 時可同時在雲端畫新圖！畫完若勾了 then3d 再自動排入 3D 佇列
+        self.cloud_job = None
+        self.cloud_proc = None
+        self.cloud_current = None
+        self.cloud_queue = []
+        self.cloud_worker = None
+        # 這一批佇列的進度 (兩條軌合計): 全部閒著時排入第一個就從 0 重新算; 每做完一個 done + 1
+        self.batch_total = 0
+        self.batch_done = 0
         self.last_ping = time.time()
         self.base_url = ""
         self.hidden = False  # 主視窗縮小 -> 右下角小進度條
@@ -123,7 +162,7 @@ class Studio:
         return {
             "model": p.get("model", "sd-turbo"), "steps": p.get("steps", {}), "size": p.get("size", 512),
             "count": p.get("count", 4), "style": p.get("style", "toy"), "device": p.get("device", "auto"),
-            "preset3d": p.get("preset3d", "fine"), "height": p.get("height", 60.0), "colors": p.get("colors", 6),
+            "preset3d": p.get("preset3d", "fine"), "height": p.get("height", 60.0), "colors": p.get("colors", 16), "mix": bool(p.get("mix", True)),  # 預設 16 色 + 混色 (P3C 用少數線材混出)
             "auto_pick": p.get("auto_pick", True), "batch": p.get("batch", 3),
             "infill": p.get("infill", 15), "material": p.get("material", "PLA"), "price": p.get("price", 600),
             "strength": p.get("strength", 0.55),
@@ -141,7 +180,7 @@ class Studio:
             for k in ("model", "size", "count", "style", "device", "preset3d", "height", "colors",
                       "auto_pick", "batch", "commercial", "region", "infill", "material", "price", "strength",
                       "base_shape", "base_height", "theme", "loop", "head", "printable", "clean3d", "animal",
-                  "trellis_ok"):
+                  "trellis_ok", "mix"):
                 if k in s:
                     p[k] = s[k]
             if "steps" in s:  # 每個模型各自記住步數
@@ -160,10 +199,12 @@ class Studio:
         s = self.settings()
         return licensing.allowed(key, s["region"], s["commercial"])
 
-    def check_licenses(self, gen=True, make3d=True):
+    def check_licenses(self, gen=True, make3d=True, preset3d=None, engine=None):
         """要用的模型都符合授權 -> None, 否則回傳原因"""
         s = self.settings()
-        keys = ([s["model"]] if gen else []) + ([licensing.PRESET_COMPONENT[s["preset3d"]]] if make3d else [])
+        p3 = preset3d if preset3d in cc.PRESETS_3D else s["preset3d"]
+        keys = ([s["model"]] if gen else []) + ([engine] if engine in licensing.COMPONENTS else []) \
+            + ([licensing.PRESET_COMPONENT[p3]] if make3d else [])
         for k in keys:
             ok, why = self.license_ok(k)
             if not ok:
@@ -213,7 +254,7 @@ class Studio:
         i = w.get("chosen")
         return imgs[i]["path"] if isinstance(i, int) and 0 <= i < len(imgs) else None
 
-    def image_3d(self, w):
+    def _image_3d_base(self, w):
         """真正拿去轉 3D 的圖: 選中那張整理過 (prep3d) 就是 *_clean.png, 不然就是原圖"""
         img = self.chosen_image(w)
         s3 = w.get("src3d") or {}
@@ -221,11 +262,96 @@ class Studio:
             return s3["path"]
         return img
 
+    @staticmethod
+    def cloud_copy(path):
+        """雲端 3D 用的輸入圖副本 (xxx_cloud.png): img2print 的輸出、預覽、續跑進度都用輸入檔名命名,
+        換個名字本機和雲端的 3D 結果就能同時存在, 不會互相覆蓋"""
+        b, e = os.path.splitext(path)
+        return f"{b}_cloud{e}"
+
+    def image_3d(self, w, lane=None):
+        """目前檢視中 (或指定 lane) 的 3D 結果是用哪張圖轉的; 底座 / 掛環也讀這張圖的快取"""
+        base = self._image_3d_base(w)
+        lane = lane or w.get("view3d") or "local"
+        paths = w.get("res_paths") or {}
+        if paths.get(lane):
+            return paths[lane]
+        if base and lane == "cloud":
+            return self.cloud_copy(base)
+        return base
+
+    def _lane_of_image(self, w, p):
+        """舊作品: 雲端 TRELLIS 直接用原圖轉, 從產生紀錄判斷這張圖的結果是本機還是雲端做的"""
+        name = os.path.basename(p)
+        for r in reversed(w.get("runs") or []):
+            if r.get("kind") == "3d" and r.get("status") == "done" and (r.get("params") or {}).get("image") == name:
+                return r.get("lane") or "local"
+        return "cloud" if w.get("preset3d") == "trellis" else "local"
+
     def _refresh_result(self, w):
-        """選中那張圖的 3D 結果 (img2print 存在預覽資料夾的 *_result.json)"""
-        p = self.image_3d(w)
-        r = cc.sidecar_result(p) if p else None
-        w["result"] = r if cc.result_usable(r) else None
+        """選中那張圖的 3D 結果 (img2print 存在預覽資料夾的 *_result.json): 本機、雲端各一份, w["result"] = 目前檢視的那份"""
+        base = self._image_3d_base(w)
+        paths = {}
+        if base:
+            if cc.result_usable(cc.sidecar_result(base)):
+                paths[self._lane_of_image(w, base)] = base
+            cp = self.cloud_copy(base)
+            if os.path.isfile(cp) and cc.result_usable(cc.sidecar_result(cp)):
+                paths["cloud"] = cp
+        w["res_paths"] = paths
+        view = w.get("view3d")
+        if view not in paths:
+            view = next((k for k in ("local", "cloud") if k in paths), None)
+        w["view3d"] = view
+        w["result"] = cc.sidecar_result(paths[view]) if view else None
+        w["base"] = (w.get("bases") or {}).get(view) if view else None
+
+    def lane_info(self, w):
+        """每一份 3D (本機 / 雲端) 是用哪個引擎、分幾色做的: {lane: {"preset", "colors"}}
+        (狀態每秒都會問: 結果或紀錄沒變就用上次算的)"""
+        ck = (tuple(sorted((w.get("res_paths") or {}).items())), len(w.get("runs") or []), w.get("preset3d"))
+        cache = self._lane_cache.get(w["id"]) if hasattr(self, "_lane_cache") else None
+        if cache and cache[0] == ck:
+            return cache[1]
+        out = self._lane_info(w)
+        if not hasattr(self, "_lane_cache"):
+            self._lane_cache = {}
+        self._lane_cache[w["id"]] = (ck, out)
+        return out
+
+    def _lane_info(self, w):
+        out = {}
+        for lane in (w.get("res_paths") or {}):
+            run = next((r for r in reversed(w.get("runs") or []) if r.get("kind") == "3d"
+                        and r.get("status") == "done" and (r.get("lane") or "local") == lane), None)
+            preset = run.get("engine") if run else None
+            if preset not in cc.PRESETS_3D:
+                if lane == "cloud":
+                    preset = "trellis"
+                else:
+                    p = w.get("preset3d") if w.get("preset3d") != "trellis" else self.settings()["preset3d"]
+                    preset = p if p in cc.PRESETS_3D and p != "trellis" else "fine"
+            n = (run.get("params") or {}).get("colors") if run else None
+            if n is None:  # 舊紀錄: 看結果實際分了幾色
+                r = cc.sidecar_result(w["res_paths"][lane]) or {}
+                n = len(r.get("palette") or []) or None
+            out[lane] = {"preset": preset, "colors": n}
+        return out
+
+    def _chain_next(self, w, q):
+        """「全部重轉分色數」: 一個作品有本機和雲端兩份時，做完一份接著排下一份"""
+        rest = list(q.get("chain") or [])
+        if rest and not w.get("cancel") and w.get("status") != "idle":
+            w["status"] = "idle"
+            self.enqueue("3d", w, restart=False, preset3d=rest[0], chain=rest[1:])
+
+    def set_view3d(self, w, lane):
+        """切換要看本機還是雲端產生的 3D 模型"""
+        if lane not in (w.get("res_paths") or {}):
+            return False
+        w["view3d"] = lane
+        self._refresh_result(w)
+        return True
 
     def new_work(self, desc, subject, style):
         s = self.settings()
@@ -291,14 +417,21 @@ class Studio:
     def remove(self, wid, delete_files=False):
         """從清單移除; delete_files: 連作品資料夾 (只限本程式建立的) 和 3D 預覽、中間檔一起刪"""
         w = self.work(wid)
-        if not w or w.get("status") in ("running", "queued"):
-            return False, "工作中或排隊中的作品不能移除"
+        if not w:
+            return False, "找不到這個作品"
+        if w.get("status") == "queued":
+            ok, why = self.dequeue(wid)  # 還沒開始執行的排隊工作: 先從佇列拿掉再移除
+            if not ok:
+                return False, why
+        if w.get("status") == "running":
+            return False, "工作中的作品不能移除（請先停止）"
         if delete_files:
             d = w["dir"]
             if os.path.isdir(d) and not WORK_DIR_RE.match(os.path.basename(d)):
                 return False, "這個資料夾不是本程式建立的，只從清單移除，不刪檔案"
             srcs = [im["path"] for im in w.get("images") or []]
             srcs += [os.path.splitext(p)[0] + "_clean.png" for p in srcs]  # 轉 3D 前整理過的圖也有自己的預覽快取
+            srcs += [self.cloud_copy(p) for p in srcs]  # 雲端 3D 用的副本
             for src in srcs:
                 for f in glob.glob(os.path.join(progress_state.preview_dir(), progress_state.name_key(src) + "_*")):
                     try:
@@ -324,6 +457,10 @@ class Studio:
         files += glob.glob(os.path.join(w["dir"], "*_prompt_*.json"))
         if w.get("base"):
             files += [w["base"].get("stl"), w["base"].get("3mf")]
+        mixes = [m for m in w.get("mixes") or [] if os.path.isfile(m.get("path", ""))]
+        for kind in ("converted", "edited"):  # 混色調色盤存的: 最新的「轉成混色」和「改色」各一份
+            last = [m for m in mixes if m.get("kind") == kind][-1:]
+            files += [m["path"] for m in last]
         dst = os.path.join(w["dir"], f"{w['name']}_package.zip")
         with zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as z:
             for f in files:
@@ -411,75 +548,281 @@ class Studio:
             if self.job == "install":
                 self.job = None
 
-    # ---------- 工作佇列 (同一張顯示卡, 一次跑一個)
+    # ---------- 雙軌硬體對稱工作佇列:
+    #   [本機 GPU 軌 self.queue] : 本機生圖 (Sana 1024px / SD) + 本機轉 3D (混元 2.1 / 2.0 / 2mini / TripoSR / 底座)
+    #   [雲端網路軌 self.cloud_queue]: 雲端生圖 (Antigravity Nano Banana / FLUX / Gemini) + 雲端轉 3D (TRELLIS --cpu)
+    # => 「本機生圖 + 雲端轉 3D」與「雲端生圖 + 本機轉 3D」雙向都能 100% 同步並行執行、互不等待、互不搶顯存！
+    def _is_cloud_work(self, kind, **kw):
+        if kind == "cloud_gen":
+            eng = kw.get("engine") or "antigravity"
+            return cc.CLOUD_ENGINES.get(eng, {}).get("provider") != "local"
+        if kind == "3d":
+            preset = kw.get("preset3d")
+            if preset not in cc.PRESETS_3D:
+                preset = self.settings()["preset3d"]
+            return preset == "trellis"
+        return False
+
+    def _batch_add(self, n=1):
+        """排入工作 (呼叫端已拿著 lock): 兩條軌都閒著 = 新的一批, 從 0 算"""
+        idle = (self.job != "run" and self.cloud_job != "run" and not self.queue and not self.cloud_queue
+                and not self.current and not self.cloud_current)
+        if idle:
+            self.batch_total = self.batch_done = 0
+        self.batch_total += n
+
+    def _batch_drop(self, n):
+        """取消排隊 / 停止: 拿掉的不算進這一批"""
+        self.batch_total = max(self.batch_done, self.batch_total - n)
+
     def enqueue(self, kind, w, **kw):
+        if self._is_cloud_work(kind, **kw):
+            return self.enqueue_cloud(w, kind=kind, **kw)
         with self.lock:
-            if any(q["wid"] == w["id"] for q in self.queue) or w.get("status") == "running":
+            if (any(q["wid"] == w["id"] for q in self.queue)
+                    or any(q["wid"] == w["id"] for q in self.cloud_queue)
+                    or w.get("status") == "running"):
                 return False
+            self._batch_add()
             self.queue.append(dict(kind=kind, wid=w["id"], **kw))
-            w.update(status="queued", progress=0, msg="排隊中", detail="", cancel=False)
+            msg_q = ("本機生圖排隊中" if kind in ("cloud_gen", "gen")
+                     else "3D 編輯排隊中" if kind in ("recolor", "revert3d") else "本機 3D 排隊中")
+            w.update(status="queued", progress=0, msg=msg_q, detail="", cancel=False, queued_t=time.time())
             self._renumber()
             if not (self.worker and self.worker.is_alive()):
                 self.worker = threading.Thread(target=self._worker_loop, daemon=True)
                 self.worker.start()
         return True
 
+    def enqueue_cloud(self, w, kind="cloud_gen", **kw):
+        """排入獨立雲端網路軌 (雲端生圖 或 TRELLIS 雲端轉 3D): 與本機 GPU 軌完全並行，本機在生圖時雲端同時轉 3D、反之亦然!"""
+        with self.lock:
+            if (any(q["wid"] == w["id"] for q in self.cloud_queue)
+                    or any(q["wid"] == w["id"] for q in self.queue)
+                    or w.get("status") == "running"):
+                return False
+            self._batch_add()
+            self.cloud_queue.append(dict(kind=kind, wid=w["id"], **kw))
+            msg_q = "雲端 3D 排隊中" if kind == "3d" else "雲端精繪排隊中"
+            w.update(status="queued", progress=0, msg=msg_q, detail="", cancel=False, queued_t=time.time())
+            self._renumber_cloud()
+            if not (self.cloud_worker and self.cloud_worker.is_alive()):
+                self.cloud_worker = threading.Thread(target=self._cloud_worker_loop, daemon=True)
+                self.cloud_worker.start()
+        return True
+
+    def dequeue(self, wid):
+        """把還沒開始執行的排隊工作從本機 / 雲端佇列拿掉 (作品留在清單, 狀態回到待命)"""
+        with self.lock:
+            w = self.work(wid)
+            if not w:
+                return False, "找不到這個作品"
+            n_local, n_cloud = len(self.queue), len(self.cloud_queue)
+            self.queue = [q for q in self.queue if q["wid"] != wid]
+            self.cloud_queue = [q for q in self.cloud_queue if q["wid"] != wid]
+            self._batch_drop((n_local - len(self.queue)) + (n_cloud - len(self.cloud_queue)))
+            if len(self.queue) == n_local and len(self.cloud_queue) == n_cloud:
+                if w.get("status") == "queued" and wid not in (self.current, self.cloud_current):
+                    # 不在佇列也不在執行 (例如上次關程式時留下的排隊狀態): 直接改回待命
+                    w.update(status="idle", msg="已取消排隊", progress=0)
+                    return True, ""
+                return False, "這個工作已經開始執行，請改用「停止」"
+            w.update(status="idle", msg="已取消排隊", progress=0, detail="")
+            w.pop("queued_t", None)
+            self._renumber()
+            self._renumber_cloud()
+        self.log(f"已取消排隊：{w.get('desc') or w.get('name')}")
+        return True, ""
+
     def _renumber(self):
         for i, q in enumerate(self.queue):
             w = self.work(q["wid"])
             if w:
-                w["msg"] = f"排隊中（前面還有 {i + (1 if self.current else 0)} 個）"
+                tag = "本機生圖" if q["kind"] in ("cloud_gen", "gen") else "本機 3D"
+                w["msg"] = f"{tag}排隊中（前面還有 {i + (1 if self.current else 0)} 個）"
+
+    def _renumber_cloud(self):
+        for i, q in enumerate(self.cloud_queue):
+            w = self.work(q["wid"])
+            if w:
+                n = i + (1 if self.cloud_current else 0)
+                tag = "雲端 3D" if q["kind"] == "3d" else "雲端生圖"
+                w["msg"] = f"{tag}排隊中（前面還有 {n} 個）" if n else f"準備{tag}…"
+
+    def _cloud_worker_loop(self):
+        while True:
+            with self.lock:
+                if not self.cloud_queue:
+                    self.cloud_job = None
+                    return
+                head = self.cloud_queue[0]
+                if head["kind"] == "3d" and not self.env["ok"]:
+                    self.cloud_job = None
+                    return
+                q = self.cloud_queue.pop(0)
+                self.cloud_job = "run"
+                self.cloud_current = q["wid"]  # 先標記: 取出後到真正開始前，不會被當成「殘留的排隊」取消掉
+                self._renumber_cloud()
+            w = self.work(q["wid"])
+            if not w:
+                self.cloud_current = None
+                continue
+            try:
+                if q["kind"] == "3d":
+                    self.run_3d(w, q.get("restart", False), preset_override=q.get("preset3d"), lane="cloud")
+                    self._chain_next(w, q)
+                else:
+                    self.run_cloud_gen(w, **q)
+            except Exception as e:
+                w.update(status="error", msg=f"錯誤：{e}")
+                self.log(f"雲端任務錯誤: {e}")
+            finally:
+                self.cloud_current = None
+                with self.lock:
+                    self.batch_done = min(self.batch_total, self.batch_done + 1)
 
     def _worker_loop(self):
         while True:
             with self.lock:
-                if not self.queue or not self.env["ok"]:
+                if not self.queue:
+                    self.job = None
+                    return
+                if not self.env["ok"]:
                     self.job = None
                     return
                 q = self.queue.pop(0)
                 self.job = "run"
+                self.current = q["wid"]
                 self._renumber()
             w = self.work(q["wid"])
             if not w:
+                self.current = None
                 continue
             try:
                 if q["kind"] == "gen":
                     self.run_gen(w, q.get("then3d", False), q.get("init"))
+                elif q["kind"] == "cloud_gen":
+                    self.run_cloud_gen(w, **q)
                 elif q["kind"] == "base":
                     self.run_base(w)
+                elif q["kind"] == "recolor":
+                    self.run_recolor(w, q.get("palette") or [], q.get("edits"))
+                elif q["kind"] == "revert3d":
+                    self.run_revert3d(w)
                 else:
-                    self.run_3d(w, q.get("restart", False))
+                    self.run_3d(w, q.get("restart", False), preset_override=q.get("preset3d"))
+                    self._chain_next(w, q)
             except Exception as e:
                 w.update(status="error", msg=f"錯誤：{e}")
                 self.log(f"錯誤: {e}")
             finally:
                 self.current = None
+                with self.lock:
+                    self.batch_done = min(self.batch_total, self.batch_done + 1)
 
-    def stop(self):
-        """停止目前的工作, 並取消所有排隊中的"""
+    def stop(self, target="all"):
+        """停止工作: target='3d' 只停 3D/本機佇列, 'cloud' 只停雲端生圖佇列, 'all' 全部停止"""
+        stop_local = target in ("all", "3d", "local")
+        stop_cloud = target in ("all", "cloud")
         with self.lock:
-            for q in self.queue:
-                w = self.work(q["wid"])
-                if w:
-                    w.update(status="idle", msg="已取消")
-            self.queue.clear()
-            cur = self.work(self.current) if self.current else None
-            if cur:
-                cur["cancel"] = True
-        p = self.proc
-        if p and p.poll() is None:
-            p.terminate()
-            self.log("已要求停止…")
+            if stop_local:
+                for q in self.queue:
+                    w = self.work(q["wid"])
+                    if w:
+                        w.update(status="idle", msg="已取消")
+                self._batch_drop(len(self.queue))
+                self.queue.clear()
+                cur = self.work(self.current) if self.current else None
+                if cur:
+                    cur["cancel"] = True
+            if stop_cloud:
+                for q in self.cloud_queue:
+                    w = self.work(q["wid"])
+                    if w:
+                        w.update(status="idle", msg="已取消")
+                self._batch_drop(len(self.cloud_queue))
+                self.cloud_queue.clear()
+                ccur = self.work(self.cloud_current) if self.cloud_current else None
+                if ccur:
+                    ccur["cancel"] = True
+        if stop_local:
+            p = self.proc
+            if p and p.poll() is None:
+                p.terminate()
+                self.log("已要求停止本機 GPU 工作佇列…")
+        if stop_cloud:
+            cp = self.cloud_proc
+            if cp and cp.poll() is None:
+                cp.terminate()
+                self.log("已要求停止雲端工作佇列…")
 
-    def _run_job(self, w, phase, cmd, quiet=False):
-        """跑一個 AI 子程序 (core/worker.run_worker), 進度寫進作品狀態。成功回傳它的結果, 失敗或停止回傳 None。
-        quiet: 只是前置步驟 (例如轉 3D 前的整理), 成功時不通知「工作完成」"""
-        self.current = w["id"]
+    # ---------- 產生紀錄 (每個作品每一次生圖 / 轉 3D 的引擎、本機或雲端、參數、各步驟耗時)
+    def _device_label(self, lane, kind):
+        if lane == "cloud":
+            if kind == "3d":
+                return "雲端 Hugging Face ZeroGPU（本機只用 CPU 封口分色）"
+            return "雲端"
+        if self.device() == "cpu":
+            return "本機 CPU"
+        gpu = (self.env.get("gpu") or "").split(",")[0].strip()
+        return f"本機 GPU（{gpu}）" if gpu else "本機 GPU"
+
+    def _new_run(self, kind, engine, engine_name, lane, **params):
+        return {"id": uuid.uuid4().hex[:8], "kind": kind, "engine": engine, "engine_name": engine_name,
+                "lane": lane, "device": self._device_label(lane, kind), "params": params}
+
+    def _add_run(self, w, run):
+        with self.lock:
+            runs = w.setdefault("runs", []) or []
+            runs.append(run)
+            w["runs"] = runs[-60:]
+
+    def _img_src(self, w, im):
+        """這張圖是怎麼來的: {"lane": local / cloud / upload, "engine_name": ...} (舊作品用註記推測)"""
+        if im.get("src"):
+            return im["src"]
+        notes = " ".join(im.get("notes") or [])
+        if "上傳" in notes:
+            return {"lane": "upload", "engine_name": "使用者上傳的平面圖"}
+        if "Antigravity" in notes:
+            return {"lane": "cloud", "engine_name": "Antigravity Nano Banana"}
+        g = w.get("gen") or {}
+        model = str(g.get("model") or "")
+        if not g:
+            return {"lane": None, "engine_name": ""}
+        local = str(g.get("device") or "").lower() in ("cuda", "cpu", "gpu") or any(
+            x in model.lower() for x in ("sana", "sd-turbo", "sdxl", "dreamshaper", "stabilityai", "lykon"))
+        return {"lane": "local" if local else "cloud", "engine_name": model, "guess": True}
+
+    def _src3d_lane(self, w):
+        if not w.get("result"):
+            return None
+        if w.get("view3d"):
+            return w["view3d"]
+        for r in reversed(w.get("runs") or []):
+            if r.get("kind") == "3d" and r.get("status") == "done":
+                return r.get("lane")
+        return "cloud" if w.get("preset3d") == "trellis" else "local"
+
+    def _run_job(self, w, phase, cmd, quiet=False, lane="local", run=None):
+        """跑一個 AI 子程序 (core/worker.run_worker), 進度寫進作品狀態。
+        lane='cloud' 使用獨立雲端通道，不覆蓋 self.current / self.proc，可與本機 3D 同時執行!"""
+        if lane == "cloud":
+            self.cloud_current = w["id"]
+        else:
+            self.current = w["id"]
         w.update(status="running", phase=phase, progress=1, msg="啟動中…", detail="啟動程式、載入套件…",
                  t0=time.time(), step_t0=time.time(), upd_t=time.time(), act=None, act_t=0, dl=False, reuse=False,
                  fix="")
 
+        t_run0 = time.time()
+        steps = []
+        q_t = w.pop("queued_t", None)  # 排隊等了多久 (只算在這個作品排隊後的第一個步驟)
+        if run is not None and q_t:
+            run["wait_sec"] = round(max(0.0, t_run0 - q_t), 1)
+
         def on_step(i, total, msg):
+            steps.append({"t": round(time.time() - t_run0, 1), "i": i, "n": total, "msg": msg})
             w.update(progress=max(2, int(i / total * 100) - 8), msg=msg, detail="", step_t0=time.time(), upd_t=time.time())
             if "重用" in msg:
                 w["reuse"] = True
@@ -498,6 +841,9 @@ class Studio:
             w.update(act=act, act_t=time.time())
 
         def on_image(im):  # 一張概念圖完成: 馬上顯示
+            if run is not None:
+                im["src"] = {"lane": lane, "engine": run.get("engine"), "engine_name": run.get("engine_name"),
+                             "run": run["id"], "t": round(time.time() - t_run0, 1)}
             with self.lock:
                 w["images"].append(im)
                 if w.get("chosen") is None:
@@ -507,11 +853,16 @@ class Studio:
             self.save()
 
         def on_start(proc):
-            self.proc = proc
+            if lane == "cloud":
+                self.cloud_proc = proc
+            else:
+                self.proc = proc
 
         self.log("> " + " ".join(f'"{c}"' if " " in c else c for c in cmd))
         try:
-            result = worker.run_worker(cmd, env=cc.worker_env(self.cfg["venv"]), on_step=on_step, on_detail=on_detail,
+            venv = self.cfg.get("venv", "")
+            env = cc.worker_env(venv) if (venv and os.path.isdir(venv)) else dict(os.environ, PYTHONIOENCODING="utf-8")
+            result = worker.run_worker(cmd, env=env, on_step=on_step, on_detail=on_detail,
                                        on_activity=on_activity, on_image=on_image, on_output=self.log,
                                        on_start=on_start, stopped=lambda: bool(w.get("cancel")))
             w.update(status="done", progress=100)
@@ -524,7 +875,18 @@ class Studio:
                          fix=e.fix or "按右下角「執行日誌」看詳細訊息；問題持續的話用「回報問題」打包日誌")
                 self.log(f"!! 失敗：{e}" + (f"\n!! 建議：{e.fix}" if e.fix else ""))
         finally:
-            self.proc = None
+            if lane == "cloud":
+                self.cloud_proc = None
+            else:
+                self.proc = None
+        if run is not None:
+            t_end = time.time()
+            ok = result is not None
+            run.update(phase=phase, t_start=t_run0, t_end=t_end, sec=round(t_end - t_run0, 1),
+                       status="done" if ok else ("stopped" if w.get("status") == "idle" else "error"),
+                       msg="" if ok else w.get("msg", ""), steps=steps, downloaded=bool(w.get("dl")),
+                       reused=bool(w.get("reuse")))
+            self._add_run(w, run)
         if quiet and w["status"] != "idle":  # 前置步驟: 成功或失敗 (失敗會改用原圖繼續) 都不通知; 按停止才通知
             return result
         self.last_end = {"name": w.get("desc") or w["name"], "status": w["status"], "t": time.time()}
@@ -550,8 +912,13 @@ class Studio:
         cmd += ["--prompt", w["subject"]] if w.get("subject") else ["--desc", w["desc"]]
         if init and os.path.isfile(init):  # 以這張為基礎變化
             cmd += ["--init-image", init, "--strength", str(s["strength"])]
-        r = self._run_job(w, "概念圖", cmd)
+        run = self._new_run("gen2d", s["model"], cc.T2I[s["model"]]["name"], "local",
+                            steps=self.steps_for(s["model"]), size=s["size"], count=s["count"],
+                            style=w.get("style") or s["style"], variant_of=os.path.basename(init) if init else "")
+        r = self._run_job(w, "概念圖", cmd, run=run)
         if r:
+            run["result"] = {"images": len(w["images"]) - start, "prompt": r.get("prompt"), "seed": r.get("seed"),
+                             "model": r.get("model"), "device": r.get("device"), "gen_sec": r.get("sec")}
             w["subject"] = r.get("subject") or w.get("subject")
             w["gen"] = {k: r.get(k) for k in ("prompt", "negative", "model", "steps", "size", "seed", "device", "sec",
                                               "translated", "head", "printable", "tokens", "token_limit", "dropped")}
@@ -569,23 +936,101 @@ class Studio:
                     self._refresh_result(w)
         self.save()
         if r and then3d and not w.get("cancel"):
-            self.run_3d(w)
+            # 生圖完成 -> 把 3D 透過 enqueue 自動分派到對應軌道 (TRELLIS 進雲端軌、混元進本機 GPU 軌)!
+            # 這樣「本機生完第 1 張 -> 丟去 TRELLIS 雲端轉 3D 的同時，本機 GPU 立刻開畫第 2 張」流水線全速運轉!
+            w["status"] = "idle"
+            self.enqueue("3d", w, restart=False)
 
-    def run_3d(self, w, restart=False):
+    def run_cloud_gen(self, w, then3d=False, engine="nano-banana", style="scale", count=1, for3d=True,
+                      ref_image="", restyle2d=False, preset3d=None, **_):
+        """雲端超精緻 3D 渲染生圖 (Nano Banana / FLUX)，完成後可一鍵無縫接續轉 3D 模型"""
         s = self.settings()
-        why = self.check_licenses(gen=False, make3d=True)
-        if why:
-            w.update(status="error", msg=why)
+        preset = preset3d if preset3d in cc.PRESETS_3D else s["preset3d"]
+        for k in [engine] + ([licensing.PRESET_COMPONENT[preset]] if then3d else []):
+            ok, why = self.license_ok(k)
+            if not ok:
+                w.update(status="error", msg=f"{licensing.COMPONENTS[k]['name']}：{why}（右下角「關於 / 授權」）")
+                return
+        is_local_eng = cc.CLOUD_ENGINES.get(engine, {}).get("provider") == "local"
+        start = len(w["images"])
+        tag_src = "本機" if is_local_eng else "雲端"
+        self.log(f"\n===== {tag_src}超精緻 3D 生圖：{w['desc'] or w['name']}（{cc.CLOUD_ENGINES[engine]['name']}）=====")
+        use_venv = self.env["ok"] and cc.is_venv(self.cfg.get("venv", ""))
+        py_exe = cc.venv_python(self.cfg["venv"]) if use_venv else cc.base_python()
+        cmd = [py_exe, "-u", cc.CLOUD_GEN_WORKER, "--out", w["dir"], "--name", w["name"],
+               "--engine", engine, "--style", style, "--count", str(max(1, min(12, int(count)))),
+               "--start-index", str(start + 1)]
+        if w.get("desc"):
+            cmd += ["--desc", w["desc"]]
+        if not for3d:
+            cmd.append("--photo-bg")
+        if ref_image and os.path.isfile(ref_image):
+            cmd += ["--ref-image", ref_image]
+            if restyle2d:
+                cmd.append("--restyle2d")
+        gpu_busy = bool(self.job == "run" or self.current) and not is_local_eng
+        if not use_venv or gpu_busy:
+            cmd.append("--no-score")
+        eng = cc.CLOUD_ENGINES.get(engine, {})
+        run = self._new_run("gen2d", engine, eng.get("name", engine), "local" if is_local_eng else "cloud",
+                            provider=eng.get("provider"), style=cc.CLOUD_STYLES.get(style, [style])[0],
+                            count=int(count), background="純白（轉 3D）" if for3d else "商品攝影",
+                            ref_image=os.path.basename(ref_image) if ref_image else "", restyle2d=bool(restyle2d))
+        r = self._run_job(w, "本機精繪" if is_local_eng else "雲端精繪", cmd, lane="local" if is_local_eng else "cloud",
+                          run=run)
+        if r:
+            run["result"] = {"images": len(w["images"]) - start, "prompt": r.get("prompt"), "seed": r.get("seed"),
+                             "model": r.get("model"), "size": r.get("size"), "gen_sec": r.get("sec"),
+                             "translated": r.get("translated")}
+            w["gen"] = {k: r.get(k) for k in ("prompt", "negative", "model", "steps", "size", "seed", "device", "sec",
+                                              "translated")}
+            w["msg"] = f"已完成 {len(w['images'])} 張超精緻 3D 圖" + ("，準備轉成 3D 模型…" if then3d else "，可點選轉成 3D 模型")
+            self.write_credits(w)
+            new = list(range(start, len(w["images"])))
+            if new:
+                best = max(new, key=lambda i: w["images"][i].get("score", -1)) if s["auto_pick"] else new[0]
+                w["chosen"] = best
+                self._refresh_result(w)
+        self.save()
+        if r and then3d and not w.get("cancel"):
+            # 不論剛才是本機生圖還是雲端生圖，一律透過 enqueue("3d") 智慧分流:
+            #   - 本機生圖 + TRELLIS 雲端 3D -> 轉 3D 自動跳去雲端軌，本機 GPU 軌道立刻空出來繼續畫下一張圖!
+            #   - 雲端生圖 + 本機混元 3D     -> 轉 3D 自動跳去本機 GPU 軌，雲端軌道立刻空出來繼續畫下一張圖!
+            w["status"] = "idle"
+            self.enqueue("3d", w, restart=False, preset3d=preset)
+
+    def run_3d(self, w, restart=False, preset_override=None, lane=None):
+        s = self.settings()
+        preset = preset_override if preset_override in cc.PRESETS_3D else s["preset3d"]
+        lane = lane or ("cloud" if preset == "trellis" else "local")
+        ok, why_lic = self.license_ok(licensing.PRESET_COMPONENT[preset])
+        if not ok:
+            w.update(status="error", msg=f"{licensing.COMPONENTS[licensing.PRESET_COMPONENT[preset]]['name']}：{why_lic}")
             return
         img = self.chosen_image(w)
         if not img:
             w.update(status="error", msg="還沒有選概念圖")
             return
+        # 若選 TRELLIS 雲端: 在跑去背與啟動 PyTorch 之前先做 0.5 秒快速預檢，不可用就立刻回報不浪費時間
+        t_pre = time.time()
+        if preset == "trellis":
+            w.update(status="running", phase="雲端預檢", progress=2, msg="檢查 TRELLIS 雲端狀態…",
+                     detail="驗證 Hugging Face Token 與 TRELLIS Space 運行狀態…", t0=time.time())
+            st = check_trellis_status()
+            if not st["ok"]:
+                self.log(f"!! TRELLIS 雲端預檢未通過：{st['msg']}")
+                w.update(status="error", msg=f"TRELLIS 雲端目前無法使用：{st['msg']}", fix=st.get("fix", ""))
+                self.save()
+                return
+            self.log(f"✓ TRELLIS 雲端預檢通過：{st['msg']}")
         w["result"] = None
-        self.log(f"\n===== 轉成 3D：{os.path.basename(img)} =====")
+        self.log(f"\n===== 轉成 3D：{os.path.basename(img)}（{cc.PRESETS_3D[preset][0]}）=====")
         src = img
-        if s["clean3d"]:  # 先整理概念圖: 拿掉旁邊多的角色和雜物、主角置中 (幾秒)
-            pr = self._run_job(w, "整理", [cc.venv_python(self.cfg["venv"]), "-u", cc.PREP_WORKER, img], quiet=True)
+        if s["clean3d"]:  # 先整理概念圖: 拿掉旁邊多的角色和雜物、主角置中 (ONNX u2netp 在 CPU 跑，幾秒鐘不搶 GPU)
+            pr = self._run_job(w, "整理", [cc.venv_python(self.cfg["venv"]), "-u", cc.PREP_WORKER, img],
+                               quiet=True, lane=lane,
+                               run=self._new_run("prep", "u2netp", "概念圖整理（u2netp 去雜物、置中，CPU）", "local",
+                                                 image=os.path.basename(img)))
             if pr and os.path.isfile(pr.get("path", "")):
                 src = pr["path"]
             elif w.get("status") == "idle":  # 按了停止
@@ -594,18 +1039,39 @@ class Studio:
             else:
                 self.log("  · 整理概念圖失敗，改用原圖轉 3D")
         w["src3d"] = {"from": img, "path": src} if src != img else None
+        if lane == "cloud":  # 雲端結果另存一份 (xxx_cloud.*), 不覆蓋本機做好的 3D
+            cp = self.cloud_copy(src)
+            try:
+                shutil.copyfile(src, cp)
+                src = cp
+            except OSError as e:
+                self.log(f"  · 複製雲端輸入圖失敗（{e}），改用原圖（會覆蓋同一張圖的本機結果）")
         cmd = [cc.venv_python(self.cfg["venv"]), "-u", cc.WORKER_3D, src, "--out", w["dir"], "--height",
-               str(s["height"]), "--colors", str(s["colors"]), "--thumb", "300"] + cc.PRESETS_3D[s["preset3d"]][2]
-        if s["device"] == "cpu":
+               str(s["height"]), "--colors", str(s["colors"]), "--thumb", "300"] + cc.PRESETS_3D[preset][2]
+        # 雲端 TRELLIS 的 3D 運算在 Hugging Face ZeroGPU 上跑，本機只做封口與分色: 自動加 --cpu 完全不碰本機顯卡，
+        # 讓本機 GPU (Sana Sprint 1024px / SDXL) 可以 100% 滿速同時生圖!
+        if s["device"] == "cpu" or lane == "cloud":
             cmd.append("--cpu")
         if restart:
             cmd.append("--restart")
-        r = self._run_job(w, "3D", cmd)
+        run = self._new_run("3d", preset, cc.PRESETS_3D[preset][0], lane, image=os.path.basename(src),
+                            height_mm=s["height"], colors=s["colors"], restart=bool(restart),
+                            flags=" ".join(cc.PRESETS_3D[preset][2]), clean3d=bool(s["clean3d"]))
+        if preset == "trellis":
+            run["params"]["precheck_sec"] = round(time.time() - t_pre, 1)
+        r = self._run_job(w, "雲端 3D" if lane == "cloud" else "3D", cmd, lane=lane, run=run)
         if r:
-            w.update(result=r, msg="3D 模型完成", preset3d=s["preset3d"], base=None)
+            run["result"] = {k: r.get(k) for k in ("faces", "size_mm", "watertight", "palette", "stl", "3mf")}
+            self._drop_backup(src)  # 重新轉過: 新結果就是原始結果
+            _dict_field(w, "edits3d").pop(lane, None)
+            w.update(msg="3D 模型完成", preset3d=preset, view3d=lane)
+            _dict_field(w, "bases").pop(lane, None)  # 重新轉過, 這份的舊底座不再對應
+            self._refresh_result(w)
+            if not w.get("result"):
+                w.update(result=r, base=None)
             self.write_credits(w)
             if not w["dl"] and not w["reuse"]:
-                self.record(self._tkey("3d", s), self.est_3d(s["preset3d"])[0], time.time() - w["t0"])
+                self.record(self._tkey("3d", s, preset=preset), self.est_3d(preset)[0], time.time() - w["t0"])
         else:
             self._refresh_result(w)
         self.save()
@@ -705,28 +1171,55 @@ class Studio:
                 exe = w
             self.mini_proc = subprocess.Popen([exe, os.path.join(HERE, "mini.py"), self.base_url], creationflags=NO_WINDOW)
 
+    def queue_info(self, w_loc=None, w_cld=None):
+        """佇列進度 (小進度條第 4 行、主畫面狀態列): 這一批做完幾個 / 共幾個、兩條軌各剩幾個、另一條軌在做什麼"""
+        total, done = self.batch_total, self.batch_done
+        running = int(bool(self.current)) + int(bool(self.cloud_current))
+        parts = []
+        if total > 1:
+            parts.append(f"佇列 {done}/{total} 完成")
+        if self.queue:
+            parts.append(f"💻 本機還有 {len(self.queue)} 個")
+        if self.cloud_queue:
+            parts.append(f"☁ 雲端還有 {len(self.cloud_queue)} 個")
+        if w_loc and w_cld:
+            parts.append(f"⚡ 同時：{(w_cld.get('desc') or w_cld['name'])[:12]} {w_cld.get('phase', '雲端')} {w_cld.get('progress', 0)}%")
+        if not parts:
+            parts.append("佇列：只有這一個工作")
+        # 整批進度: 做完的 + 正在跑的完成度
+        cur = sum((x.get("progress", 0) or 0) / 100 for x in (w_loc, w_cld) if x)
+        qpct = round(100 * min(total, done + cur) / total) if total > 1 else None
+        return {"queue": " · ".join(parts), "qpct": qpct, "q_total": total, "q_done": done, "q_running": running}
+
     def mini_state(self):
         now = time.time()
         info = None
         with self.lock:
-            w = self.work(self.current) if self.current else None
-            if self.job == "run" and w:
+            w_loc = self.work(self.current) if self.current else None
+            w_cld = self.work(self.cloud_current) if self.cloud_current else None
+            w = w_loc or w_cld
+            if (self.job == "run" or self.cloud_job == "run") and w:
                 act, act_t = w.get("act"), w.get("act_t")
                 warn, text = False, ""
+                ph = w.get("phase", "")
                 if not act_t or not act:
-                    warn = now - w.get("t0", now) > 90
-                    text = "⚠ 啟動很久還沒回報，可能卡住了" if warn else "啟動中：載入 PyTorch 等套件…"
+                    if ph in ("雲端精繪", "雲端 3D", "雲端預檢"):
+                        warn = now - w.get("t0", now) > 180
+                        text = "⚠ 雲端等待較久" if warn else f"☁ 雲端正在執行（{ph}）…"
+                    else:
+                        warn = now - w.get("t0", now) > 90
+                        text = "⚠ 啟動很久還沒回報，可能卡住了" if warn else "啟動中：載入 PyTorch 等套件…"
                 elif now - act_t > 20:
                     warn, text = True, f"⚠ {now - act_t:.0f} 秒沒有回應，可能卡住了"
                 else:
-                    busy = act.get("cores", 0) >= 0.05 or act.get("gpu", 0) >= 5
+                    busy = act.get("cores", 0) >= 0.05 or act.get("gpu", 0) >= 5 or ph in ("雲端精繪", "雲端 3D")
                     text = ("● 運作中" if busy else "○ 等待中") + f" · CPU {act.get('cpu', 0):.0f}%"
                     if "gpu" in act:
                         text += f" · GPU {act['gpu']:.0f}%"
-                q = f"（佇列還有 {len(self.queue)} 個）" if self.queue else ""
                 info = {"state": "running", "title": (w.get("desc") or w["name"])[:30], "pct": w.get("progress", 0),
-                        "step": f"{w.get('phase', '')} · {w.get('msg', '')}{q}", "detail": w.get("detail", ""),
+                        "step": f"{ph} · {w.get('msg', '')}", "detail": w.get("detail", ""),
                         "act": text, "warn": warn, "elapsed": int(now - w.get("t0", now))}
+                info.update(self.queue_info(w_loc, w_cld))
             elif self.job == "install":
                 info = {"state": "install", "title": "準備環境", "pct": None, "step": "安裝套件 / 下載模型",
                         "detail": self.env.get("label", ""), "act": "", "warn": False}
@@ -754,6 +1247,87 @@ class Studio:
         self.log(f"已建立問題回報：{dst}")
         return dst
 
+    # ---------- 3D 編輯: 換印材顏色 / 筆刷 / 填色 / 滴管取代 (img2print --recolor, 不重跑 AI, 幾秒到幾十秒)
+    _EDIT_SUFFIXES = ("_mesh.npz", "_result.json", "_3d.png", "_3d_big.png", "_ams.glb")
+
+    def _edit_files(self, img):
+        """這張圖的 3D 結果中, 換色 / 塗色會改寫的檔案 (預覽快取 + 分色後 3MF)"""
+        key = progress_state.name_key(img)
+        prev = progress_state.preview_dir()
+        files = [os.path.join(prev, key + suf) for suf in self._EDIT_SUFFIXES]
+        r = cc.sidecar_result(img) or {}
+        if r.get("3mf"):
+            files.append(r["3mf"])
+        return files
+
+    def _backup_original(self, img):
+        """第一次編輯前把原始結果備份成 *.orig (之後「還原成原始結果」用); 已經有備份就不動"""
+        n = 0
+        for f in self._edit_files(img):
+            if os.path.isfile(f) and not os.path.isfile(f + ".orig"):
+                shutil.copy2(f, f + ".orig")
+                n += 1
+        return n
+
+    def _drop_backup(self, img):
+        """重新轉 3D 之後, 新的結果才是原始結果: 舊備份丟掉"""
+        for f in self._edit_files(img):
+            try:
+                os.remove(f + ".orig")
+            except OSError:
+                pass
+
+    def has_edit_backup(self, w):
+        img = self.image_3d(w) if w.get("result") else None
+        return bool(img) and any(os.path.isfile(f + ".orig") for f in self._edit_files(img))
+
+    def run_recolor(self, w, palette, edits=None):
+        img = self.image_3d(w)
+        if not img or not w.get("result"):
+            w.update(status="error", msg="要先轉成 3D 才能編輯")
+            return
+        self._backup_original(img)
+        s = self.settings()
+        cmd = [cc.venv_python(self.cfg["venv"]), "-u", cc.WORKER_3D, img, "--recolor",
+               "--palette", ",".join(palette or []), "--thumb", "300"]
+        n_ops = 0
+        if edits and (edits.get("ops") or edits.get("add")):
+            ef = os.path.join(progress_state.preview_dir(), f"_edits_{w['id']}.json")
+            with open(ef, "w", encoding="utf-8") as f:
+                json.dump(edits, f)
+            cmd += ["--edits", ef]
+            n_ops = len(edits.get("ops") or [])
+        self.log(f"\n===== 3D 編輯：{os.path.basename(img)}（{n_ops} 個塗色動作，{len(palette or [])} 個印材）=====")
+        r = self._run_job(w, "3D 編輯", cmd, run=self._new_run(
+            "recolor", "img2print-recolor", "換印材顏色 / 手動塗色（CPU）", "local",
+            ops=n_ops, colors=len(palette or []), lane3d=w.get("view3d") or "local"))
+        if r:
+            w["msg"] = "3D 編輯完成（分色後 3MF 已更新）"
+            _dict_field(w, "edits3d")[w.get("view3d") or "local"] = True
+        self._refresh_result(w)
+        self.save()
+
+    def run_revert3d(self, w):
+        img = self.image_3d(w)
+        files = self._edit_files(img) if img else []
+        back = [f for f in files if os.path.isfile(f + ".orig")]
+        if not back:
+            w.update(status="error", msg="沒有可以還原的原始結果（還沒編輯過）")
+            return
+        for f in back:
+            shutil.copy2(f + ".orig", f)
+            os.remove(f + ".orig")
+        _dict_field(w, "edits3d").pop(w.get("view3d") or "local", None)
+        self._refresh_result(w)
+        now = time.time()
+        run = self._new_run("recolor", "revert", "還原成原始結果", "local", files=len(back))
+        run.update(status="done", t_start=now, t_end=now, sec=0, steps=[])
+        self._add_run(w, run)
+        w.update(status="done", msg="已還原成原始的 3D 結果", progress=100)
+        self.log(f"已還原 {os.path.basename(img)} 的原始 3D 結果（{len(back)} 個檔案）")
+        self.emit("job_done", {"id": w["id"], "phase": "還原", "status": "done", "name": w.get("desc") or w["name"]})
+        self.save()
+
     def run_base(self, w):
         """3D 後處理: 加底座 / 掛環 (core/addbase.py, 讀 img2print 的快取, 幾十秒)"""
         s = self.settings()
@@ -767,9 +1341,12 @@ class Studio:
         self.log(f"\n===== 加底座 / 掛環：{os.path.basename(img)} =====")
         cmd = [cc.venv_python(self.cfg["venv"]), "-u", cc.BASE_WORKER, img, "--shape", s["base_shape"],
                "--height", str(s["base_height"])] + (["--loop"] if s["loop"] else [])
-        r = self._run_job(w, "底座", cmd)
+        r = self._run_job(w, "底座", cmd, run=self._new_run("base", "addbase", "加底座 / 掛環（CPU）", "local",
+                                                               shape=s["base_shape"], height_mm=s["base_height"],
+                                                               loop=bool(s["loop"])))
         if r:
             w.update(base=r, msg="加工完成（另存成 _底座 / _掛環 檔案，原本的不變）")
+            w.setdefault("bases", {})[w.get("view3d") or "local"] = r
         self.save()
 
     # ---------- 給介面的狀態
@@ -793,6 +1370,12 @@ class Studio:
                     "scores": [im.get("score") for im in w.get("images") or []],
                     "notes": [im.get("notes") or [] for im in w.get("images") or []],
                     "chosen": w.get("chosen"), "gen": w.get("gen"), "status": w.get("status", "idle"),
+                    "src2d": [self._img_src(w, im).get("lane") for im in w.get("images") or []],
+                    "src3d": self._src3d_lane(w), "runs_n": len(w.get("runs") or []),
+                    "lanes3d": [k for k in ("local", "cloud") if k in (w.get("res_paths") or {})],
+                    "colors3d": {k: v["colors"] for k, v in self.lane_info(w).items()},
+                    "mixes_n": len(w.get("mixes") or []),
+                    "edited3d": bool((w.get("edits3d") or {}).get(w.get("view3d") or "local")),
                     "phase": w.get("phase", ""), "progress": w.get("progress", 0), "msg": w.get("msg", ""),
                     "fix": w.get("fix", "") if w.get("status") == "error" else "",
                     "detail": w.get("detail", "") if run else "",
@@ -806,7 +1389,8 @@ class Studio:
                     "base": w.get("base") if w.get("base") and os.path.isfile(w["base"].get("glb_ams") or "") else None,
                     "estimate_base": self.print_estimate(w, True) if w.get("base") and w["id"] == self._sel else None,
                     "result": {k: r.get(k) for k in ("stl", "3mf", "3mf_raw", "size_mm", "faces", "watertight",
-                                                     "palette", "share", "glb_full", "glb_ams")} if r else None,
+                                                     "palette", "share", "glb_full", "glb_ams",
+                                                     "preview", "preview_big", "mid", "mid_big")} if r else None,
                 })
             dev = self.device()
             tm = self.cfg.get("timing") or {}
@@ -819,7 +1403,21 @@ class Studio:
             return {
                 "app": {"name": cc.APP_NAME, "version": cc.VERSION},
                 "env": dict(self.env), "job": self.job, "current": self.current, "queue": len(self.queue),
+                "code_stale": code_stale(), "server_started": SERVER_T0,
+                "batch": {"total": self.batch_total, "done": self.batch_done},
+                "local_phase": (self.work(self.current) or {}).get("phase", "") if self.current else "",
+                "cloud_job": self.cloud_job, "cloud_current": self.cloud_current, "cloud_queue": len(self.cloud_queue),
+                "cloud_phase": (self.work(self.cloud_current) or {}).get("phase", "") if self.cloud_current else "",
                 "hf_token_set": bool(venv) and os.path.isfile(hf_token_path(venv)),
+                "gemini_key_set": has_gemini_key(),
+                "antigravity_connected": antigravity_connected(),
+                "inbox_dir": os.path.join(s["out"], "antigravity_inbox"),
+                "cloud_engines": [dict({"key": k, **v, "lic": lic(k),
+                                        "cached": (bool(venv) and cc.cached(venv, v["model_id"], "transformer/diffusion_pytorch_model.safetensors"))
+                                        if v["provider"] == "local" else True})
+                                  for k, v in cc.CLOUD_ENGINES.items()],
+                "cloud_styles": [{"key": k, "name": v[0], "desc": v[1]} for k, v in cc.CLOUD_STYLES.items()],
+                "cloud_samples": cc.CLOUD_SAMPLES,
                 "works": works, "settings": s, "steps": self.steps_for(s["model"]),
                 "models": [dict({"key": k, "name": m["name"], "desc": m["desc"], "gb": m["gb"], "steps": m["steps"],
                                  "sizes": m["sizes"], "license": m["license"],
@@ -871,11 +1469,14 @@ def allowed_file(path):
 # 每個函式在 web/api.js 都有一個同樣意思的 JS 函式 (例如 make_model <-> makeModel)。
 # 出錯就 raise RpcError("給使用者看的話"), 網頁端會變成例外。
 app = webrpc.WebApp(WEB, log=S.log)
-# 「網頁還活著」: 只算主視窗的請求。迷你進度視窗每秒也會來問進度, 算進去的話
-# 主視窗關掉後只要迷你視窗還在, 本程式就永遠不會結束 (背景一直跑, 卻看不到視窗)
-MINI_CALLS = ("/rpc/get_mini_state", "/rpc/dismiss_mini")
+# 「網頁還活著」: 只算主視窗的請求。迷你進度視窗或再次啟動時檢查現有服務的請求不算在內
+MINI_CALLS = ("/rpc/get_mini_state", "/rpc/dismiss_mini", "/rpc/open_window", "/rpc/server_ping")
 app.on_request = lambda path="": None if path in MINI_CALLS else setattr(S, "last_ping", time.time())
 app.file_route("/file", allowed_file)
+
+
+# 3MF 混色調色盤已移植進 web/mixer/ (原本的 3mf-color-mixer 專案不再需要): 一般靜態檔,
+# 由「超精緻 3D」頁面中間的「🎨 混色」檢視載入 (web/mixer/mx_host.js, 放在 Shadow DOM 裡)
 S.emit = app.emit  # Studio 做完工作時通知網頁 (job_done 事件)
 
 
@@ -886,11 +1487,11 @@ def _work(work_id):
     return w
 
 
-def _ready(gen=True, make3d=False):
+def _ready(gen=True, make3d=False, preset3d=None, engine=None):
     """環境就緒、模型授權符合, 才能開始 AI 工作"""
     if not S.env["ok"]:
         raise RpcError("環境還沒準備好（右下角「環境設定」）")
-    why = S.check_licenses(gen=gen, make3d=make3d)
+    why = S.check_licenses(gen=gen, make3d=make3d, preset3d=preset3d, engine=engine)
     if why:
         raise RpcError(why)
 
@@ -989,6 +1590,7 @@ def choose_image(work_id: str, index: int) -> None:
         raise RpcError("這個作品正在處理中，等一下再換")
     if w.get("chosen") != int(index):
         w["base"] = None  # 換了圖, 舊的底座不再對應
+        w["bases"] = {}
     w["chosen"] = int(index)
     S._refresh_result(w)
     S.save()
@@ -996,10 +1598,148 @@ def choose_image(work_id: str, index: int) -> None:
 
 # ---------- 3D
 @app.expose
-def make_model(work_id: str, restart: bool = False) -> None:
-    """把選中的概念圖轉成 3D 列印模型 (restart: 不重用上次的去背 / 形狀 / 貼圖)"""
-    _ready(gen=False, make3d=True)
-    _enqueue("3d", _work(work_id), restart=bool(restart))
+def make_model(work_id: str, restart: bool = False, preset3d: str = None) -> None:
+    """把選中的概念圖轉成 3D 列印模型 (restart: 不重用上次的去背 / 形狀 / 貼圖; preset3d: 可指定本次 3D 參數組)"""
+    _ready(gen=False, make3d=True, preset3d=preset3d)
+    _enqueue("3d", _work(work_id), restart=bool(restart), preset3d=preset3d)
+
+
+@app.expose
+def recolor_3d(work_id: str, palette: list, edits: dict = None) -> None:
+    """3D 編輯: 換印材顏色 (palette: 每個印材的新顏色) + 手動塗色 / 取代 (edits: {"add": [...], "ops": [...]})"""
+    _ready(gen=False)
+    w = _work(work_id)
+    if not w.get("result"):
+        raise RpcError("要先轉成 3D 才能編輯")
+    pal = [str(c) for c in (palette or [])]
+    if not pal or not all(re.fullmatch(r"#[0-9A-Fa-f]{6}", c) for c in pal):
+        raise RpcError("顏色格式不對（要 #RRGGBB）")
+    _enqueue("recolor", w, palette=pal, edits=edits or None)
+
+
+@app.expose
+def reoutput_3d(work_id: str) -> None:
+    """用目前的分色數 / 成品高度重新輸出「目前檢視的那份」3D (去背、形狀、貼圖、雲端模型都沿用, 不加 --restart)"""
+    _ready(gen=False)
+    w = _work(work_id)
+    info = S.lane_info(w).get(w.get("view3d") or "local")
+    if not w.get("result") or not info:
+        raise RpcError("要先轉成 3D")
+    _enqueue("3d", w, restart=False, preset3d=info["preset"])
+
+
+@app.expose
+def revert_3d(work_id: str) -> None:
+    """3D 編輯: 還原成轉換時的原始結果 (丟掉所有換色 / 塗色)"""
+    w = _work(work_id)
+    if not S.has_edit_backup(w):
+        raise RpcError("這份 3D 還沒編輯過，不用還原")
+    _enqueue("revert3d", w)
+
+
+@app.expose
+def reconvert_colors(fav_only: bool = False, work_id: str = "") -> dict:
+    """全部重轉分色數: 已經轉好的 3D (本機、雲端各算一份) 分色數跟目前設定不同的, 排入佇列重轉。
+    不加 --restart: 去背、形狀、AI 貼圖、TRELLIS 雲端模型都沿用, 只重做封口、分色、輸出 STL / 3MF。→ {queued, copies, colors}"""
+    _ready(gen=False)
+    want = int(S.settings()["colors"])
+    queued, copies = [], 0
+    if work_id:  # 右鍵選單: 只重轉這一個作品
+        w = _work(work_id)
+        if w.get("status") in ("running", "queued"):
+            raise RpcError("這個作品正在處理或排隊中，等一下再重新分色")
+    for w in ([_work(work_id)] if work_id else list(reversed(S.works))):  # 跟清單一樣由上往下
+        if fav_only and not work_id and not w.get("fav"):
+            continue
+        if w.get("status") in ("running", "queued") or not w.get("result"):
+            continue
+        info = S.lane_info(w)
+        todo = [lane for lane, v in info.items() if v["colors"] != want]
+        if not todo:
+            continue
+        view = w.get("view3d")
+        todo.sort(key=lambda l: l == view)  # 目前檢視的那份最後做, 做完畫面停在原本那份
+        presets = [info[l]["preset"] for l in todo]
+        if S.enqueue("3d", w, restart=False, preset3d=presets[0], chain=presets[1:]):
+            queued.append(w["id"])
+            copies += len(todo)
+    return {"queued": len(queued), "copies": copies, "colors": want, "ids": queued}
+
+
+@app.expose
+def convert_unconverted_works(preset3d: str = None, include_errors: bool = True, fav_only: bool = False) -> dict:
+    """一次把作品清單裡所有『已有圖片、但還沒轉出 3D 模型』的作品排入佇列依序轉換（轉換期間可即時看進度，也可關閉視窗在背景續跑，下次啟動自動重連）"""
+    _ready(gen=False, make3d=True, preset3d=preset3d)
+    s = S.settings()
+    preset = preset3d if preset3d in cc.PRESETS_3D else s["preset3d"]
+    ok, why_lic = S.license_ok(licensing.PRESET_COMPONENT[preset])
+    if not ok:
+        raise RpcError(f"{licensing.COMPONENTS[licensing.PRESET_COMPONENT[preset]]['name']}：{why_lic}")
+    if preset == "trellis":
+        st = check_trellis_status()
+        if not st["ok"]:
+            raise RpcError(f"TRELLIS 雲端目前無法使用：{st['msg']}" + (f"（{st['fix']}）" if st.get("fix") else ""))
+
+    queued_ids = []
+    with S.lock:
+        # 依清單顯示順序（最新在最前 -> 維持由上往下轉換）挑出有圖片且尚無可用 3D 模型的作品
+        candidates = list(reversed(S.works))
+    for w in candidates:
+        if fav_only and not w.get("fav"):
+            continue
+        imgs = [im for im in (w.get("images") or []) if os.path.isfile(im.get("path", ""))]
+        if not imgs:
+            continue
+        S._refresh_result(w)
+        if w.get("result"):
+            continue
+        st_now = w.get("status", "idle")
+        if st_now in ("running", "queued"):
+            continue
+        if st_now == "error" and not include_errors:
+            continue
+        if w.get("chosen") is None or not (0 <= int(w["chosen"]) < len(w.get("images") or [])):
+            # 若還沒選中哪張圖，自動挑分數最高或第 1 張
+            best_i = max(range(len(w["images"])), key=lambda i: w["images"][i].get("score", -1)) if s["auto_pick"] else 0
+            w["chosen"] = best_i
+        if S.enqueue("3d", w, restart=False, preset3d=preset):
+            queued_ids.append(w["id"])
+    if queued_ids:
+        S.save()
+        S.log(f"📦 已一次排入 {len(queued_ids)} 個未轉換作品至 3D 佇列（引擎：{cc.PRESETS_3D[preset][0]}；關閉視窗也會在背景繼續完成）")
+    return {"queued": len(queued_ids), "ids": queued_ids, "preset3d": preset}
+
+
+@app.expose
+def get_work_details(work_id: str) -> dict:
+    """作品「內容」: 每張圖的來源（本機 / 雲端 / 上傳）、每一次生圖 / 轉 3D 的引擎、參數、各步驟耗時"""
+    w = _work(work_id)
+    runs = [dict(r) for r in (w.get("runs") or [])]
+    kinds = {r.get("kind") for r in runs}
+    g = w.get("gen") or {}
+    if "gen2d" not in kinds and g:  # 舊作品: 從概念圖資訊推回來
+        src = S._img_src(w, (w.get("images") or [{}])[0])
+        runs.insert(0, {"id": "legacy-gen", "kind": "gen2d", "legacy": True, "lane": src.get("lane"),
+                        "engine_name": g.get("model") or src.get("engine_name"), "sec": g.get("sec"),
+                        "status": "done", "t_start": w.get("created"), "device": g.get("device") or "",
+                        "params": {k: g.get(k) for k in ("steps", "size", "seed") if g.get(k) is not None},
+                        "result": {"prompt": g.get("prompt"), "images": len(w.get("images") or [])}, "steps": []})
+    r3 = w.get("result")
+    if "3d" not in kinds and r3:
+        p = w.get("preset3d")
+        runs.append({"id": "legacy-3d", "kind": "3d", "legacy": True, "lane": S._src3d_lane(w),
+                     "engine": p, "engine_name": cc.PRESETS_3D[p][0] if p in cc.PRESETS_3D else "（未記錄）",
+                     "sec": None, "status": "done", "params": {}, "steps": [],
+                     "result": {k: r3.get(k) for k in ("faces", "size_mm", "watertight", "palette", "stl", "3mf")}})
+    for r in runs:
+        r["kind_name"] = RUN_KIND_NAME.get(r.get("kind"), r.get("kind"))
+    imgs = [{"path": im["path"], "src": S._img_src(w, im), "score": im.get("score"), "seed": im.get("seed"),
+             "notes": im.get("notes") or []} for im in w.get("images") or []]
+    total = sum(float(r.get("sec") or 0) for r in runs)
+    return {"id": w["id"], "name": w["name"], "desc": w.get("desc", ""), "dir": w["dir"], "created": w.get("created"),
+            "style": w.get("style"), "chosen": w.get("chosen"), "images": imgs, "runs": runs,
+            "total_sec": round(total, 1), "src3d": S._src3d_lane(w),
+            "result": {k: r3.get(k) for k in ("faces", "size_mm", "watertight", "palette", "stl", "3mf")} if r3 else None}
 
 
 @app.expose
@@ -1013,9 +1753,9 @@ def add_base(work_id: str) -> None:
 
 
 @app.expose
-def stop_all() -> None:
-    """停止目前的工作, 並取消排隊中的"""
-    S.stop()
+def stop_all(target: str = "all") -> None:
+    """停止工作: target='all' 全部停止, '3d' 只停 3D 佇列, 'cloud' 只停雲端生圖佇列"""
+    S.stop(target=target or "all")
 
 
 # ---------- 作品管理
@@ -1036,28 +1776,131 @@ def remove_work(work_id: str, delete_files: bool = False) -> None:
         raise RpcError(why)
 
 
+# ---------- 網頁設定 (localStorage) 存到硬碟: App 視窗是 Edge InPrivate + 每次隨機 port, 瀏覽器自己存的每次重啟都會清空
+UI_STORE = os.path.join(cc.CFG_DIR, "ui_store.json")
+UI_STORE_MAX = 30 * 1024 * 1024  # 全部加起來的上限 (混色會依檔名記住未匯出的塗色)
+_ui_lock = threading.Lock()
+_ui_cache = None
+
+
+def _ui_load():
+    global _ui_cache
+    if _ui_cache is None:
+        try:
+            with open(UI_STORE, encoding="utf-8") as f:
+                d = json.load(f)
+            _ui_cache = d if isinstance(d, dict) else {}
+        except (OSError, ValueError):
+            _ui_cache = {}
+    return _ui_cache
+
+
+def _ui_save():
+    tmp = UI_STORE + ".tmp"
+    os.makedirs(os.path.dirname(UI_STORE), exist_ok=True)
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(_ui_cache, f, ensure_ascii=False)
+    os.replace(tmp, UI_STORE)
+
+
+@app.expose
+def ui_store_get_all() -> dict:
+    """網頁開啟時把存著的設定灌回 localStorage (web/uistore.js)"""
+    with _ui_lock:
+        return dict(_ui_load())
+
+
+@app.expose
+def ui_store_set(items: dict = None, remove: list = None) -> bool:
+    """網頁改了 localStorage: items = {key: value}, remove = [key, ...]"""
+    with _ui_lock:
+        d = _ui_load()
+        for k, v in (items or {}).items():
+            if isinstance(k, str) and isinstance(v, str):
+                d[k] = v
+        for k in remove or []:
+            d.pop(k, None)
+        if sum(len(k) + len(v) for k, v in d.items()) > UI_STORE_MAX:
+            raise RpcError("網頁設定太大，沒有存到硬碟")
+        _ui_save()
+    return True
+
+
+@app.expose
+def save_mixer_file(name: str, data: str, dir: str = "", work_id: str = "") -> str:
+    """混色調色盤匯出的 3MF (base64) 存到作品資料夾 (不是作品資料夾就存到「下載」), 在檔案總管選取它; 回傳路徑"""
+    name = re.sub(r'[\\/:*?"<>|]', "_", os.path.basename(name or "mixed.3mf")).strip() or "mixed.3mf"
+    if not name.lower().endswith((".3mf", ".png", ".json", ".zip")):
+        name += ".3mf"
+    d = os.path.abspath(dir) if dir else ""
+    if not (d and os.path.isdir(d) and any(os.path.normcase(d) == os.path.normcase(os.path.abspath(w["dir"])) for w in S.works)):
+        d = downloads_dir()
+    os.makedirs(d, exist_ok=True)
+    base, ext = os.path.splitext(name)
+    dst, i = os.path.join(d, name), 2
+    while os.path.exists(dst):  # 不覆蓋: xxx(2).3mf
+        dst = os.path.join(d, f"{base}({i}){ext}")
+        i += 1
+    with open(dst, "wb") as f:
+        f.write(base64.b64decode(data))
+    S.log(f"混色調色盤已存檔：{dst}")
+    w = S.work(work_id) if work_id else None
+    if w and dst.lower().endswith(".3mf"):  # 記進作品: 清單小圖示、右鍵「內容」、匯出作品包
+        kind = "edited" if re.search(r"-edited(\(\d+\))?\.3mf$", dst, re.I) else "converted"
+        now = time.time()
+        w.setdefault("mixes", []).append({"path": dst, "kind": kind, "t": now, "lane": w.get("view3d")})
+        w["mixes"] = w["mixes"][-30:]
+        run = S._new_run("mix", "mixer", "3MF 混色調色盤（" + ("改色後匯出" if kind == "edited" else "轉成混色專案") + "）",
+                         "local", file=os.path.basename(dst))
+        run.update(status="done", t_start=now, t_end=now, sec=0, result={"3mf": dst}, steps=[])
+        S._add_run(w, run)
+        S.save()
+    cc.open_folder_focused(dst, select_file=True)
+    return dst
+
+
+@app.expose
+def set_view3d(work_id: str, lane: str) -> None:
+    """選擇要看本機 ("local") 還是雲端 ("cloud") 產生的 3D 模型 (兩份都保留)"""
+    w = _work(work_id)
+    if w.get("status") == "running":
+        raise RpcError("這個作品正在處理中，等一下再切換")
+    if not S.set_view3d(w, lane):
+        raise RpcError("這個作品沒有這一份 3D 模型")
+    S.save()
+
+
+@app.expose
+def cancel_queued(work_id: str) -> None:
+    """取消還沒開始執行的排隊工作 (作品留在清單)"""
+    ok, why = S.dequeue(work_id)
+    if not ok:
+        raise RpcError(why)
+    S.save()
+
+
 @app.expose
 def export_work(work_id: str) -> str:
-    """匯出作品包 zip, 在檔案總管選取它; 回傳 zip 路徑"""
+    """匯出作品包 zip, 在檔案總管選取它並切換焦點; 回傳 zip 路徑"""
     dst = S.export(work_id)
     if not dst:
         raise RpcError("這個作品還沒有 3D 模型")
-    subprocess.Popen(["explorer", "/select,", dst], creationflags=NO_WINDOW)
+    cc.open_folder_focused(dst, select_file=True)
     return dst
 
 
 @app.expose
 def open_folder(path: str) -> None:
-    """在檔案總管開啟檔案所在的資料夾"""
+    """在檔案總管開啟檔案所在的資料夾（若傳入檔案則直接反白選取該檔案），並將焦點切到檔案總管"""
     if path and os.path.exists(path):
-        os.startfile(path if os.path.isdir(path) else os.path.dirname(path))
+        cc.open_folder_focused(path)
 
 
 @app.expose
 def open_url(url: str) -> None:
-    """用瀏覽器開網址 (只允許 http / https)"""
+    """用瀏覽器開網址 (只允許 http / https)，並將焦點切到瀏覽器視窗"""
     if str(url).lower().startswith(("https://", "http://")):
-        os.startfile(url)
+        cc.open_url_focused(url)
 
 
 # ---------- 環境與設定
@@ -1103,6 +1946,21 @@ def newest_download_model(hours: float = 6) -> dict:
 
 
 @app.expose
+def check_trellis_status() -> dict:
+    """快速預檢 Hugging Face TRELLIS 雲端 Space 狀態與 HF Token 有效性（約 0.5 秒，不消耗 ZeroGPU 額度）"""
+    import trellis_cloud
+    venv = S.cfg.get("venv", "")
+    tok = ""
+    p = hf_token_path(venv) if venv else ""
+    if p and os.path.isfile(p):
+        try:
+            tok = open(p, encoding="utf-8").read().strip()
+        except OSError:
+            pass
+    return trellis_cloud.check_status(token=tok)
+
+
+@app.expose
 def save_hf_token(token: str = "") -> bool:
     """存 Hugging Face token (TRELLIS 雲端用自己帳號的額度)。空字串 = 刪掉。回傳現在有沒有設定"""
     venv = S.cfg.get("venv")
@@ -1122,6 +1980,258 @@ def save_hf_token(token: str = "") -> bool:
         f.write(token)
     S.log("已儲存 Hugging Face token")  # 不寫 token 本身
     return True
+
+
+@app.expose
+def save_gemini_key(api_key: str = "") -> bool:
+    """存 Google Gemini API Key (供 Nano Banana 雲端超精緻 3D 生圖使用)。空字串 = 刪掉。回傳現在有沒有設定"""
+    api_key = (api_key or "").strip()
+    if not api_key:
+        if os.path.isfile(cc.GEMINI_KEY_FILE):
+            os.remove(cc.GEMINI_KEY_FILE)
+        S.log("已移除 Google Gemini API Key")
+        return has_gemini_key()
+    if len(api_key) < 20 or any(ch.isspace() for ch in api_key):
+        raise RpcError("API Key 格式不對：請到 Google AI Studio (aistudio.google.com/apikey) 複製完整的 AIza... 金鑰")
+    os.makedirs(os.path.dirname(cc.GEMINI_KEY_FILE), exist_ok=True)
+    with open(cc.GEMINI_KEY_FILE, "w", encoding="utf-8") as f:
+        f.write(api_key)
+    S.log("已儲存 Google Gemini API Key")  # 不寫金鑰本身
+    return True
+
+
+def _save_uploaded_image(folder: str, filename: str, data_b64: str) -> str:
+    if not data_b64:
+        raise RpcError("沒有收到圖片內容")
+    ext = os.path.splitext(filename or "")[1].lower()
+    if ext not in (".png", ".jpg", ".jpeg", ".webp", ".bmp"):
+        ext = ".png"
+    raw = base64.b64decode(data_b64.split(",")[-1])
+    os.makedirs(folder, exist_ok=True)
+    dst = os.path.join(folder, f"input_ref{ext}")
+    idx = 1
+    while os.path.exists(dst):
+        idx += 1
+        dst = os.path.join(folder, f"input_ref_{idx}{ext}")
+    with open(dst, "wb") as f:
+        f.write(raw)
+    return dst
+
+
+@app.expose
+def cloud_generate(desc: str = "", style: str = "scale", engine: str = "antigravity", count: int = 1,
+                   for3d: bool = True, then3d: bool = True, preset3d: str = None,
+                   ref_name: str = "", ref_data: str = "", ref_path: str = "", work_id: str = "") -> str:
+    """雲端超精緻 3D 生圖 (+ 一鍵轉 3D 模型): 支援 Antigravity 內建 Nano Banana、Gemini API、FLUX。回傳作品 id"""
+    if engine not in cc.CLOUD_ENGINES:
+        raise RpcError(f"不支援的雲端引擎：{engine}")
+    if style not in cc.CLOUD_STYLES:
+        style = "scale"
+    eng_info = cc.CLOUD_ENGINES[engine]
+    if eng_info["provider"] == "local" and not S.env["ok"]:
+        raise RpcError("本機 Python 環境還沒準備好（請稍候幾秒環境檢查完成，或查看底部環境狀態）")
+    if eng_info["provider"] == "antigravity" and not antigravity_connected():
+        raise RpcError("尚未連線到 Antigravity：請直接請 Antigravity 幫您啟動 Chibi3D Studio（即自動免金鑰連線），或點右欄「📋 複製 Prompt 給 Antigravity」")
+    if eng_info["provider"] == "gemini" and not has_gemini_key():
+        raise RpcError("尚未設定 Google Gemini API Key：請在右欄展開「🔑 金鑰設定」，貼上從 Google AI Studio 取得的 AIza... 金鑰")
+    if eng_info["provider"] == "hf":
+        venv = S.cfg.get("venv", "")
+        if not (venv and os.path.isfile(hf_token_path(venv))) and not os.environ.get("HF_TOKEN"):
+            raise RpcError("尚未設定 Hugging Face Token：請在右欄「🔑 金鑰設定」貼上 hf_ 開頭的 token")
+    if then3d:
+        _ready(gen=False, make3d=True, preset3d=preset3d, engine=engine)
+    else:
+        why = S.check_licenses(gen=False, make3d=False, engine=engine)
+        if why:
+            raise RpcError(why)
+
+    desc = (desc or "").strip()
+    subject = ""
+    if not desc and not ref_data and not ref_path and not work_id:
+        r = prompts.random_character(theme=S.settings()["theme"], animal=S.settings()["animal"])
+        desc, subject = r["zh"], r["en"]
+    if desc:
+        S.add_history(desc)
+
+    if work_id:
+        w = _work(work_id)
+        if desc:
+            w["desc"] = desc
+    else:
+        stem_hint = subject or prompts.slug(desc) or style
+        w = S.new_work(desc or "雲端超精緻角色", stem_hint, style)
+
+    saved_ref = ""
+    if ref_data:
+        saved_ref = _save_uploaded_image(w["dir"], ref_name or "ref.png", ref_data)
+    elif ref_path and os.path.isfile(ref_path) and allowed_file(ref_path):
+        saved_ref = ref_path
+
+    _enqueue("cloud_gen", w, then3d=bool(then3d), engine=engine, style=style,
+             count=max(1, min(12, int(count or 1))), for3d=bool(for3d),
+             ref_image=saved_ref, restyle2d=False, preset3d=preset3d)
+    return w["id"]
+
+
+@app.expose
+def cloud_generate_batch(prompts_list: list = None, random_count: int = 4, style: str = "scale",
+                         engine: str = "antigravity", for3d: bool = True, then3d: bool = False,
+                         preset3d: str = None) -> dict:
+    """一次批次產生多個超精緻 3D 圖作品（支援貼入多行描述，或留空一次隨機產生 N 款不同角色；與本機轉 3D 佇列完全並行不塞車）"""
+    if engine not in cc.CLOUD_ENGINES:
+        raise RpcError(f"不支援的雲端引擎：{engine}")
+    if style not in cc.CLOUD_STYLES:
+        style = "scale"
+    eng_info = cc.CLOUD_ENGINES[engine]
+    if eng_info["provider"] == "local" and not S.env["ok"]:
+        raise RpcError("本機 Python 環境還沒準備好（請稍候幾秒環境檢查完成，或查看底部環境狀態）")
+    if eng_info["provider"] == "antigravity" and not antigravity_connected():
+        raise RpcError("尚未連線到 Antigravity：請由 Antigravity 啟動 Chibi3D Studio（即自動免金鑰連線）")
+    if eng_info["provider"] == "gemini" and not has_gemini_key():
+        raise RpcError("尚未設定 Google Gemini API Key：請在右欄展開「🔑 金鑰設定」貼上金鑰")
+    if eng_info["provider"] == "hf":
+        venv = S.cfg.get("venv", "")
+        if not (venv and os.path.isfile(hf_token_path(venv))) and not os.environ.get("HF_TOKEN"):
+            raise RpcError("尚未設定 Hugging Face Token：請在右欄「🔑 金鑰設定」貼上 hf_ 開頭的 token")
+    if then3d:
+        _ready(gen=False, make3d=True, preset3d=preset3d, engine=engine)
+    else:
+        why = S.check_licenses(gen=False, make3d=False, engine=engine)
+        if why:
+            raise RpcError(why)
+
+    items = []
+    clean_lines = [str(x).strip() for x in (prompts_list or []) if str(x).strip()]
+    if clean_lines:
+        for line in clean_lines[:30]:
+            S.add_history(line)
+            items.append((line, ""))
+    else:
+        n = max(1, min(30, int(random_count or 4)))
+        seen = set()
+        tries = 0
+        while len(items) < n and tries < n * 6:
+            tries += 1
+            r = prompts.random_character(theme=S.settings()["theme"], animal=S.settings()["animal"])
+            if r["en"] in seen:
+                continue
+            seen.add(r["en"])
+            items.append((r["zh"], r["en"]))
+
+    ids = []
+    for desc, subj in items:
+        stem_hint = subj or prompts.slug(desc) or style
+        w = S.new_work(desc or "超精緻角色", stem_hint, style)
+        S.enqueue("cloud_gen", w, then3d=bool(then3d), engine=engine, style=style,
+                  count=1, for3d=bool(for3d), ref_image="", restyle2d=False, preset3d=preset3d)
+        ids.append(w["id"])
+    S.log(f"🎨 已一次排入 {len(ids)} 款超精緻生圖任務（引擎：{eng_info['name']}）")
+    return {"queued": len(ids), "ids": ids}
+
+
+@app.expose
+def convert_2d_image(name: str, data: str, restyle: bool = False, style: str = "nendo",
+                     engine: str = "antigravity", desc: str = "", preset3d: str = None,
+                     then3d: bool = True) -> str:
+    """平面圖片 -> 3D 模型:
+    restyle=False: 直接將上傳的平面圖片送進 img2print 轉成可列印的 STL + 多色 3MF
+    restyle=True : 先用雲端 Antigravity / Nano Banana 把平面插畫/照片立體化重繪成純白背景超精緻 3D 公仔圖，再自動轉成 3D 模型"""
+    if not data:
+        raise RpcError("請先選擇或拖入一張平面圖片")
+    if restyle:
+        if engine not in cc.CLOUD_ENGINES or not cc.CLOUD_ENGINES[engine]["supports_ref"]:
+            engine = "antigravity" if antigravity_connected() else "nano-banana"
+        prov = cc.CLOUD_ENGINES[engine]["provider"]
+        if prov == "antigravity" and not antigravity_connected():
+            raise RpcError("尚未連線到 Antigravity：請由 Antigravity 啟動 Chibi3D，或改按「直接平面轉 3D」")
+        if prov == "gemini" and not has_gemini_key():
+            raise RpcError("「立體化重繪」需要 Antigravity 連線或 Google Gemini API Key，或改按「直接平面轉 3D」")
+    if then3d or not restyle:
+        _ready(gen=False, make3d=True, preset3d=preset3d)
+
+    raw_stem = os.path.splitext(os.path.basename(name or "image"))[0]
+    clean_stem = prompts.slug(raw_stem) or "img2d"
+    title = (desc or "").strip() or f"平面轉3D：{raw_stem}"
+    w = S.new_work(title, clean_stem, style if style in cc.CLOUD_STYLES else "nendo")
+    os.makedirs(w["dir"], exist_ok=True)
+
+    ext = os.path.splitext(name or "")[1].lower()
+    if ext not in (".png", ".jpg", ".jpeg", ".webp", ".bmp"):
+        ext = ".png"
+    img_bytes = base64.b64decode(data.split(",")[-1])
+    src_path = os.path.join(w["dir"], f"{w['name']}_1{ext}")
+    with open(src_path, "wb") as f:
+        f.write(img_bytes)
+
+    with S.lock:
+        w["images"].append({"path": src_path, "seed": 0, "index": 1, "notes": ["原始上傳平面圖"],
+                            "src": {"lane": "upload", "engine_name": "使用者上傳的平面圖"}})
+        w["chosen"] = 0
+    S._add_run(w, dict(S._new_run("import", "upload", "上傳平面圖", "upload", file=os.path.basename(name or "")),
+                       device="—", t_start=time.time(), t_end=time.time(), sec=0, status="done", steps=[]))
+    S.save()
+
+    if restyle:
+        _enqueue("cloud_gen", w, then3d=bool(then3d), engine=engine,
+                 style=style if style in cc.CLOUD_STYLES else "nendo",
+                 count=1, for3d=True, ref_image=src_path, restyle2d=True, preset3d=preset3d)
+    else:
+        _enqueue("3d", w, restart=False, preset3d=preset3d)
+    return w["id"]
+
+
+@app.expose
+def build_antigravity_prompt(desc: str = "", style: str = "scale", for3d: bool = True) -> dict:
+    """產生可直接貼給 Antigravity 對話框的超精緻生圖指令（含自動存檔路徑至 antigravity_inbox）"""
+    import cloud_gen
+    desc = (desc or "").strip()
+    if not desc:
+        desc = prompts.random_character(theme=S.settings()["theme"], animal=S.settings()["animal"])["zh"]
+    inbox = os.path.join(S.settings()["out"], "antigravity_inbox")
+    os.makedirs(inbox, exist_ok=True)
+    stem = prompts.slug(desc) or style
+    target = os.path.join(inbox, f"{ts_name()}_{stem}.png")
+    brief = cloud_gen.build_studio_prompt(desc, style if style in cc.CLOUD_STYLES else "scale",
+                                          for_3d=bool(for3d), restyle_2d=False, has_ref=False)
+    msg = f"請用 image-generator 幫我畫一張超精緻 3D 圖並存成 PNG 到這個路徑：{target}\n\n描述：{brief}"
+    return {"prompt": msg, "inbox_dir": inbox, "target_path": target}
+
+
+@app.expose
+def import_inbox_image(preset3d: str = None, then3d: bool = True) -> str:
+    """從 antigravity_inbox 匯入最新生好的圖片並一鍵轉成 3D 模型"""
+    if then3d:
+        _ready(gen=False, make3d=True, preset3d=preset3d)
+    inbox = os.path.join(S.settings()["out"], "antigravity_inbox")
+    if not os.path.isdir(inbox):
+        raise RpcError(f"收件匣資料夾尚未建立或沒有圖片（{inbox}）")
+    exts = (".png", ".jpg", ".jpeg", ".webp")
+    best = None
+    for f in os.listdir(inbox):
+        p = os.path.join(inbox, f)
+        if f.lower().endswith(exts) and os.path.isfile(p):
+            m = os.path.getmtime(p)
+            if best is None or m > best[1]:
+                best = (p, m)
+    if not best:
+        raise RpcError("收件匣目前還沒有圖片：請先把複製的 Prompt 貼給 Antigravity 生圖完成後再按一次")
+    src = best[0]
+    raw_stem = os.path.splitext(os.path.basename(src))[0]
+    w = S.new_work(f"Antigravity：{raw_stem}", prompts.slug(raw_stem) or "ag3d", "scale")
+    os.makedirs(w["dir"], exist_ok=True)
+    dst = os.path.join(w["dir"], f"{w['name']}_1{os.path.splitext(src)[1].lower()}")
+    shutil.copyfile(src, dst)
+    with S.lock:
+        w["images"].append({"path": dst, "seed": 0, "index": 1, "notes": ["Antigravity 雲端精繪"],
+                            "src": {"lane": "cloud", "engine_name": "Antigravity Nano Banana"}})
+        w["chosen"] = 0
+    S._add_run(w, dict(S._new_run("import", "antigravity-inbox", "Antigravity 收件匣匯入", "cloud",
+                                  file=os.path.basename(src)),
+                       t_start=time.time(), t_end=time.time(), sec=0, status="done", steps=[]))
+    S.save()
+    if then3d:
+        _enqueue("3d", w, restart=False, preset3d=preset3d)
+    return w["id"]
 
 
 @app.expose
@@ -1167,13 +2277,124 @@ def check_for_update(url: str = None) -> dict:
 
 @app.expose
 def create_report() -> str:
-    """打包問題回報 zip (日誌 + 環境資訊, 去除個人路徑), 在檔案總管選取它"""
+    """打包問題回報 zip (日誌 + 環境資訊, 去除個人路徑), 在檔案總管選取它並切換焦點"""
     dst = S.report()
-    subprocess.Popen(["explorer", "/select,", dst], creationflags=NO_WINDOW)
+    cc.open_folder_focused(dst, select_file=True)
     return dst
 
 
-# ---------- 視窗
+def launch_window(url: str):
+    """開啟（或重新開啟）Chibi3D Studio 主視窗，連線到目前已啟動的本機服務 url"""
+    base = url.rstrip("/") + "/"
+    edge = find_edge()
+    if edge:
+        prof = os.path.join(cc.LOCAL_DIR, "edge-profile")
+        g = cc.restored_geometry(0.8)
+        size = [f"--window-position={g[0]},{g[1]}", f"--window-size={g[2]},{g[3]}"] if g else []
+        return subprocess.Popen([edge, f"--app={base}shell.html", f"--user-data-dir={prof}", "--inprivate", *size,
+                                 "--start-maximized", "--no-first-run", "--no-default-browser-check",
+                                 "--disable-background-timer-throttling", "--disable-renderer-backgrounding",
+                                 "--disable-backgrounding-occluded-windows",
+                                 "--disable-sync", "--disable-features=Translate,msImplicitSignin"])
+    import webbrowser
+    webbrowser.open(base + "shell.html")
+    return None
+
+
+def _write_server_info(url: str):
+    try:
+        os.makedirs(os.path.dirname(cc.SERVER_FILE), exist_ok=True)
+        tmp = cc.SERVER_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"url": url.rstrip("/"), "pid": os.getpid(), "started": time.time()}, f)
+        os.replace(tmp, cc.SERVER_FILE)
+    except OSError:
+        pass
+
+
+def _clear_server_info():
+    try:
+        if os.path.isfile(cc.SERVER_FILE):
+            with open(cc.SERVER_FILE, encoding="utf-8") as f:
+                info = json.load(f)
+            if info.get("pid") == os.getpid():
+                os.remove(cc.SERVER_FILE)
+    except Exception:
+        pass
+
+
+SERVER_T0 = time.time()  # 這個服務 (這份程式碼) 什麼時候啟動的
+
+
+def code_mtime() -> float:
+    """後端程式碼 (main.py 與 core/*.py) 最後修改時間: 比服務啟動時間新 = 磁碟上的程式已更新, 要重啟才會生效"""
+    files = [os.path.abspath(__file__)] + glob.glob(os.path.join(cc.CORE_DIR, "*.py"))
+    t = 0.0
+    for f in files:
+        try:
+            t = max(t, os.path.getmtime(f))
+        except OSError:
+            pass
+    return t
+
+
+_stale_cache = [0.0, False]
+
+
+def code_stale() -> bool:
+    """每 10 秒最多查一次檔案時間"""
+    now = time.time()
+    if now - _stale_cache[0] > 10:
+        _stale_cache[:] = [now, code_mtime() > SERVER_T0 + 1]
+    return _stale_cache[1]
+
+
+def _try_attach_existing(no_window: bool = False, print_url: bool = False) -> bool:
+    """若背景已有正在運作（例如使用者關掉視窗讓佇列在背景續轉）的 Chibi3D 服務，直接重連並幫它開回主視窗！"""
+    if not os.path.isfile(cc.SERVER_FILE):
+        return False
+    try:
+        with open(cc.SERVER_FILE, encoding="utf-8") as f:
+            info = json.load(f)
+        url = str(info.get("url") or "").rstrip("/")
+        if not url.startswith("http://127.0.0.1:"):
+            return False
+        cli = webrpc.Client(url, timeout=2.5)
+        st = cli.call("server_ping", env_ls=os.environ.get("ANTIGRAVITY_LS_ADDRESS", ""),
+                      env_csrf=os.environ.get("ANTIGRAVITY_CSRF_TOKEN", ""))
+        if not isinstance(st, dict) or not st.get("ok"):
+            return False
+        # 背景服務是舊版程式時不自動重啟: 主視窗開起來後會問使用者要不要重啟 (state 的 code_stale)
+        if print_url:
+            print(url + "/", flush=True)
+        if not no_window:
+            cli.call("open_window")
+        return True
+    except Exception:
+        return False
+
+
+# ---------- 視窗與背景重連
+@app.expose
+def server_ping(env_ls: str = "", env_csrf: str = "") -> dict:
+    """供再次啟動或小進度條確認背景服務存活；若新啟動由 Antigravity 帶入最新連線憑證則順便更新"""
+    if env_ls and env_csrf:
+        os.environ["ANTIGRAVITY_LS_ADDRESS"] = env_ls
+        os.environ["ANTIGRAVITY_CSRF_TOKEN"] = env_csrf
+    return {"ok": True, "pid": os.getpid(), "job": S.job, "queue": len(S.queue), "stale": code_stale(),
+            "cloud_job": S.cloud_job, "cloud_queue": len(S.cloud_queue), "url": S.base_url}
+
+
+@app.expose
+def open_window() -> dict:
+    """把已關閉或縮小的主視窗重新打開並連回目前的背景工作進度"""
+    S.last_ping = time.time()
+    S.set_visible(True)
+    S._win_proc = launch_window(S.base_url)
+    S.log("🔄 已重新開啟主視窗並連回背景服務")
+    return {"ok": True, "url": S.base_url}
+
+
 @app.expose
 def set_window_visible(visible: bool) -> None:
     """主視窗縮小 (False) -> 右下角顯示小進度條; 還原 (True) -> 關掉"""
@@ -1188,8 +2409,40 @@ def dismiss_mini() -> None:
 
 @app.expose
 def quit_app() -> None:
-    """結束程式"""
-    threading.Thread(target=lambda: (time.sleep(0.3), os._exit(0)), daemon=True).start()
+    """徹底結束程式（含停止背景工作）"""
+    def _do_quit():
+        time.sleep(0.25)
+        S.stop()
+        for tab in TABS.values():
+            tab.stop()
+        _clear_server_info()
+        os._exit(0)
+    threading.Thread(target=_do_quit, daemon=True).start()
+
+
+@app.expose
+def restart_app() -> dict:
+    """重新啟動 Chibi3D Studio（完整保留目前的 Antigravity 連線環境變數，約 2 秒重新開啟視窗）"""
+    connected = antigravity_connected()
+    S.log("收到重新啟動指令，正在關閉子服務並重新啟動 Chibi3D Studio…")
+
+    def _do_restart():
+        time.sleep(0.35)
+        S.stop()
+        for tab in TABS.values():
+            tab.stop()
+        _clear_server_info()
+        time.sleep(0.25)
+        flags = NO_WINDOW | getattr(subprocess, "DETACHED_PROCESS", 0)
+        subprocess.Popen(
+            [sys.executable, "-u", os.path.abspath(__file__)],
+            cwd=HERE, env=os.environ.copy(), creationflags=flags,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        os._exit(0)
+
+    threading.Thread(target=_do_restart, daemon=True).start()
+    return {"restarting": True, "antigravity_connected": connected}
 
 
 # ---------------------------------------------------------------- 另外兩個分頁: 直接捏塑 / 圖片 → 3D
@@ -1263,44 +2516,70 @@ def find_edge():
 
 
 def main():
+    no_window = "--no-window" in sys.argv  # 測試用: 只開服務
+    print_url = "--print-url" in sys.argv
+    if _try_attach_existing(no_window=no_window, print_url=print_url):
+        return
+
     S.env["gpu"] = cc.detect_nvidia()
     threading.Thread(target=S.ensure_env, args=(False,), daemon=True).start()
     url = app.start() + "/"  # 只聽 127.0.0.1、隨機 port
     S.base_url = url.rstrip("/")
+    _write_server_info(S.base_url)
     clean_old_logs()
     S.log(f"{cc.APP_NAME} {cc.VERSION} 啟動")
     threading.Thread(target=S.check_update, daemon=True).start()
     for tab in TABS.values():
         tab.start()
-    no_window = "--no-window" in sys.argv  # 測試用: 只開服務
-    if "--print-url" in sys.argv:
+    if print_url:
         print(url, flush=True)
-    proc = None
+    S._win_proc = None
     if not no_window:
-        edge = find_edge()
-        if edge:
-            prof = os.path.join(cc.LOCAL_DIR, "edge-profile")
-            g = cc.restored_geometry(0.8)
-            size = [f"--window-position={g[0]},{g[1]}", f"--window-size={g[2]},{g[3]}"] if g else []
-            proc = subprocess.Popen([edge, f"--app={url}shell.html", f"--user-data-dir={prof}", "--inprivate", *size,
-                                     "--start-maximized", "--no-first-run", "--no-default-browser-check",
-                                     "--disable-background-timer-throttling", "--disable-renderer-backgrounding",
-                                     "--disable-backgrounding-occluded-windows",
-                                     "--disable-sync", "--disable-features=Translate,msImplicitSignin"])
-        else:
-            import webbrowser
-            webbrowser.open(url + "shell.html")
-    # 視窗關掉就結束: Edge 行程結束, 或網頁超過 20 秒沒有回報 (每秒輪詢一次)
+        S._win_proc = launch_window(url)
+    # 視窗關掉時:
+    # - 若目前還有 AI 工作或排隊佇列正在轉換 -> 不中斷！自動轉入背景繼續轉完，並在右下角顯示迷你進度條（點一下或再次啟動 Chibi3D 即可隨時重連）
+    # - 若完全閒置沒有工作 -> 視窗關掉後正常結束服務（但若剛從背景跑完所有工作，保留服務待命讓使用者隨時再啟動重連查看成果）
     time.sleep(8)
+    ran_headless = False
+    idle_since = None
     while True:
         time.sleep(2)
-        if proc is not None and proc.poll() is not None and time.time() - S.last_ping > 6:
-            break
-        if time.time() - S.last_ping > 20 and not no_window:
-            break
+        p = getattr(S, "_win_proc", None)
+        win_gone = ((p is not None and p.poll() is not None and time.time() - S.last_ping > 6)
+                    or (time.time() - S.last_ping > 20 and not no_window))
+        if not win_gone:
+            if S.hidden and time.time() - S.last_ping <= 5 and ran_headless:
+                S.hidden = False
+            ran_headless = False
+            idle_since = None
+            continue
+
+        busy = bool(S.job or S.current or S.queue or S.cloud_job or S.cloud_current or S.cloud_queue or S.env.get("busy"))
+        if busy:
+            if not ran_headless:
+                ran_headless = True
+                S.log("🌙 主視窗已關閉，佇列仍在背景繼續轉換（再次啟動 Chibi3D Studio 或點右下角小進度條即可重連畫面）")
+            if not S.hidden:
+                S.set_visible(True)  # 先確保狀態重置
+                S.set_visible(False)  # 啟動右下角小進度條
+            idle_since = None
+            continue
+
+        # 沒有任何工作在跑且視窗已關閉:
+        # 若剛在背景把佇列全部轉完 (ran_headless=True)，保留背景服務 12 小時待命讓使用者回來啟動直接看到剛轉完的結果與日誌；
+        # 若使用者是在閒置狀態直接關視窗離開，則立即乾淨結束服務。
+        if ran_headless:
+            if idle_since is None:
+                idle_since = time.time()
+                S.log("✓ 背景佇列已全部轉換完成，等待下次開啟視窗重連檢視成果")
+            if time.time() - idle_since < 12 * 3600:
+                continue
+        break
+
     S.stop()
     for tab in TABS.values():
         tab.stop()
+    _clear_server_info()
     os._exit(0)
 
 

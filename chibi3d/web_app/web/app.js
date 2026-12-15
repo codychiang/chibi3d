@@ -6,10 +6,11 @@ import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 const $ = (id) => document.getElementById(id);
 import {
   getState, saveSettings, randomCharacter, generate, generateBatch, generateMore, generateVariant, chooseImage,
-  makeModel, addBase, stopAll, toggleFavorite, removeWork, exportWork, openFolder, openUrl, chooseOutputFolder,
+  makeModel, convertUnconvertedWorks, addBase, stopAll, toggleFavorite, removeWork, exportWork, openFolder, openUrl, chooseOutputFolder,
   chooseVenvFolder, repairEnvironment, finishSetup, checkForUpdate, createReport, setWindowVisible, onJobDone,
   faceHint, saveHfToken,
 } from "./api.js";
+import { askChoice } from "./dialog.js";
 
 // 呼叫 Python 函式: 成功時顯示 okMsg (字串, 或用回傳值組字串的函式), 失敗時顯示 Python 給的錯誤訊息; 最後更新畫面
 function act(promise, okMsg) {
@@ -53,9 +54,9 @@ const camera = new THREE.PerspectiveCamera(32, 1, 1, 5000);
 camera.position.set(160, 120, 200);
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true; controls.dampingFactor = 0.08; controls.target.set(0, 30, 0);
-scene.add(new THREE.HemisphereLight(0xffffff, 0x2a3550, 1.6));
-const keyL = new THREE.DirectionalLight(0xffffff, 1.7); keyL.position.set(150, 260, 200); scene.add(keyL);
-const fillL = new THREE.DirectionalLight(0xffd6ec, 0.6); fillL.position.set(-200, 120, -150); scene.add(fillL);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x8a95ad, 0.58));
+const keyL = new THREE.DirectionalLight(0xffffff, 0.58); keyL.position.set(150, 240, 220); scene.add(keyL);
+const fillL = new THREE.DirectionalLight(0xffffff, 0.24); fillL.position.set(-200, 120, -150); scene.add(fillL);
 const grid = new THREE.GridHelper(180, 18, 0x9d4b79, 0x232c47); scene.add(grid);
 
 let model = null, modelBox = null;
@@ -84,6 +85,21 @@ function setEmpty(title, sub, loading = false) {
 }
 function hideEmpty() { $("empty").classList.add("hidden"); }
 
+const srgbToLinear = (c) => (c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
+function convertGeoColorsToLinear(geo) {
+  const col = geo.attributes.color;
+  if (!col || col.userData?._linearFixed) return;
+  const n = col.count, itemSize = col.itemSize || 3, out = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) {
+    out[i * 3] = srgbToLinear(col.getX(i));
+    out[i * 3 + 1] = srgbToLinear(col.getY(i));
+    out[i * 3 + 2] = srgbToLinear(itemSize >= 3 ? col.getZ(i) : 0);
+  }
+  const attr = new THREE.BufferAttribute(out, 3);
+  attr.userData = { _linearFixed: true };
+  geo.setAttribute("color", attr);
+}
+
 function showModel(w) {
   const r = w && w.result;
   const useBase = showBase && w && w.base;
@@ -104,6 +120,7 @@ function showModel(w) {
       if (!o.isMesh) return;
       const geo = o.geometry;
       if (!geo.attributes.normal) geo.computeVertexNormals();
+      convertGeoColorsToLinear(geo);
       if (viewMode === "wire") {
         model.add(new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.9, polygonOffset: true, polygonOffsetFactor: 1 })));
         model.add(new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: 0xf9a8d4, wireframe: true, transparent: true, opacity: 0.35 })));
@@ -297,6 +314,10 @@ $("btnToImage").onclick = () => {
   window.parent.postMessage({ type: "chibi3d:to-image", path: im.path }, location.origin);
 };
 $("btnStop").onclick = () => act(stopAll());
+$("btnBatchUnconverted").onclick = () => act(
+  convertUnconvertedWorks({ includeErrors: true, favOnly }),
+  (r) => r && r.queued > 0 ? `📦 已排入 ${r.queued} 個未轉換作品！關閉視窗也會在背景繼續轉完，下次啟動自動重連` : "目前沒有未轉換的圖片作品"
+);
 
 // 作品清單
 $("works").onclick = (e) => {
@@ -305,9 +326,17 @@ $("works").onclick = (e) => {
   if (star) { act(toggleFavorite(star.closest(".work").dataset.id)); return; }
   const el = e.target.closest(".work"); if (!el) return;
   if (x) {
-    if (!confirm("從作品清單移除這個作品？")) return;
-    const del = confirm("也要刪除硬碟上的檔案嗎？\n（概念圖、STL、3MF 和 3D 預覽，刪除後無法復原）\n\n確定 = 刪除檔案　取消 = 只從清單移除");
-    act(removeWork(el.dataset.id, del), del ? "已移除並刪除檔案" : "已從清單移除");
+    const wx = (S && S.works || []).find((k) => k.id === el.dataset.id);
+    if (wx && wx.status === "running") { toast("工作中的作品不能移除，請先停止"); return; }
+    askChoice("從作品清單移除這個作品？"
+      + (wx && wx.status === "queued" ? "\n（還沒開始執行的排隊工作會一併取消）" : "")
+      + "\n\n「連檔案一起刪除」會刪掉概念圖、STL、3MF 和 3D 預覽，無法復原。", [
+      { label: "取消", value: null },
+      { label: "🗑 連檔案一起刪除", value: "del", kind: "danger" },
+      { label: "只從清單移除", value: "list", kind: "primary", focus: true },
+    ]).then((v) => {
+      if (v) act(removeWork(el.dataset.id, v === "del"), v === "del" ? "已移除並刪除檔案" : "已從清單移除");
+    });
     return;
   }
   selId = el.dataset.id; loadedKey = "";
@@ -440,6 +469,16 @@ function renderWorks() {
   $("workCount").textContent = S.works.length;
   const hit = (w) => !findText || [w.desc, w.subject, w.name].some((x) => (x || "").toLowerCase().includes(findText));
   const list = S.works.filter((w) => (!favOnly || w.fav) && hit(w));
+  const unconv = list.filter((w) => w.images && w.images.length && !w.result && w.status !== "running" && w.status !== "queued");
+  const active3d = S.works.filter((w) => w.status === "running" || w.status === "queued");
+  $("batch3dBar").classList.toggle("hidden", !(unconv.length || active3d.length));
+  if (unconv.length) {
+    $("btnBatchUnconverted").disabled = !S.env.ok;
+    $("btnBatchUnconverted").textContent = `🧊 一次轉換未轉列表圖（${unconv.length} 個 · 可關視窗續跑）`;
+  } else if (active3d.length) {
+    $("btnBatchUnconverted").disabled = true;
+    $("btnBatchUnconverted").textContent = `⏳ 佇列轉換中（剩餘 ${active3d.length} 個 · 可關視窗續跑）`;
+  }
   const data = list.map((w) => [w.id, w.chosen, w.images.length, w.status, w.progress, w.msg, w.desc, !!w.result, w.fav]);
   if (!changed("works", data, selId, favOnly, findText)) return;
   $("works").innerHTML = list.length ? list.map((w) => {
@@ -452,7 +491,7 @@ function renderWorks() {
         <div class="s ${w.status}">${esc(st)}</div>
         ${w.status === "running" ? `<div class="mini-bar"><i style="width:${w.progress}%"></i></div>` : ""}</div>
       <button class="star ${w.fav ? "on" : ""}" title="${w.fav ? "取消收藏" : "收藏"}">${w.fav ? "★" : "☆"}</button>
-      ${w.status !== "running" && w.status !== "queued" ? '<button class="link x" title="移除作品">✕</button>' : ""}</div>`;
+      ${w.status !== "running" ? '<button class="link x" title="移除作品">✕</button>' : ""}</div>`;
   }).join("") : `<div class="hint" style="padding:10px">${findText ? "找不到符合的作品" : favOnly ? "還沒有收藏的作品。滑到作品上按 ☆ 收藏。" : "還沒有作品。在右邊寫描述，或按「🎲 隨機一鍵」。"}</div>`;
 }
 
@@ -517,7 +556,7 @@ function renderCenter() {
   showModel(w);
   const r = w && w.result;
   if (!w) setEmpty("還沒有作品", "先產生概念圖");
-  else if (w.status === "running" && (w.phase === "3D" || w.phase === "整理") && !model) setEmpty("轉成 3D 中…", "完成後會顯示在這裡（可以先看概念圖分頁）", true);
+  else if (w.status === "running" && (w.phase === "3D" || w.phase === "雲端 3D" || w.phase === "雲端預檢" || w.phase === "整理") && !model) setEmpty("轉成 3D 中…", "完成後會顯示在這裡（可以先看概念圖分頁）", true);
   else if (!r) setEmpty("這個作品還沒轉成 3D", w.images.length ? "在概念圖分頁選一張，按右下角「選中的圖轉 3D」" : "先產生概念圖");
   else if (model) hideEmpty();
   else setEmpty("載入 3D 模型中…", "", true);
@@ -542,12 +581,17 @@ function renderCenter() {
 }
 
 function renderBusy() {
-  const w = S.works.find((x) => x.status === "running");
+  const running = S.works.filter((x) => x.status === "running");
+  const cur = curWork();
+  const w = (cur && cur.status === "running") ? cur : running[0];
+  const other = running.find((x) => w && x.id !== w.id);
   $("busy").classList.toggle("hidden", !w);
   if (!w) return;
-  $("busyTitle").textContent = `${{ "3D": "轉成 3D", "整理": "轉成 3D", "底座": "加底座" }[w.phase] || "產生概念圖"} · ${w.progress}% · ${w.msg}`;
+  const pMap = { "3D": "本機轉 3D", "雲端 3D": "雲端轉 3D", "雲端預檢": "雲端轉 3D", "整理": "轉成 3D", "底座": "加底座", "本機精繪": "本機精繪", "雲端精繪": "雲端精繪" };
+  $("busyTitle").textContent = `${pMap[w.phase] || "產生概念圖"} · ${w.progress}% · ${w.msg}`;
   $("busyBar").style.width = `${w.progress}%`;
-  $("busyDetail").textContent = w.detail || "";
+  const parTxt = other ? `⚡ 同步並行：【${(other.desc || other.name).slice(0, 16)}】${other.phase} ${other.progress}%` : "";
+  $("busyDetail").textContent = [w.detail || "", parTxt].filter(Boolean).join(" ｜ ");
   $("busyTime").textContent = `這一步 ${fmtClock(w.step_elapsed)} · 總共 ${fmtClock(w.elapsed)}`;
   const a = actText(w);
   $("busyAct").textContent = a.text;
@@ -557,11 +601,13 @@ function renderBusy() {
 function renderFoot() {
   const ok = S.env.ok && S.job !== "install", w = curWork();
   const wBusy = w && (w.status === "running" || w.status === "queued");
-  $("btnStop").classList.toggle("hidden", S.job !== "run");
+  $("btnStop").classList.toggle("hidden", S.job !== "run" && S.cloud_job !== "run");
   ["btnGo3d", "btnGen", "btnLucky", "btnBatch"].forEach((id) => { $(id).disabled = !ok; });
   ["btnMake3d", "btnMore"].forEach((id) => { $(id).disabled = !ok || wBusy; });
   $("btnToImage").classList.toggle("hidden", window.parent === window || !(w && w.images.length));
-  $("btnGo3d").textContent = S.job === "run" ? "✨ 一鍵生成（排入佇列）" : "✨ 一鍵生成 Q 版 3D";
+  $("btnGo3d").textContent = S.job === "run"
+    ? "✨ 一鍵生成（排入本機佇列）"
+    : (S.cloud_job === "run" ? "⚡ 立即本機生圖（與雲端 3D 並行！）" : "✨ 一鍵生成 Q 版 3D");
   $("workBtns").classList.toggle("hidden", !(w && w.images.length));
   if (w) {
     $("btnMake3d").textContent = w.result ? `重新轉 3D（#${(w.chosen ?? 0) + 1}）` : `選中的圖轉 3D（#${(w.chosen ?? 0) + 1}）`;
@@ -578,7 +624,10 @@ function renderStatus() {
   const up = S.update || {};
   $("btnUpdate").classList.toggle("hidden", up.state !== "new");
   if (up.state === "new") { $("btnUpdate").textContent = `🔔 有新版本 ${up.version}`; $("btnUpdate").title = up.notes || "點一下開啟下載頁"; }
-  $("queueLabel").textContent = S.queue ? `⏳ 佇列：${S.queue} 個等待中` : "";
+  const qParts = [];
+  if (S.queue) qParts.push(`本機佇列 ${S.queue}`);
+  if (S.cloud_queue) qParts.push(`雲端佇列 ${S.cloud_queue}`);
+  $("queueLabel").textContent = qParts.length ? `⏳ ${qParts.join(" · ")}` : "";
 }
 
 function renderAll() {
@@ -613,7 +662,7 @@ if (location.hash === "#about") $("aboutModal").classList.remove("hidden");
 document.addEventListener("visibilitychange", () => setWindowVisible(!document.hidden).catch(() => {}));
 // 工作做完時 Python 主動通知 (不用等下一次輪詢)
 onJobDone((d) => {
-  if (d.status === "done") toast(`✓ ${d.name}：${{ "概念圖": "概念圖完成", "3D": "3D 模型完成", "底座": "加工完成" }[d.phase] || "完成"}`);
+  if (d.status === "done") toast(`✓ ${d.name}：${{ "概念圖": "概念圖完成", "3D": "3D 模型完成", "雲端 3D": "雲端 3D 模型完成", "底座": "加工完成" }[d.phase] || "完成"}`);
   else if (d.status === "error") toast(`✗ ${d.name}：失敗，原因顯示在畫面上方`, 4500);
   poll();
 });

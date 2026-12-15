@@ -50,6 +50,7 @@ class WebApp:
         self.index = index
         self.funcs = {}
         self.file_routes = {}
+        self.mounts = {}  # 網址前綴 -> (資料夾, 要插進 HTML </body> 前的字串)
         self.subscribers = []  # 每個 SSE 連線一個 queue
         self.lock = threading.Lock()
         self.on_request = None  # 每個請求都會呼叫 on_request(路徑) (例如記錄「網頁還活著」)
@@ -67,6 +68,11 @@ class WebApp:
     def file_route(self, path, allow):
         """GET <path>?path=<檔案> 回傳那個檔案; allow(檔案路徑) 回傳 True 才給 (例如只開放作品資料夾)"""
         self.file_routes[path] = allow
+
+    def mount(self, prefix, folder, inject_html=""):
+        """把另一個靜態網站資料夾掛在 <prefix> 底下 (例如 /mixer/ -> 3MF 混色調色盤的 web/);
+        inject_html: 插進那邊每個 .html 的 </body> 前 (放橋接 script, 不用改對方的專案)"""
+        self.mounts["/" + prefix.strip("/") + "/"] = (os.path.abspath(folder), inject_html)
 
     def emit(self, event, data=None):
         """推送事件給所有開著的網頁 (網頁用 py.on(event, callback) 接收)"""
@@ -140,6 +146,24 @@ class WebApp:
                 if u.path in app.file_routes:
                     p = parse_qs(u.query).get("path", [""])[0]
                     return self._file(p) if p and app.file_routes[u.path](p) else self.send_error(403)
+                for pre, (folder, inj) in app.mounts.items():
+                    if u.path == pre.rstrip("/"):
+                        self.send_response(301)
+                        self.send_header("Location", pre)
+                        self.end_headers()
+                        return
+                    if u.path.startswith(pre):
+                        rel = unquote(u.path[len(pre):]) or "index.html"
+                        full = os.path.normpath(os.path.join(folder, rel))
+                        if not full.startswith(folder + os.sep) or not os.path.isfile(full):
+                            return self.send_error(404)
+                        if inj and full.lower().endswith(".html"):
+                            with open(full, "rb") as f:
+                                html = f.read().decode("utf-8", "replace")
+                            i = html.lower().rfind("</body>")
+                            html = html[:i] + inj + html[i:] if i >= 0 else html + inj
+                            return self._send(200, html.encode("utf-8"), "text/html; charset=utf-8")
+                        return self._file(full)
                 rel = unquote(u.path).lstrip("/") or app.index
                 full = os.path.normpath(os.path.join(app.web_dir, rel))
                 if not full.startswith(app.web_dir + os.sep) or not os.path.isfile(full):

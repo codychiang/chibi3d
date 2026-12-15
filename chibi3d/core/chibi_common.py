@@ -28,6 +28,7 @@ DIRECT_MAIN = os.path.join(APP_DIR, "direct", "web_app", "main.py")
 # 「圖片 → 3D」分頁: imgto3d/ (用自己的圖片轉 3D、浮雕、手動塗色; 本身也能單獨執行)
 IMAGE_MAIN = os.path.join(APP_DIR, "imgto3d", "web_app", "main.py")
 GEN_WORKER = os.path.join(CORE_DIR, "chibi_gen.py")  # 文字 -> Q 版概念圖 (venv)
+CLOUD_GEN_WORKER = os.path.join(CORE_DIR, "cloud_gen.py")  # 雲端 Nano Banana / FLUX -> 超精緻 3D 渲染圖
 WORKER_3D = os.path.join(IMG_CORE, "img2print.py")  # 圖 -> 3D 列印模型 (venv, imgTo3d)
 BASE_WORKER = os.path.join(CORE_DIR, "addbase.py")  # 3D 後處理: 加底座 (venv)
 PREP_WORKER = os.path.join(CORE_DIR, "prep3d.py")  # 轉 3D 前整理概念圖: 只留主角、置中 (venv)
@@ -44,6 +45,8 @@ restored_geometry = img_common.restored_geometry
 worker_env = img_common.worker_env  # HF_HOME = <venv>\models\huggingface (和 imgTo3d 同一份模型快取)
 sidecar_result = img_common.sidecar_result
 result_usable = img_common.result_usable
+open_folder_focused = img_common.open_folder_focused
+open_url_focused = img_common.open_url_focused
 PIP_NET = img_common.PIP_NET
 CHECK_SCRIPT = img_common.CHECK_SCRIPT
 
@@ -57,6 +60,8 @@ CFG_FILE = os.path.join(CFG_DIR, "config.json")
 WORKS_FILE = os.path.join(CFG_DIR, "works.json")
 LOCAL_DIR = (os.path.join(os.environ["CHIBI3D_HOME"], "local") if os.environ.get("CHIBI3D_HOME")
              else os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "chibi3d"))
+GEMINI_KEY_FILE = os.path.join(LOCAL_DIR, "gemini_key")  # Google AI Studio 金鑰 (本機存放, 不進日誌)
+SERVER_FILE = os.path.join(LOCAL_DIR, "server.json")  # 目前執行中的後端服務網址與 PID (關視窗背景續跑、下次啟動自動重連用)
 DEFAULT_OUT = os.path.join(os.path.expanduser("~"), "Documents", "Chibi3D")
 PREVIEW_DIR_3D = os.path.join(os.environ.get("LOCALAPPDATA", ""), "img2print", "previews")  # img2print 的預覽
 
@@ -90,22 +95,84 @@ T2I = {
 TRANSLATE = {"repo": "Helsinki-NLP/opus-mt-zh-en", "allow": ["*.json", "*.spm", "pytorch_model.bin"],
              "check": "pytorch_model.bin", "gb": 0.32}
 
+# ---------------------------------------------------------------- 雲端超精緻 3D 生圖引擎與風格
+CLOUD_ENGINES = {
+    "antigravity": {
+        "name": "🤖 Antigravity 雲端精繪（Nano Banana · 最佳免費）",
+        "desc": "直接透過本機 Antigravity 呼叫內建 Nano Banana 畫出超精緻 3D 圖（由 Antigravity 啟動即自動連線，免金鑰、可與本機轉 3D 同時跑）",
+        "provider": "antigravity", "model_id": "antigravity-nano-banana", "supports_ref": True,
+    },
+    "sana-local": {
+        "name": "💻 本機超精緻 1024px（NVIDIA Sana Sprint 1.6B · 免費無限）",
+        "desc": "100% 本機離線免費、不限次數！採用 NVIDIA 次世代線性注意力架構＋Gemma2 長文理解（原生 1024×1024、僅 2 步極速出圖，4GB 顯卡分流執行；首次使用自動下載約 9.7 GB）",
+        "provider": "local", "model_id": "Efficient-Large-Model/Sana_Sprint_1.6B_1024px_diffusers", "supports_ref": False,
+    },
+    "flux-hf": {
+        "name": "FLUX.1 Schnell（Hugging Face 雲端）",
+        "desc": "共用現有 Hugging Face Token，1024×1024 高解析快速生圖（僅文字描述，不佔本機顯存）",
+        "provider": "hf", "model_id": "black-forest-labs/FLUX.1-schnell", "supports_ref": False,
+    },
+    "nano-banana": {
+        "name": "Nano Banana（Google AI Studio API）",
+        "desc": "使用自己的 Gemini API Key（需 Google AI Studio 計費額度），支援長篇中文與參考圖立體重繪",
+        "provider": "gemini", "model_id": "gemini-2.5-flash-image", "supports_ref": True,
+    },
+    "nano-banana-pro": {
+        "name": "Nano Banana Pro（Gemini 3 Pro Image API）",
+        "desc": "Google 旗艦 API 生圖（需 Google AI Studio 計費額度），支援參考圖重繪",
+        "provider": "gemini", "model_id": "gemini-3-pro-image", "supports_ref": True,
+    },
+}
+
+CLOUD_STYLES = {
+    "scale": ("1/7 日系精緻比例公仔", "動態姿勢、細緻髮絲與百褶裙、PVC 柔光膚質（Good Smile / Alter 風格）"),
+    "nendo": ("Q 版霧面軟膠黏土人", "二頭身圓潤臉龐、多層次大眼、針織與大衣質感、無底座平站"),
+    "plush": ("超柔軟短絨毛坐姿玩偶", "真實短絨毛纖維、刺繡眼神與車縫線細節、圓滾滾坐姿"),
+    "arttoy": ("設計師盲盒潮玩公仔", "POP MART 風格緞面樹脂質感、鮮明造型與攝影棚柔光"),
+}
+
+CLOUD_SAMPLES = [
+    {
+        "title": "🎀 1/7 貓耳針織帽跳躍少女",
+        "style": "scale",
+        "desc": "戴著薄荷綠滾邊白色貓耳針織帽與十字髮夾的奶茶棕長髮少女，左眼俏皮眨眼、右眼琥珀金，穿藍色蝴蝶結白襯衫百褶短裙外搭超大薄荷綠菱格燈籠袖白開襟外套（袖上點綴淡紫與黃色小花），單腳躍起姿勢、大腿腿環、泡泡白短襪與黃色厚底瑪莉珍鞋，身後細長貓尾串著白色小貓頭珠飾與蓬鬆毛刷尾尖",
+    },
+    {
+        "title": "🧝 Q 版銀髮精靈厚圍巾法師",
+        "style": "nendo",
+        "desc": "二頭身霧面軟膠Q版銀白雙馬尾精靈少女，水平尖長的精靈耳、中分蓬鬆瀏海、翠綠漸層大眼與橢圓小豆眉、臉頰三道斜線腮紅；下巴埋在厚實天藍色雙圈針織圍巾裡（右側有摺疊結與羅紋方尾），身穿米白A字雙排扣冬大衣（兩排共六顆古銅金圓釦）與深棕色小短靴",
+    },
+    {
+        "title": "🐥 抱頭小鴨＆披風企鵝絨毛組",
+        "style": "plush",
+        "desc": "兩隻並排坐著的超柔軟短絨毛玩偶：左邊是圓胖亮黃色小鴨，雙手抱著頭頂（頭痛姿勢）、寬扁奶油白鴨嘴、呆萌白眼黑點瞳孔與頭頂三根黑毛；右邊是雙色藍小企鵝，深藍頭套、額頭淺藍皇冠尖角、雪白臉頰、圓橘鳥喙、深藍小披風領口下有兩顆白圓點與橘色V字坐姿腳掌",
+    },
+    {
+        "title": "🦊 星夜魔法小狐狸盲盒潮玩",
+        "style": "arttoy",
+        "desc": "身穿深藍星空金邊斗篷的雪白Q版九尾小狐狸魔法師，戴著微歪的星月尖頂巫師帽，雙手捧著發光淡金色水晶星球的設計師潮玩公仔，緞面霧光樹脂搭配透明漸層星光材質細節",
+    },
+]
+
 # ---------------------------------------------------------------- 圖 -> 3D (imgTo3d)
 FAST_PAINT = ["--paint-steps", "15", "--no-delight"]
-PRESETS_3D = {  # key: (名稱, 說明, img2print 參數, 預估用的 EST_SEC 項目)
-    # AI 生成的概念圖本來就是柔光: 貼圖不做去光影, 多視角繪圖 15 步 (實測 4 GB 顯卡「標準」16.5 -> 11.6 分鐘, 顏色差不多)
-    "fine": ("精細", "混元形狀精細＋AI 360 度貼圖（建議）", ["--mode", "hy", "--hy-quality", "fine", *FAST_PAINT],
-             ["hy_base", "hy_shape_fine", "hy_paint"]),
+HQ_PAINT = ["--paint-steps", "30", "--no-delight", "--paint-faces", "80000", "--fuse-front"]
+PRESETS_3D = {  # 依品質由最好到最差排序: key: (名稱, 說明, img2print 參數, 預估用的 EST_SEC 項目)
+    "trellis": ("TRELLIS（雲端 · 最佳）", "Hugging Face 雲端大顯卡，形狀與貼圖品質最高；免費帳號每天有 ZeroGPU 額度（需填 HF token），用完可改用下方本機旗艦／超精細",
+                ["--mode", "trellis"], ["trellis"]),
+    "flagship": ("👑 旗艦超精細 2.1（本機最強）", "最新混元 Hunyuan3D-2.1 (3.05B MoE) 形狀＋8 萬面 30 步高精貼圖＋480 高密封口＋正面原圖 1024px 高清五官融合（本機免費不限次；首次下載約 7.4 GB）",
+                 ["--mode", "hy", "--hy-quality", "v21", *HQ_PAINT], ["hy_base", "hy_shape_v21", "hy_paint_hq"]),
     # 完整版 Hunyuan3D-2 (mini 的兩倍大): 雙馬尾、層層裙襬這類複雜角色明顯較好 (設計手冊 18 節)
-    "ultra": ("超精細", "完整版混元形狀＋AI 貼圖：髮束、裙褶等複雜細節最好，約多 2 分鐘；第一次要下載約 5 GB",
-              ["--mode", "hy", "--hy-quality", "ultra", *FAST_PAINT], ["hy_base", "hy_shape_ultra", "hy_paint"]),
+    "ultra": ("超精細 2.0（本機高速高質）", "完整版混元 1.1B 形狀＋AI 360° 貼圖＋正面高清五官融合：速度比旗艦 2.1 快一倍，本機免費不限次；首次下載約 5 GB",
+              ["--mode", "hy", "--hy-quality", "ultra", *FAST_PAINT, "--fuse-front"], ["hy_base", "hy_shape_ultra", "hy_paint"]),
+    # AI 生成的概念圖本來就是柔光: 貼圖不做去光影, 多視角繪圖 15 步 (實測 4 GB 顯卡「標準」16.5 -> 11.6 分鐘, 顏色差不多)
+    "fine": ("精細", "混元 2mini 形狀精細＋AI 360° 貼圖（本機速度與品質均衡）", ["--mode", "hy", "--hy-quality", "fine", *FAST_PAINT],
+             ["hy_base", "hy_shape_fine", "hy_paint"]),
     "standard": ("標準", "混元形狀快速＋AI 貼圖", ["--mode", "hy", "--hy-quality", "fast", *FAST_PAINT],
                  ["hy_base", "hy_shape_fast", "hy_paint"]),
-    "preview": ("快速預覽", "混元形狀快速，顏色用圖片投影", ["--mode", "hy", "--hy-quality", "fast", "--no-paint"],
+    "preview": ("快速預覽", "混元形狀快速，顏色只用圖片投影（背面細節較少）", ["--mode", "hy", "--hy-quality", "fast", "--no-paint"],
                 ["hy_base", "hy_shape_fast", "hy_project"]),
-    "trellis": ("TRELLIS（雲端）", "Hugging Face 雲端，品質高；不是完全免費：免費帳號每天只有幾分鐘 GPU 額度（要填 HF token），用完要等隔天或升級付費的 HF PRO；要網路、圖片會上傳",
-                ["--mode", "trellis"], ["trellis"]),
-    "triposr": ("TripoSR（粗略）", "較舊的開源模型：表面凹凸、臉部糊，只適合看大概形狀；要列印請用混元", ["--mode", "ai"], ["ai"]),
+    "triposr": ("TripoSR（粗略）", "較舊的開源模型：表面凹凸、臉部糊，只適合看大概形狀；要列印請用上方引擎", ["--mode", "ai"], ["ai"]),
 }
 CPU_FACTOR_3D = 8  # 3D 在 CPU 上大約慢幾倍 (粗估; 混元 AI 貼圖在 CPU 上非常慢)
 

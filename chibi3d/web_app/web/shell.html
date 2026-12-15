@@ -2,6 +2,7 @@
 <html lang="zh-Hant">
 <head>
 <meta charset="utf-8">
+<script src="uistore.js"></script><!-- 先把硬碟上存的網頁設定灌回 localStorage (要在其他 script 之前) -->
 <!-- 標題開頭要是 Chibi3D Studio: 迷你進度視窗用它找主視窗 -->
 <title>Chibi3D Studio</title>
 <link rel="icon" href="favicon.ico">
@@ -10,22 +11,26 @@
     --font: "Segoe UI Variable Text", "Segoe UI", "Microsoft JhengHei UI", "Microsoft JhengHei", sans-serif; }
   html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 14px/1.45 var(--font); overflow: hidden; }
   body { display: flex; flex-direction: column; }
-  /* 分頁列 */
-  .tabs { display: flex; align-items: flex-end; gap: 2px; height: 38px; padding: 0 10px; flex: none;
-    background: var(--panel); border-bottom: 1px solid var(--line); }
-  .brand { display: flex; align-items: center; gap: 8px; margin-right: 14px; align-self: center; font-weight: 700; }
-  .brand img { width: 20px; height: 20px; }
-  .tab { border: 0; background: none; color: var(--muted); font: inherit; cursor: pointer; padding: 8px 16px 9px;
-    border-radius: 8px 8px 0 0; border-bottom: 2px solid transparent; }
+  /* 分頁列: 單行不換行，窄視窗自動隱藏副標避免文字被上方裁切 */
+  .tabs { display: flex; align-items: flex-end; gap: 2px; height: 40px; padding: 0 10px; flex: none;
+    background: var(--panel); border-bottom: 1px solid var(--line); overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+  .tabs::-webkit-scrollbar { display: none; }
+  .brand { display: flex; align-items: center; gap: 8px; margin-right: 12px; align-self: center; font-weight: 700;
+    white-space: nowrap; flex-shrink: 0; }
+  .brand img { width: 20px; height: 20px; flex-shrink: 0; }
+  .tab { border: 0; background: none; color: var(--muted); font: inherit; cursor: pointer; padding: 8px 13px 9px;
+    border-radius: 8px 8px 0 0; border-bottom: 2px solid transparent; white-space: nowrap; flex-shrink: 0; }
   .tab:hover { color: var(--text); background: rgba(255, 255, 255, .04); }
   .tab.on { color: var(--text); font-weight: 600; border-bottom-color: var(--pink); background: var(--bg); }
-  .tab small { color: var(--muted); font-weight: 400; margin-left: 6px; }
+  .tab small { color: var(--muted); font-weight: 400; margin-left: 6px; font-size: 12px; }
+  @media (max-width: 1680px) { .tab small { display: none; } }
   /* 兩個分頁疊在一起, 用 visibility 切換: 都保持運作 (進度、3D 檢視器不用重新載入) */
   .pages { position: relative; flex: 1; }
   .pages > * { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; visibility: hidden; }
   .pages > .on { visibility: visible; }
   .wait { display: flex; align-items: center; justify-content: center; color: var(--muted); }
-  .ext { margin-left: auto; align-self: center; color: var(--muted); font-size: 12px; text-decoration: none; padding: 4px 8px; }
+  .ext { margin-left: auto; align-self: center; color: var(--muted); font-size: 12px; text-decoration: none; padding: 4px 8px;
+    white-space: nowrap; flex-shrink: 0; }
   .ext:hover { color: var(--pink); }
   /* 雲端轉 3D 分頁: 左邊服務清單, 右邊內嵌網頁 (不能內嵌的顯示說明 + 用瀏覽器開), 下面匯入列 */
   #page-cloud { display: grid; grid-template-columns: 250px 1fr; grid-template-rows: 1fr auto; background: var(--bg); }
@@ -56,14 +61,17 @@
 <body>
 <nav class="tabs">
   <span class="brand"><img src="icon.png" alt="">Chibi3D Studio</span>
-  <button class="tab" data-tab="ai">AI 生圖 → 3D<small>描述 → 概念圖 → 3D</small></button>
-  <button class="tab" data-tab="direct">直接捏塑<small>描述 → 可拆件公仔</small></button>
-  <button class="tab" data-tab="image">圖片 → 3D<small>自己的圖 → 3D、浮雕、塗色</small></button>
-  <button class="tab" data-tab="cloud">雲端轉 3D<small>TRELLIS、混元、Tripo…</small></button>
+  <button class="tab" data-tab="ultra" title="雲端超精緻 3D 生圖 ＋ 一鍵平面轉 3D">✨ 超精緻 3D<small>雲端精繪＋平面轉 3D</small></button>
+  <button class="tab" data-tab="ai" title="本機描述 → 概念圖 → 3D">AI 生圖 → 3D<small>本機概念圖 → 3D</small></button>
+  <button class="tab" data-tab="direct" title="描述 → 可拆件公仔">直接捏塑<small>可拆件公仔</small></button>
+  <button class="tab" data-tab="image" title="自己的圖 → 3D、浮雕、塗色">圖片 → 3D<small>轉 3D、浮雕、塗色</small></button>
+  <button class="tab" data-tab="cloud" title="TRELLIS、混元、Tripo 等線上服務">雲端轉 3D<small>TRELLIS、混元…</small></button>
   <a class="ext" href="#" id="lnkTrellis" title="用瀏覽器開啟 TRELLIS 線上版">TRELLIS 線上版 ↗</a>
+  <button class="ext" id="btnRestartApp" style="border:0;background:none;cursor:pointer;margin-left:4px" title="重新啟動 Chibi3D Studio（保留 Antigravity 連線）">🔄 重啟</button>
 </nav>
 <div class="pages">
-  <iframe id="page-ai" title="AI 生圖 → 3D"></iframe>
+  <iframe id="page-ultra" title="超精緻 3D" allow="fullscreen" allowfullscreen></iframe>
+  <iframe id="page-ai" title="AI 生圖 → 3D" allow="fullscreen" allowfullscreen></iframe>
   <div id="page-direct" class="wait">直接捏塑啟動中…</div>
   <div id="page-image" class="wait">圖片 → 3D 啟動中…</div>
   <div id="page-cloud">
@@ -79,14 +87,16 @@
   </div>
 </div>
 <script type="module">
-import { getSideTab, openUrl, newestDownloadModel } from "./api.js";
+import { getSideTab, openUrl, newestDownloadModel, restartApp } from "./api.js";
+import { askConfirm } from "./dialog.js";
 
 const tabs = [...document.querySelectorAll(".tab")];
 // 原本 index.html 的網址參數 (#3d&sel=…、#about) 照樣傳給「AI 生圖」分頁; #direct / #image 直接開那個分頁
 const SIDE = ["direct", "image"];
-const TABS = ["ai", ...SIDE, "cloud"];
+const TABS = ["ultra", "ai", ...SIDE, "cloud"];
 const hash = location.hash.replace(/^#/, "").replace(/^trellis$/, "cloud");
-document.getElementById("page-ai").src = "index.html" + (hash && !["direct", "image", "cloud"].includes(hash) ? "#" + hash : "");
+document.getElementById("page-ultra").src = "ultra.html";
+document.getElementById("page-ai").src = "index.html" + (hash && !["ultra", "direct", "image", "cloud"].includes(hash) ? "#" + hash : "");
 
 // ---------------------------------------------------------------- 雲端轉 3D 分頁
 // embed: 可以內嵌的網址 (網站沒有禁止被內嵌); 沒有 embed 的只能用瀏覽器開 (Tripo、Meshy 禁止內嵌)
@@ -150,6 +160,20 @@ function showSvc(key) {
   svcView.querySelectorAll(":scope > *").forEach((x) => x.classList.toggle("on", x.id === "svc-" + s.key));
 }
 document.getElementById("lnkTrellis").onclick = (e) => { e.preventDefault(); openUrl(TRELLIS_URL).catch(() => {}); };
+async function doRestart() {
+  try {
+    await restartApp();
+    setTimeout(() => window.close(), 450);
+  } catch (e) { alert("重啟失敗：" + e.message); }
+}
+document.getElementById("btnRestartApp").onclick = async () => {
+  if (!(await askConfirm("要立即重新啟動 Chibi3D Studio 嗎？\n進行中的工作會先停止，約 2 秒後自動開新視窗並保留 Antigravity 連線。", { ok: "🔄 重啟" }))) return;
+  doRestart();
+};
+// 「超精緻 3D」分頁偵測到背景服務是舊版、使用者在提示框按了「重啟新服務」(已經問過，不再確認)
+window.addEventListener("message", (e) => {
+  if (e.origin === location.origin && e.data && e.data.type === "chibi3d:restart") doRestart();
+});
 
 // 匯入: 下載好的模型 -> 「圖片 → 3D」分頁 (那邊會轉成 STL / 3MF)
 function toImageTab(msg) {
@@ -185,7 +209,7 @@ function show(name) {
   sessionStorage.setItem("tab", name);
 }
 tabs.forEach((b) => (b.onclick = () => show(b.dataset.tab)));
-show(TABS.includes(hash) ? hash : TABS.includes(sessionStorage.getItem("tab")) ? sessionStorage.getItem("tab") : "ai");
+show(TABS.includes(hash) ? hash : TABS.includes(sessionStorage.getItem("tab")) ? sessionStorage.getItem("tab") : "ultra");
 
 // 「直接捏塑」「圖片 → 3D」是另外的本機服務, 啟動要 1~2 秒: 拿到網址才放 iframe
 async function loadSide(name) {

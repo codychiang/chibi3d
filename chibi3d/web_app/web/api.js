@@ -27,18 +27,36 @@ export const generateVariant = (workId, index) => call("generate_variant", { wor
 export const chooseImage = (workId, index) => call("choose_image", { work_id: workId, index });
 
 // ---------- 3D
-/** 把選中的概念圖轉成 3D (restart: 不重用上次的中間結果) */
-export const makeModel = (workId, restart = false) => call("make_model", { work_id: workId, restart });
+/** 把選中的概念圖轉成 3D (restart: 不重用上次的中間結果; preset3d: 可覆寫本次使用的 3D 參數組) */
+export const makeModel = (workId, restart = false, preset3d = null) =>
+  call("make_model", { work_id: workId, restart, preset3d });
+/** 一次把作品清單裡所有「已有圖片但尚未轉成 3D」的作品排入佇列依序轉換（關視窗也會在背景繼續完成）→ { queued, ids, preset3d } */
+export const convertUnconvertedWorks = ({ preset3d = null, includeErrors = true, favOnly = false } = {}) =>
+  call("convert_unconverted_works", { preset3d, include_errors: includeErrors, fav_only: favOnly });
+/** 作品「內容」: 每張圖的來源、每次生圖 / 轉 3D 的引擎、本機或雲端、參數與各步驟耗時 */
+export const getWorkDetails = (workId) => call("get_work_details", { work_id: workId });
 /** 依設定加底座 / 鑰匙圈掛環 */
 export const addBase = (workId) => call("add_base", { work_id: workId });
-/** 停止目前的工作, 並取消排隊中的 */
-export const stopAll = () => call("stop_all");
+/** 停止工作: target = "all" (全部停止) / "3d" (只停 3D 佇列) / "cloud" (只停雲端生圖佇列) */
+export const stopAll = (target = "all") => call("stop_all", { target });
 
 // ---------- 作品管理
 /** 收藏 / 取消收藏 → 新的狀態 (true = 已收藏) */
 export const toggleFavorite = (workId) => call("toggle_favorite", { work_id: workId });
 /** 從清單移除 (deleteFiles: 連檔案一起刪) */
 export const removeWork = (workId, deleteFiles = false) => call("remove_work", { work_id: workId, delete_files: deleteFiles });
+/** 選擇要看本機 ("local") 還是雲端 ("cloud") 產生的 3D 模型（兩份都保留；匯出、底座也跟著用這份） */
+export const setView3d = (workId, lane) => call("set_view3d", { work_id: workId, lane });
+/** 全部重轉分色數：已轉好的 3D 分色數跟設定不同的排入佇列重轉（沿用形狀、貼圖，只重做分色）→ { queued, copies, colors } */
+export const reconvertColors = (favOnly = false, workId = "") => call("reconvert_colors", { fav_only: favOnly, work_id: workId });
+/** 3D 編輯：換印材顏色 palette（每個印材 #RRGGBB）＋手動塗色 edits {add, ops} → 排進本機佇列 */
+export const recolor3d = (workId, palette, edits) => call("recolor_3d", { work_id: workId, palette, edits });
+/** 3D 編輯：還原成轉換時的原始結果 */
+export const revert3d = (workId) => call("revert_3d", { work_id: workId });
+/** 用目前的分色數 / 高度重新輸出目前檢視的那份 3D（沿用形狀與貼圖） */
+export const reoutput3d = (workId) => call("reoutput_3d", { work_id: workId });
+/** 取消還沒開始執行的排隊工作（作品留在清單，狀態回到待命） */
+export const cancelQueued = (workId) => call("cancel_queued", { work_id: workId });
 /** 匯出作品包 zip → zip 路徑 (同時在檔案總管選取) */
 export const exportWork = (workId) => call("export_work", { work_id: workId });
 /** 在檔案總管開啟檔案所在的資料夾 */
@@ -66,6 +84,8 @@ export const createReport = () => call("create_report");
 export const setWindowVisible = (visible) => call("set_window_visible", { visible });
 /** 結束程式 */
 export const quitApp = () => call("quit_app");
+/** 重新啟動程式（保留目前的 Antigravity 連線環境） */
+export const restartApp = () => call("restart_app");
 
 // ---------- Python 主動通知
 /** 一個工作做完 (成功、失敗或停止): cb({ id, phase, status, name }) */
@@ -76,6 +96,42 @@ export const faceHint = (desc, subject = "") => call("face_hint", { desc, subjec
 
 /** 存 Hugging Face token (TRELLIS 雲端用自己的額度); "" = 刪掉 => 現在有沒有設定 */
 export const saveHfToken = (token) => call("save_hf_token", { token });
+
+/** 轉 3D 前快速預檢 TRELLIS 雲端狀態與 HF Token 有效性（不消耗 ZeroGPU 額度） */
+export const checkTrellisStatus = () => call("check_trellis_status");
+
+/** 存 Google Gemini API Key (Nano Banana 雲端超精緻 3D 生圖); "" = 刪掉 => 現在有沒有設定 */
+export const saveGeminiKey = (apiKey) => call("save_gemini_key", { api_key: apiKey });
+
+/** 雲端超精緻 3D 生圖 (+ 一鍵轉 3D 模型) → 作品 id */
+export const cloudGenerate = (desc, {
+  style = "scale", engine = "nano-banana", count = 1, for3d = true, then3d = true,
+  preset3d = null, refName = "", refData = "", refPath = "", workId = "",
+} = {}) => call("cloud_generate", {
+  desc, style, engine, count, for3d, then3d, preset3d,
+  ref_name: refName, ref_data: refData, ref_path: refPath, work_id: workId,
+});
+
+/** 一次批次產生多款雲端超精緻 3D 圖（支援多行描述或隨機多款，與本機轉 3D 佇列並行不互卡）→ { queued, ids } */
+export const cloudGenerateBatch = ({
+  promptsList = [], randomCount = 4, style = "scale", engine = "antigravity",
+  for3d = true, then3d = false, preset3d = null,
+} = {}) => call("cloud_generate_batch", {
+  prompts_list: promptsList, random_count: randomCount, style, engine, for3d, then3d, preset3d,
+});
+
+/** 平面圖片 → 3D 模型 (restyle=false 直接平面轉 3D; restyle=true 先雲端立體化重繪再轉 3D) → 作品 id */
+export const convert2dImage = (name, data, {
+  restyle = false, style = "nendo", engine = "antigravity", desc = "", preset3d = null, then3d = true,
+} = {}) => call("convert_2d_image", { name, data, restyle, style, engine, desc, preset3d, then3d });
+
+/** 產生可直接貼給 Antigravity 的完整超精緻生圖指令與存檔路徑 */
+export const buildAntigravityPrompt = (desc, { style = "scale", for3d = true } = {}) =>
+  call("build_antigravity_prompt", { desc, style, for3d });
+
+/** 從 antigravity_inbox 匯入最新圖片並一鍵轉成 3D 模型 → 作品 id */
+export const importInboxImage = (preset3d = null, then3d = true) =>
+  call("import_inbox_image", { preset3d, then3d });
 
 /** 「下載」資料夾裡最近最新的 3D 模型檔 => { path: 路徑或 null, name, age_min, dir } */
 export const newestDownloadModel = (hours = 6) => call("newest_download_model", { hours });

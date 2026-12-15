@@ -76,11 +76,52 @@ COMPONENTS = {
         "name": "Three.js（介面 3D 預覽）", "license": "MIT", "url": "https://threejs.org/",
         "commercial": "yes", "conditions": ["可以商用，保留著作權聲明"], "credit": "Three.js, MIT License",
     },
+    "antigravity": {
+        "name": "Google Antigravity（內建 Nano Banana 雲端生圖）",
+        "license": "Google Antigravity Terms of Service",
+        "url": "https://antigravity.google/", "commercial": "yes",
+        "conditions": ["透過使用者登入之本機 Antigravity 服務呼叫內建 Nano Banana 產生概念圖",
+                       "遵守 Google Antigravity 服務條款與生成式 AI 使用規範"],
+        "credit": "Concept image generated via Google Antigravity (Nano Banana)",
+    },
+    "nano-banana": {
+        "name": "Nano Banana — Google Gemini 2.5 Flash Image（雲端生圖）",
+        "license": "Google APIs / Gemini API Terms of Service",
+        "url": "https://ai.google.dev/gemini-api/terms", "commercial": "yes",
+        "conditions": ["透過使用者自己的 Google AI Studio API Key 在 Google 雲端執行，描述與參考圖會傳送至 Google API",
+                       "遵守 Google Gemini API 服務條款與生成式 AI 禁止用途政策"],
+        "credit": "Concept image generated with Google Gemini 2.5 Flash Image (Nano Banana)",
+    },
+    "nano-banana-pro": {
+        "name": "Nano Banana Pro — Google Gemini 3 Pro Image（雲端生圖）",
+        "license": "Google APIs / Gemini API Terms of Service",
+        "url": "https://ai.google.dev/gemini-api/terms", "commercial": "yes",
+        "conditions": ["透過使用者自己的 Google AI Studio API Key 在 Google 雲端執行，描述與參考圖會傳送至 Google API",
+                       "遵守 Google Gemini API 服務條款與生成式 AI 禁止用途政策"],
+        "credit": "Concept image generated with Google Gemini 3 Pro Image (Nano Banana Pro)",
+    },
+    "flux-hf": {
+        "name": "FLUX.1 [schnell]（Black Forest Labs，Hugging Face 雲端推論）",
+        "license": "Apache-2.0", "url": "https://huggingface.co/black-forest-labs/FLUX.1-schnell",
+        "commercial": "yes",
+        "conditions": ["Apache 2.0 授權，產出圖片可商用",
+                       "透過 Hugging Face Inference Router 雲端執行，算在自己的 HF token 額度"],
+        "credit": "FLUX.1 [schnell] by Black Forest Labs, Apache-2.0 License",
+    },
+    "sana-local": {
+        "name": "NVIDIA Sana Sprint 1.6B 1024px（本機高解析精繪）",
+        "license": "Apache-2.0 / Gemma Terms of Use",
+        "url": "https://huggingface.co/Efficient-Large-Model/Sana_Sprint_1.6B_1024px_diffusers",
+        "commercial": "yes",
+        "conditions": ["Sana Sprint 主模型採 Apache 2.0 授權（100% 本機離線執行，圖片不上傳雲端）",
+                       "內建文字編碼器採用 Google Gemma 2，須遵守 Gemma Terms of Use 之禁止有害用途規範"],
+        "credit": "Sana Sprint 1.6B by NVIDIA (Apache-2.0 License; text encoder under Gemma Terms of Use)",
+    },
 }
 
 REGIONS = {"TW": "台灣", "US": "美國", "JP": "日本", "CN": "中國大陸", "HK": "香港", "OTHER": "其他地區",
            "EU": "歐盟", "UK": "英國", "KR": "韓國"}
-PRESET_COMPONENT = {"fine": "hunyuan", "ultra": "hunyuan", "standard": "hunyuan", "preview": "hunyuan", "triposr": "triposr", "trellis": "trellis"}
+PRESET_COMPONENT = {"flagship": "hunyuan", "fine": "hunyuan", "ultra": "hunyuan", "standard": "hunyuan", "preview": "hunyuan", "triposr": "triposr", "trellis": "trellis"}
 COMMERCIAL_LABEL = {"yes": "可商用", "cond": "有條件可商用", "no": "不可商用"}
 
 

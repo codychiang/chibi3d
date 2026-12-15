@@ -35,9 +35,9 @@ const camera = new THREE.PerspectiveCamera(32, 1, 1, 5000);
 camera.position.set(220, 180, 260);
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true; controls.dampingFactor = 0.08; controls.target.set(0, 40, 0);
-scene.add(new THREE.HemisphereLight(0xffffff, 0x2a3550, 1.6));
-const key = new THREE.DirectionalLight(0xffffff, 1.7); key.position.set(150, 260, 200); scene.add(key);
-const fill = new THREE.DirectionalLight(0xbcd4ff, 0.6); fill.position.set(-200, 120, -150); scene.add(fill);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x8a95ad, 0.58));
+const key = new THREE.DirectionalLight(0xffffff, 0.58); key.position.set(150, 240, 220); scene.add(key);
+const fill = new THREE.DirectionalLight(0xffffff, 0.24); fill.position.set(-200, 120, -150); scene.add(fill);
 
 let bed = null;
 function buildBed(size) {
@@ -86,6 +86,21 @@ function fitView(which = "full", animate = true) {
   requestAnimationFrame(step);
 }
 
+const srgbToLinear = (c) => (c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
+function convertGeoColorsToLinear(geo) {
+  const col = geo.attributes.color;
+  if (!col || col.userData?._linearFixed) return;
+  const n = col.count, itemSize = col.itemSize || 3, out = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) {
+    out[i * 3] = srgbToLinear(col.getX(i));
+    out[i * 3 + 1] = srgbToLinear(col.getY(i));
+    out[i * 3 + 2] = srgbToLinear(itemSize >= 3 ? col.getZ(i) : 0);
+  }
+  const attr = new THREE.BufferAttribute(out, 3);
+  attr.userData = { _linearFixed: true };
+  geo.setAttribute("color", attr);
+}
+
 const loader = new GLTFLoader();
 // 中間的說明 (沒有模型時): loading = 轉圈, 表示正在做事、不是壞掉
 function setEmpty(title, sub, loading = false) {
@@ -125,6 +140,7 @@ function showModel(task) {
       if (!o.isMesh) return;
       const geo = o.geometry;
       if (!geo.attributes.normal) geo.computeVertexNormals();
+      convertGeoColorsToLinear(geo);
       let mat;
       if (viewMode === "wire") {
         mat = new THREE.MeshBasicMaterial({ color: 0x7dd3fc, wireframe: true, transparent: true, opacity: 0.35 });
@@ -190,7 +206,7 @@ const paint = {
 };
 const raycaster = new THREE.Raycaster();
 const hexOf = (r, g, b) => "#" + [r, g, b].map((x) => x.toString(16).padStart(2, "0")).join("").toUpperCase();
-const rgbOf = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) / 255);
+const rgbOf = (h) => [1, 3, 5].map((i) => srgbToLinear(parseInt(h.slice(i, i + 2), 16) / 255));
 
 function paintEnter() {
   const t = curTask(); if (!t || !t.result || !t.result.glb_ams || S.job) return;
@@ -688,6 +704,14 @@ $("btnRestart").onclick = async () => {
   const t = curTask(); if (!t) return;
   if (!confirm(`「${t.name}」上次留下的去背、形狀、貼圖都會刪掉，全部重新跑一次（要幾分鐘）。確定？`)) return;
   const r = await api("/api/convert", { ids: [t.id], restart: true }); if (!r.ok) toast(r.error || "目前有工作在跑");
+  refresh();
+};
+$("btnRunPending").onclick = async () => {
+  const ids = (S && S.tasks || []).filter((t) => !t.result && t.status !== "running" && t.status !== "queued").map((t) => t.id);
+  if (!ids.length) { toast("目前佇列中沒有未轉換的項目"); return; }
+  const r = await api("/api/convert", { ids });
+  if (!r.ok) toast(r.error || "目前有工作在跑");
+  else toast(`📦 已排入 ${ids.length} 個未轉換項目（可關視窗背景續跑）`);
   refresh();
 };
 $("btnRunAll").onclick = async () => { const r = await api("/api/convert", { ids: [] }); if (!r.ok) toast(r.error || "目前有工作在跑"); refresh(); };

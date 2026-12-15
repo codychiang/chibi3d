@@ -6,6 +6,7 @@
 每秒向 /api/mini 取狀態; 沒有工作時自動隱藏, 後端關掉就自己結束。
 點一下 = 叫回主視窗; 右上角 × = 先隱藏 (下次縮小再出現)。
 """
+import json
 import os
 import sys
 import threading
@@ -13,9 +14,15 @@ import tkinter as tk
 
 BASE = sys.argv[1].rstrip("/") if len(sys.argv) > 1 else "http://127.0.0.1:8000"
 MAIN_TITLE = "Chibi3D Studio"  # 主視窗 (Edge App 模式) 的標題開頭, 用來找視窗叫回來
+POS_FILE = os.path.join(
+    (os.path.join(os.environ["CHIBI3D_HOME"], "local") if os.environ.get("CHIBI3D_HOME")
+     else os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "chibi3d")),
+    "mini_pos.json",
+)
 
 BG, PANEL, LINE, TEXT, MUTED = "#0f172a", "#1e293b", "#334155", "#e2e8f0", "#94a3b8"
 GREEN, AMBER, RED = "#f472b6", "#fbbf24", "#f87171"
+PINK = "#a78bfa"  # 整批佇列進度條 (跟目前工作的進度條分開顏色)
 
 try:  # 宣告 DPI 感知: 高 DPI 螢幕上字才不會糊
     import ctypes
@@ -37,27 +44,73 @@ def work_area():
     return None
 
 
+def virtual_bounds():
+    """所有延伸螢幕合起來的虛擬桌面範圍 (left, top, right, bottom)"""
+    if ctypes:
+        try:
+            u32 = ctypes.windll.user32
+            vx, vy = u32.GetSystemMetrics(76), u32.GetSystemMetrics(77)  # SM_XVIRTUALSCREEN / Y
+            vw, vh = u32.GetSystemMetrics(78), u32.GetSystemMetrics(79)  # SM_CXVIRTUALSCREEN / CY
+            if vw > 0 and vh > 0:
+                return vx, vy, vx + vw, vy + vh
+        except Exception:
+            pass
+    wa = work_area()
+    return wa if wa else (0, 0, 1920, 1080)
+
+
+def load_saved_pos():
+    try:
+        with open(POS_FILE, encoding="utf-8") as f:
+            d = json.load(f)
+        if isinstance(d, dict) and isinstance(d.get("x"), int) and isinstance(d.get("y"), int):
+            return d["x"], d["y"]
+    except Exception:
+        pass
+    return None
+
+
+def save_pos(x: int, y: int):
+    try:
+        os.makedirs(os.path.dirname(POS_FILE), exist_ok=True)
+        tmp = POS_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"x": int(x), "y": int(y)}, f)
+        os.replace(tmp, POS_FILE)
+    except OSError:
+        pass
+
+
+def clear_saved_pos():
+    try:
+        if os.path.isfile(POS_FILE):
+            os.remove(POS_FILE)
+    except OSError:
+        pass
+
+
 def restore_main():
-    """把縮小的主視窗叫回來 (找標題開頭是 MAIN_TITLE 的視窗)"""
-    if not ctypes:
-        return
-    user32 = ctypes.windll.user32
+    """把縮小的主視窗叫回來; 若主視窗已被關閉 (背景續跑模式), 請後端重新開一個新視窗連回進度"""
     found = []
+    if ctypes:
+        user32 = ctypes.windll.user32
 
-    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-    def cb(hwnd, _):
-        n = user32.GetWindowTextLengthW(hwnd)
-        if n:
-            buf = ctypes.create_unicode_buffer(n + 1)
-            user32.GetWindowTextW(hwnd, buf, n + 1)
-            if buf.value.startswith(MAIN_TITLE) and user32.IsWindowVisible(hwnd):
-                found.append(hwnd)
-        return True
+        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        def cb(hwnd, _):
+            n = user32.GetWindowTextLengthW(hwnd)
+            if n:
+                buf = ctypes.create_unicode_buffer(n + 1)
+                user32.GetWindowTextW(hwnd, buf, n + 1)
+                if buf.value.startswith(MAIN_TITLE) and user32.IsWindowVisible(hwnd):
+                    found.append(hwnd)
+            return True
 
-    user32.EnumWindows(cb, 0)
-    for h in found:
-        user32.ShowWindow(h, 9)  # SW_RESTORE
-        user32.SetForegroundWindow(h)
+        user32.EnumWindows(cb, 0)
+        for h in found:
+            user32.ShowWindow(h, 9)  # SW_RESTORE
+            user32.SetForegroundWindow(h)
+    if not found:
+        threading.Thread(target=lambda: _try_call("open_window"), daemon=True).start()
 
 
 # ---------- 主程式的函式 (main.py 裡 @app.expose 的同名函式; 連線細節在 core/webrpc.py)
@@ -65,6 +118,13 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 from webrpc import Client  # noqa: E402
 
 _main = Client(BASE, timeout=3)
+
+
+def _try_call(name, **kw):
+    try:
+        return _main.call(name, **kw)
+    except Exception:
+        return None
 
 
 def get_mini_state():
@@ -91,35 +151,92 @@ class Mini(tk.Tk):
         self.configure(bg=LINE)
         self.sf = max(1.0, self.winfo_fpixels("1i") / 96)
         s = self.sf
-        self.w, self.h = int(420 * s), int(74 * s)
+        self.w, self.h = int(420 * s), int(96 * s)  # 4 行: 名稱 / 正在做什麼 / 運作中 / 佇列進度
         self.cv = tk.Canvas(self, width=self.w - 2, height=self.h - 2, bg=BG, highlightthickness=0, cursor="hand2")
         self.cv.pack(padx=1, pady=1)  # 外面 1px 的 LINE 色當邊框
-        self.cv.bind("<Button-1>", self.on_click)
+        self.cv.bind("<ButtonPress-1>", self.on_press)
+        self.cv.bind("<B1-Motion>", self.on_drag)
+        self.cv.bind("<ButtonRelease-1>", self.on_release)
+        self.cv.bind("<Button-3>", self.on_right_click)
         self.f_title = ("Microsoft JhengHei UI", 10, "bold")
         self.f_small = ("Microsoft JhengHei UI", 9)
         self.fails = 0
         self.shown = False
         self.data = None
-        self.place_corner()
+        self._drag = None
+        self.place_window()
         self.poll()
 
-    def place_corner(self):
+    def _default_corner(self):
         wa = work_area()
         m = int(14 * self.sf)
         if wa:
-            x, y = wa[2] - self.w - m, wa[3] - self.h - m
+            return wa[2] - self.w - m, wa[3] - self.h - m
+        return self.winfo_screenwidth() - self.w - m, self.winfo_screenheight() - self.h - int(60 * self.sf)
+
+    def _clamp_pos(self, x: int, y: int):
+        vx0, vy0, vx1, vy1 = virtual_bounds()
+        pad = int(28 * self.sf)
+        x = max(vx0 - self.w + pad, min(x, vx1 - pad))
+        y = max(vy0, min(y, vy1 - pad))
+        return int(x), int(y)
+
+    def place_window(self):
+        pos = load_saved_pos()
+        if pos is not None:
+            x, y = self._clamp_pos(pos[0], pos[1])
         else:
-            x, y = self.winfo_screenwidth() - self.w - m, self.winfo_screenheight() - self.h - int(60 * self.sf)
+            x, y = self._default_corner()
         self.geometry(f"{self.w}x{self.h}+{x}+{y}")
 
-    def on_click(self, e):
+    def on_press(self, e):
+        self._drag = {
+            "sx": e.x_root, "sy": e.y_root,
+            "wx": self.winfo_x(), "wy": self.winfo_y(),
+            "lx": e.x, "ly": e.y, "moved": False,
+        }
+
+    def on_drag(self, e):
+        if not self._drag:
+            return
+        dx, dy = e.x_root - self._drag["sx"], e.y_root - self._drag["sy"]
+        if not self._drag["moved"] and (abs(dx) > 4 or abs(dy) > 4):
+            self._drag["moved"] = True
+            self.cv.configure(cursor="fleur")
+        if self._drag["moved"]:
+            nx, ny = self._clamp_pos(self._drag["wx"] + dx, self._drag["wy"] + dy)
+            self.geometry(f"{self.w}x{self.h}+{nx}+{ny}")
+
+    def on_release(self, e):
+        d = self._drag
+        self._drag = None
+        self.cv.configure(cursor="hand2")
+        if not d:
+            return
+        if d["moved"]:
+            save_pos(self.winfo_x(), self.winfo_y())
+            return
         s = self.sf
-        if e.x > self.w - 30 * s and e.y < 26 * s:  # 右上角 ×: 先隱藏
+        if d["lx"] > self.w - 30 * s and d["ly"] < 26 * s:  # 右上角 ×: 先隱藏
             threading.Thread(target=lambda: self._try(dismiss_mini), daemon=True).start()
             self.withdraw()
             self.shown = False
             return
         restore_main()
+
+    def on_right_click(self, e):
+        menu = tk.Menu(self, tearoff=0)
+        menu.add_command(label="🗔 回到主視窗", command=restore_main)
+        menu.add_command(label="↘ 重設回右下角預設位置", command=lambda: (clear_saved_pos(), self.place_window()))
+        menu.add_separator()
+        menu.add_command(label="✕ 暫時隱藏小窗", command=lambda: (
+            threading.Thread(target=lambda: self._try(dismiss_mini), daemon=True).start(),
+            self.withdraw(), setattr(self, "shown", False)
+        ))
+        try:
+            menu.tk_popup(e.x_root, e.y_root)
+        finally:
+            menu.grab_release()
 
     @staticmethod
     def _try(fn, *a):
@@ -150,7 +267,7 @@ class Mini(tk.Tk):
             return
         self.draw(d)
         if not self.shown:
-            self.place_corner()  # 解析度 / 工作列位置可能變了
+            self.place_window()  # 讀取上次記憶的位置 (若解析度變更會自動防出界)
             self.deiconify()
             self.attributes("-topmost", True)
             self.shown = True
@@ -175,11 +292,24 @@ class Mini(tk.Tk):
         c.create_rectangle(pad, y0, w - pad, y1, fill=PANEL, outline="")
         if pct is not None:
             c.create_rectangle(pad, y0, pad + (w - pad * 2) * max(0, min(100, pct)) / 100, y1, fill=color, outline="")
-        # 第 2、3 行: 正在做什麼 / 運作中還是卡住
+        # 第 2、3 行: 正在做什麼 / 運作中還是卡住 (提示可拖曳移動)
         c.create_text(pad, int(47 * s), anchor="w", fill=TEXT, font=self.f_small,
                       text=self.fit(d.get("detail") or "", w - pad * 2, self.f_small))
+        act_str = d.get("act") or "點一下回到主視窗"
+        if "拖曳" not in act_str:
+            act_str = f"{act_str}  ·  按住可拖曳移動"
         c.create_text(pad, int(63 * s), anchor="w", fill=AMBER if d.get("warn") else MUTED, font=self.f_small,
-                      text=self.fit(d.get("act") or "點一下回到主視窗", w - pad * 2, self.f_small))
+                      text=self.fit(act_str, w - pad * 2, self.f_small))
+        # 第 4 行: 佇列進度 (這一批做完幾個 / 共幾個、兩條軌各剩幾個) + 整批的細進度條
+        q = d.get("queue")
+        if q:
+            qpct = d.get("qpct")
+            c.create_text(pad, int(80 * s), anchor="w", fill=TEXT, font=self.f_small,
+                          text=self.fit(q, w - pad * 2 - (70 * s if qpct is not None else 0), self.f_small))
+            if qpct is not None:
+                bx0, bx1, by0, by1 = w - pad - int(62 * s), w - pad, int(78 * s), int(82 * s)
+                c.create_rectangle(bx0, by0, bx1, by1, fill=PANEL, outline="")
+                c.create_rectangle(bx0, by0, bx0 + (bx1 - bx0) * max(0, min(100, qpct)) / 100, by1, fill=PINK, outline="")
 
     def fit(self, text, width, font):
         """太長就截斷加「…」"""

@@ -53,6 +53,26 @@ def ensure_repo(repo, allow, ignore=(), label="模型"):
 
     hub = models._hub_dir()
     repo_dir = os.path.join(hub, "models--" + repo.replace("/", "--"))
+    # 已完整檢查過一次的模型: 直接用本機那份, 不必每次生圖都先連網查一遍 (省好幾秒)
+    import hashlib
+    tag = hashlib.md5(repr((sorted(allow), sorted(ignore))).encode("utf-8")).hexdigest()[:10]
+    marker = os.path.join(repo_dir, f".chibi3d_ok_{tag}")
+    try:
+        with open(marker, encoding="utf-8") as f:
+            done_path = f.read().strip()
+        if done_path and os.path.isdir(done_path):
+            return done_path
+    except OSError:
+        pass
+
+    def _mark(path):
+        try:
+            with open(marker, "w", encoding="utf-8") as f:
+                f.write(path)
+        except OSError:
+            pass
+        return path
+
     try:
         info = HfApi().model_info(repo, files_metadata=True)
     except Exception:  # 離線: 用本機已有的
@@ -73,9 +93,9 @@ def ensure_repo(repo, allow, ignore=(), label="模型"):
         with models.DownloadWatch(label, [repo_dir, xet_dir], total=need, report=detail):
             path = snapshot_download(repo, allow_patterns=list(allow), ignore_patterns=list(ignore) or None)
         detail(f"【下載】{label}：下載完成")
-        return path
-    return snapshot_download(repo, allow_patterns=list(allow), ignore_patterns=list(ignore) or None,
-                             local_files_only=True)
+        return _mark(path)
+    return _mark(snapshot_download(repo, allow_patterns=list(allow), ignore_patterns=list(ignore) or None,
+                                   local_files_only=True))
 
 
 # ---------------------------------------------------------------- 中文描述 -> 英文

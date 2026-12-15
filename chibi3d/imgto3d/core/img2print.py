@@ -434,9 +434,19 @@ def _sample_colored_surface(geoms, n_total=1_500_000, seed=0):
                 uv = (vis.uv[g.faces[fi]] * bary[:, :, None]).sum(1)
                 tex = np.asarray(img.convert("RGB")).astype(np.float32) / 255.0
                 H, W = tex.shape[:2]
-                u = np.mod(uv[:, 0], 1.0) * (W - 1)
-                v = (1 - np.mod(uv[:, 1], 1.0)) * (H - 1)
-                col = tex[np.clip(v.round().astype(int), 0, H - 1), np.clip(u.round().astype(int), 0, W - 1)]
+                u = np.clip(np.mod(uv[:, 0], 1.0) * (W - 1), 0.0, W - 1.0)
+                v = np.clip((1.0 - np.mod(uv[:, 1], 1.0)) * (H - 1), 0.0, H - 1.0)
+                # 雙線性浮點內插 (Bilinear UV Interpolation): 消除眼眶、條紋邊界的像素鋸齒
+                u0 = np.floor(u).astype(int)
+                v0 = np.floor(v).astype(int)
+                u1 = np.minimum(u0 + 1, W - 1)
+                v1 = np.minimum(v0 + 1, H - 1)
+                fu = (u - u0)[:, None]
+                fv = (v - v0)[:, None]
+                col = ((1.0 - fu) * (1.0 - fv) * tex[v0, u0]
+                       + fu * (1.0 - fv) * tex[v0, u1]
+                       + (1.0 - fu) * fv * tex[v1, u0]
+                       + fu * fv * tex[v1, u1])
                 factor = getattr(mat, "baseColorFactor", None)
                 if factor is not None:
                     col = col * (np.asarray(factor[:3], np.float32) / (255.0 if np.max(factor) > 1 else 1.0))
@@ -491,7 +501,9 @@ def voxel_solid(pts, bounds, res):
         solid = ndimage.binary_dilation(shell, iterations=1)
     elif r > 2:
         print(f"  模型有破洞，以 {r} 格體素 (約 {r * pitch:.3g} 單位) 封口", flush=True)
-    field = ndimage.gaussian_filter(solid.astype(np.float32), 0.8)
+    # 解析度越高 (>= 448)，體素越小，高斯平滑半徑降到 0.58 與較少 Taubin 迭代，最大化保留尖耳、髮絲、皇冠等細小銳利特徵
+    hi_res = res >= 448
+    field = ndimage.gaussian_filter(solid.astype(np.float32), 0.58 if hi_res else 0.78)
     verts, faces, _, _ = measure.marching_cubes(field, 0.5)
     mesh = trimesh.Trimesh(verts * pitch + origin, faces, process=True)
     parts = mesh.split(only_watertight=False)
@@ -499,7 +511,7 @@ def voxel_solid(pts, bounds, res):
         big = max(len(p.faces) for p in parts)
         mesh = trimesh.util.concatenate([p for p in parts if len(p.faces) > 0.02 * big])
     mesh.fix_normals()
-    trimesh.smoothing.filter_taubin(mesh, lamb=0.5, nu=-0.53, iterations=20)  # 去掉體素的階梯紋 (不縮水)
+    trimesh.smoothing.filter_taubin(mesh, lamb=0.5, nu=-0.53, iterations=12 if hi_res else 20)  # 去掉體素階梯紋且不融化尖角
     return mesh
 
 
@@ -509,6 +521,8 @@ def voxel_solid(pts, bounds, res):
 #                真實照片 (有陰影、反光) 才需要。不做的話連那個模型都不載入, 也省載入時間
 PAINT_STEPS = 30
 NO_DELIGHT = False
+FUSE_FRONT = False
+PAINT_MAX_FACES = 40000
 
 
 class _NoDelight:
@@ -534,14 +548,16 @@ def hy_paint(raw, rgba, use_cuda, out_glb):
     from hy3dgen.texgen import pipelines as tp
 
     mesh = largest_part(raw)
-    if len(mesh.faces) > 40000:  # 官方流程也是先減面再貼圖 (UV 展開、烘焙才不會太慢)
-        detail(f"貼圖前先減面 ({len(mesh.faces):,} → 40,000 面)…")
-        mesh = mesh.simplify_quadric_decimation(face_count=40000)
+    if len(mesh.faces) > PAINT_MAX_FACES:  # 官方流程也是先減面再貼圖 (旗艦檔位保留 80,000 面維持五官與衣褶UV精度)
+        detail(f"貼圖前先減面 ({len(mesh.faces):,} → {PAINT_MAX_FACES:,} 面)…")
+        mesh = mesh.simplify_quadric_decimation(face_count=PAINT_MAX_FACES)
     orig_init = tp.Hunyuan3DTexGenConfig.__init__
 
     def cfg_init(self, *a, **kw):
         orig_init(self, *a, **kw)
         self.device = "cpu"
+        if PAINT_MAX_FACES > 40000:
+            self.bake_exp = 6  # 拉高正面/正視角烘焙指數，減少斜視角投影鬼影與頭頂接縫黑線
 
     import models
     models.ensure(models.HY_PAINT, "混元貼圖模型", report=detail)
@@ -607,8 +623,10 @@ HY_SHAPE = {
     # 完整版 Hunyuan3D-2 (1.1B, mini 的兩倍大): 雙馬尾、層層裙襬這類複雜角色明顯較好 (設計手冊 18 節)。
     # 4 GB 顯示卡放不下整組, 讀圖 / 推想形狀 / 轉網格三個元件輪流進顯示卡 (實測峰值約 3.1 GB)
     "ultra": ("tencent/Hunyuan3D-2", "hunyuan3d-dit-v2-0", 30, 512),
+    # 最新一代旗艦 Hunyuan3D-2.1 (3.05B MoE 架構 + 專用高精 ShapeVAE): 幾何五官、手指與懸空細節最強 (首次下載約 7.4 GB)
+    "v21": ("tencent/Hunyuan3D-2.1", "hunyuan3d-dit-v2-1", 40, 512),
 }
-HY_QUALITY_NAME = {"fast": "快速", "fine": "精細", "ultra": "超精細"}
+HY_QUALITY_NAME = {"fast": "快速", "fine": "精細", "ultra": "超精細 2.0", "v21": "旗艦 2.1 MoE"}
 
 
 def _hy_swap_components(pipe, t_report):
@@ -647,12 +665,14 @@ def _hy_shape(rgba, use_cuda, quality):
     repo, sub, steps, octree = HY_SHAPE[quality]
     qname = HY_QUALITY_NAME[quality]
     models.ensure(models.HY_SHAPE[quality] + models.hy_flashvdm(quality), "混元形狀模型", report=detail)
-    swap = use_cuda and quality == "ultra"
+    swap = use_cuda and quality in ("ultra", "v21")
+    is_v21 = quality == "v21"
     detail(f"形狀【載入】混元形狀模型 ({qname}版) 到{'記憶體 (再分批搬到顯示卡)' if swap else '顯示卡' if use_cuda else '記憶體'}…")
     pipe = Hunyuan3DDiTFlowMatchingPipeline.from_pretrained(
         repo, subfolder=sub, device="cuda" if use_cuda and not swap else "cpu",
-        dtype=torch.float16 if use_cuda else torch.float32)
-    pipe.enable_flashvdm(mc_algo="mc")
+        dtype=torch.float16 if use_cuda else torch.float32,
+        use_safetensors=not is_v21)
+    pipe.enable_flashvdm(mc_algo="mc", replace_vae=not is_v21)
     if swap:
         _hy_swap_components(pipe, detail)
     detail(f"形狀【AI 運算】從照片推想 3D 形狀 (共 {steps} 步)…")
@@ -703,13 +723,14 @@ def build_hy(rgba, use_cuda, res, k, paint=True, tmp_dir=None, quality="fast", p
         try:
             raw = _hy_shape(rgba, use_cuda, quality)
         except torch.cuda.OutOfMemoryError:
-            if quality != "ultra":
+            if quality not in ("ultra", "v21"):
                 raise
-            # 超精細在比較小的顯示卡上可能放不下: 改用精細版, 不要整個失敗
+            # 大模型在極小顯存卡上若不足: v21 先降 ultra, ultra 再降 fine, 不要整個失敗
             torch.cuda.empty_cache()
-            detail("⚠ 顯示卡記憶體不夠跑超精細，改用精細版…")
-            print("  ⚠ 顯示卡記憶體不夠跑超精細，改用精細版", flush=True)
-            quality = "fine"
+            fallback_q = "ultra" if quality == "v21" else "fine"
+            detail(f"⚠ 顯示卡記憶體不夠跑 {HY_QUALITY_NAME[quality]}，自動改用 {HY_QUALITY_NAME[fallback_q]}…")
+            print(f"  ⚠ 顯示卡記憶體不夠跑 {HY_QUALITY_NAME[quality]}，自動改用 {HY_QUALITY_NAME[fallback_q]}", flush=True)
+            quality = fallback_q
             shape_key = {"model": HY_SHAPE[quality][0].split("/")[-1], "quality": quality, "seed": 0}
             raw = _hy_shape(rgba, use_cuda, quality)
         if dbg:
@@ -722,8 +743,8 @@ def build_hy(rgba, use_cuda, res, k, paint=True, tmp_dir=None, quality="fast", p
     if paint:
         try:
             paint_key = dict(shape_key, paint="hunyuan3d-paint-v2-0-turbo")
-            if PAINT_STEPS != 30 or NO_DELIGHT:  # 加速選項不同, 結果也不同 (預設值時鍵不變, 舊的快取照樣能用)
-                paint_key.update(steps=PAINT_STEPS, delight=not NO_DELIGHT)
+            if PAINT_STEPS != 30 or NO_DELIGHT or PAINT_MAX_FACES != 40000:
+                paint_key.update(steps=PAINT_STEPS, delight=not NO_DELIGHT, max_faces=PAINT_MAX_FACES)
             glb = prog.get("paint", paint_key) if prog else None
             if glb:
                 detail("貼圖【重用】上次畫好的貼圖 (不用重跑 AI)…")
@@ -772,15 +793,25 @@ def build_import(path, res, up="auto"):
             g.apply_transform(R)
     print(f"  讀入 {len(geoms)} 個網格，共 {sum(len(g.faces) for g in geoms):,} 面", flush=True)
 
-    pts, cols = _sample_colored_surface(geoms)
+    pts, cols = _sample_colored_surface(geoms, n_total=2_400_000 if res >= 448 else 1_500_000)
     whole = trimesh.util.concatenate([trimesh.Trimesh(g.vertices, g.faces, process=False) for g in geoms])
     whole.merge_vertices()
 
     if whole.is_watertight and whole.is_volume and len(whole.split(only_watertight=False)) == 1:
         print("  模型本身已是封閉實體，直接使用", flush=True)
         mesh = whole
-        while len(mesh.faces) < 300_000:  # 面太少時細分, 分色邊界才會細
-            mesh = mesh.subdivide()
+        subdivided = False
+        while len(mesh.faces) < (420_000 if res >= 448 else 300_000):  # 面太少時以 Loop 曲面細分，讓表面真正圓滑且分色邊界銳利
+            try:
+                mesh = mesh.subdivide_loop(iterations=1)
+            except Exception:
+                mesh = mesh.subdivide()
+            subdivided = True
+        if subdivided:
+            try:
+                trimesh.smoothing.filter_taubin(mesh, lamb=0.35, nu=-0.37, iterations=3)
+            except Exception:
+                pass
     else:
         print(f"  模型不是封閉實體，以 {res} 格體素重建成實心…", flush=True)
         mesh = voxel_solid(pts, whole.bounds, res)
@@ -829,28 +860,272 @@ def model_thumb(path, dst, size=360, up="auto"):
     render_view(mesh, np.concatenate(cols), size, yaw=-25).save(dst)
 
 
-def mesh_palette(mesh, k):
-    """沒有照片可對照時 (匯入模式): 從模型顏色挑調色盤。
-    依「正面 + 背面看到的畫面」挑, 不是依全身表面積: 臉只佔表面積 1~2%, 但在正面畫面裡很大,
-    人看公仔也是先看正面, 這樣膚色才不會被擠掉。"""
+def fuse_front_photo_colors(mesh, rgba):
+    """正面原圖高清直投融合（Cosine-Feathered High-Res Front Fusion）：
+    - 背面與側面完整保留混元 AI 360° 貼圖的豐富細節
+    - 正面朝向鏡頭且無遮擋的表面（Z 朝上、正面朝 -Y），自動透過剪影 IoU 精準對位原 1024px 高清平面圖，
+      依視角法線餘弦權重平滑融合原圖雙線性內插色彩 -> 讓正臉大眼睛、眼神高光、針織紋路達到原圖級銳利度，不會被 AI 重繪變糊!"""
+    if rgba is None:
+        return
+    try:
+        from scipy import ndimage
+        arr = np.asarray(rgba)
+        if arr.ndim != 3 or arr.shape[2] < 4:
+            return
+        H, W = arr.shape[:2]
+        fmask = arr[:, :, 3] > 128
+        if fmask.sum() < 800:
+            return
+        inside = ndimage.binary_erosion(arr[:, :, 3] > 215, iterations=max(2, min(H, W) // 180))
+        dist_edge = ndimage.distance_transform_edt(inside)
+        edge_feather = np.clip(dist_edge / max(3.0, min(H, W) / 90.0), 0.0, 1.0)
+        rgb = arr[:, :, :3].astype(np.float32) / 255.0
+
+        V = np.asarray(mesh.vertices, dtype=np.float64)
+        N = np.asarray(mesh.vertex_normals, dtype=np.float64)
+        if np.mean(np.einsum("ij,ij->i", N, V - V.mean(0))) < 0:
+            N = -N
+
+        # 列印座標: Z 朝上, 預設正面鏡頭從 -Y 看向 +Y; 自動搜尋原 2D 圖的水平偏轉角 yaw (因應 3/4 側臉姿勢!)
+        vc_center = V.mean(0)
+        tol = 0.014 * np.ptp(V, axis=0).max()
+        ys_m, xs_m = np.where(fmask)
+        bx0, bx1, by0, by1 = xs_m.min(), xs_m.max() + 1, ys_m.min(), ys_m.max() + 1
+        cx, cy, bw, bh = (bx0 + bx1) / 2.0, (by0 + by1) / 2.0, bx1 - bx0, by1 - by0
+
+        def project_view(sign, p=(1.0, 1.0, 0.0, 0.0, 0.0)):
+            sx, sy, tx, ty, yaw = p
+            c_y, s_y = np.cos(yaw), np.sin(yaw)
+            vx = V[:, 0] - vc_center[0]
+            vy = V[:, 1] - vc_center[1]
+            rx = sign * (c_y * vx - s_y * vy)
+            ry = s_y * vx + c_y * vy
+            u = (rx - rx.min()) / max(np.ptp(rx), 1e-9) - 0.5
+            v = 0.5 - (V[:, 2].max() - V[:, 2]) / max(np.ptp(V[:, 2]), 1e-9)
+            cos_f = -(s_y * N[:, 0] + c_y * N[:, 1])
+            dep = ry - ry.min()
+            return cx + (u * sx + tx) * bw, cy - (v * sy + ty) * bh, cos_f, dep
+
+        mm128 = np.asarray(Image.fromarray(fmask.astype(np.uint8) * 255).resize((128, 128))) > 127
+
+        def sil_err(px, py):
+            g = np.zeros((128, 128), bool)
+            gx = np.clip((px / W * 128).astype(int), 0, 127)
+            gy = np.clip((py / H * 128).astype(int), 0, 127)
+            g[gy, gx] = True
+            g = ndimage.binary_closing(g, iterations=2)
+            return 1.0 - (g & mm128).sum() / max((g | mm128).sum(), 1)
+
+        best = None
+        # 先掃描初始 yaw (-24° ~ +24°) 找出原圖拍攝角度，再微調縮放/位移/角度
+        for sign in (1,):
+            init_best = None
+            for deg in (-24, -18, -12, -6, 0, 6, 12, 18, 24):
+                p0 = [1.0, 1.0, 0.0, 0.0, np.deg2rad(deg)]
+                e0 = sil_err(*project_view(sign, p0)[:2])
+                if init_best is None or e0 < init_best[0]:
+                    init_best = (e0, p0)
+            cur, p = init_best[0], list(init_best[1])
+            for step_ in (0.04, 0.02, 0.008):
+                improved = True
+                while improved:
+                    improved = False
+                    for i in range(5):
+                        st = step_ * (1.5 if i == 4 else 1.0)
+                        for d in (st, -st):
+                            q = list(p)
+                            q[i] += d
+                            if i == 4 and abs(q[4]) > np.deg2rad(35):
+                                continue
+                            e = sil_err(*project_view(sign, q)[:2])
+                            if e < cur - 1e-4:
+                                p, cur, improved = q, e, True
+            if best is None or cur < best[0]:
+                best = (cur, sign, p)
+
+        if best is None or (1.0 - best[0]) < 0.80:
+            # 剪影吻合度不足 80% 時不強行融合，避免錯位
+            return
+        err0, sign, p = best
+        px, py, cos_front, depth = project_view(sign, p)
+
+        # 高解析 z-buffer 遮擋測試 (256x256): 被手或圍巾擋住的身體後面不會誤吃到手掌顏色
+        grid = 256
+        ix = np.clip((px / W * grid).astype(int), 0, grid - 1)
+        iy = np.clip((py / H * grid).astype(int), 0, grid - 1)
+        zb = np.full((grid, grid), np.inf)
+        np.minimum.at(zb, (iy, ix), depth)
+        zb = ndimage.minimum_filter(zb, size=3)
+
+        xi = np.clip(px.astype(int), 0, W - 1)
+        yi = np.clip(py.astype(int), 0, H - 1)
+        vis = (cos_front > 0.30) & (depth <= zb[iy, ix] + tol) & inside[yi, xi]
+        if vis.sum() < 300:
+            return
+
+        # 雙線性取樣原圖 RGB
+        u = np.clip(px[vis], 0.0, W - 1.0)
+        v = np.clip(py[vis], 0.0, H - 1.0)
+        u0, v0 = np.floor(u).astype(int), np.floor(v).astype(int)
+        u1, v1 = np.minimum(u0 + 1, W - 1), np.minimum(v0 + 1, H - 1)
+        fu, fv = (u - u0)[:, None], (v - v0)[:, None]
+        photo_col = ((1.0 - fu) * (1.0 - fv) * rgb[v0, u0]
+                     + fu * (1.0 - fv) * rgb[v0, u1]
+                     + (1.0 - fu) * fv * rgb[v1, u0]
+                     + fu * fv * rgb[v1, u1])
+
+        vc_full = np.asarray(mesh.visual.vertex_colors).copy()
+        base_col = vc_full[vis, :3].astype(np.float32) / 255.0
+
+        # 餘弦羽化權重: 正中央最高融合 85% 原圖高清細節，往側面彎曲處平滑過渡回 0% 接軌 AI 貼圖
+        ang_w = np.clip((cos_front[vis] - 0.30) / 0.52, 0.0, 1.0) ** 1.4
+        # 嚴格跨色界保護: 若原圖與 3D 網格局部色差過大 (例如眼眶邊緣些微視差)，融合權重直接降到 0.0 絕不產生殘影!
+        col_diff = np.linalg.norm(photo_col - base_col, axis=1)
+        safe_w = np.clip(1.18 - col_diff * 2.9, 0.0, 1.0)
+        w_blend = (0.85 * ang_w * edge_feather[yi[vis], xi[vis]] * safe_w)[:, None]
+
+        blended = np.clip(base_col * (1.0 - w_blend) + photo_col * w_blend, 0.0, 1.0)
+        vc_full[vis, :3] = np.round(blended * 255.0).astype(np.uint8)
+        mesh.visual.vertex_colors = vc_full
+        print(f"  正面原圖高清融合: 視角 {np.rad2deg(p[4]):+.1f}° · 剪影吻合 {(1.0 - err0) * 100:.0f}% · 強化 {(w_blend[:, 0] > 0.05).sum():,} 個正面紋理頂點", flush=True)
+    except Exception as e:
+        print(f"  (正面高清融合略過: {e})", flush=True)
+
+
+def match_mesh_colors_to_photo(mesh, rgba):
+    """將 AI 貼圖 (混元 Paint / TRELLIS) 產生的頂點顏色，在 CIE Lab 空間對齊回原平面圖主體的真實明度與彩度分佈：
+    - 解決多視角貼圖烘焙後常見的「色調灰灰淡化、偏暗土色或彩度流失」問題
+    - 只做溫和分位數/標準差對齊並夾限倍率，保留眼珠黑、白高光等極端對比，不會過曝"""
+    if rgba is None:
+        return
+    try:
+        from skimage.color import lab2rgb, rgb2lab
+        arr = np.asarray(rgba)
+        if arr.ndim != 3 or arr.shape[2] < 4:
+            return
+        fg_mask = arr[:, :, 3] > 200
+        if fg_mask.sum() < 400:
+            return
+        ref_rgb = arr[fg_mask, :3].astype(np.float32) / 255.0
+
+        vc_full = np.asarray(mesh.visual.vertex_colors).copy()
+        vcol = vc_full[:, :3].astype(np.float32) / 255.0
+        fcol = vcol[mesh.faces].mean(axis=1)
+
+        # 用正面無陰影渲染畫面抽樣模型正面視覺像素，與原平面圖正面對位比較
+        front_img = np.asarray(render_view(mesh, fcol * 255.0, 384, yaw=0, pitch=5, shaded=False)).reshape(-1, 3)
+        fg_3d = np.abs(front_img.astype(int) - np.array([238, 240, 243])).sum(1) > 8
+        if fg_3d.sum() < 400:
+            return
+        src_rgb = front_img[fg_3d].astype(np.float32) / 255.0
+
+        rng = np.random.default_rng(0)
+        if len(ref_rgb) > 50000:
+            ref_rgb = ref_rgb[rng.choice(len(ref_rgb), 50000, replace=False)]
+        if len(src_rgb) > 50000:
+            src_rgb = src_rgb[rng.choice(len(src_rgb), 50000, replace=False)]
+
+        ref_lab = rgb2lab(ref_rgb[None])[0]
+        src_lab = rgb2lab(src_rgb[None])[0]
+        v_lab = rgb2lab(vcol[None])[0]
+
+        # 1. 明度 L: 對齊中位數與四分位距 + 消除 3D 側面/背面假環境光遮蔽 (AO 暗沉)，讓全身都是乾淨無陰影的本色 (Albedo)
+        l_ref_med, l_src_med = np.median(ref_lab[:, 0]), np.median(src_lab[:, 0])
+        iqr_ref = max(np.percentile(ref_lab[:, 0], 82) - np.percentile(ref_lab[:, 0], 18), 8.0)
+        iqr_src = max(np.percentile(src_lab[:, 0], 82) - np.percentile(src_lab[:, 0], 18), 8.0)
+        l_gain = float(np.clip(iqr_ref / iqr_src, 0.92, 1.28))
+        l_shift = float(np.clip(l_ref_med - l_src_med, -10.0, 18.0))
+        v_lab[:, 0] = np.clip((v_lab[:, 0] - l_src_med) * l_gain + l_src_med + 0.92 * l_shift, 0.0, 100.0)
+
+        # 針對有明顯色度 (C > 10，非眼珠黑/灰白) 但被烘焙進陰影的中暗部頂點，柔和拉回明度 (防止粉紅毛衣背面變成暗紅褐土色)
+        v_c = np.hypot(v_lab[:, 1], v_lab[:, 2])
+        mid_shadow = (v_c > 10.0) & (v_lab[:, 0] > 28.0) & (v_lab[:, 0] < l_ref_med)
+        if mid_shadow.any():
+            lift = 0.28 * (l_ref_med - v_lab[mid_shadow, 0])
+            v_lab[mid_shadow, 0] = np.clip(v_lab[mid_shadow, 0] + lift, 0.0, 96.0)
+
+        # 2. 色相偏移 a, b + 彩度倍率 C: 讓整體色溫與鮮豔度貼齊原平面圖
+        for ch in (1, 2):
+            med_diff = float(np.clip(np.median(ref_lab[:, ch]) - np.median(src_lab[:, ch]), -12.0, 12.0))
+            v_lab[:, ch] = v_lab[:, ch] + 0.78 * med_diff
+
+        c_ref = np.hypot(ref_lab[:, 1], ref_lab[:, 2])
+        c_src = np.hypot(src_lab[:, 1], src_lab[:, 2])
+        c_ref_p75 = float(np.percentile(c_ref, 75))
+        c_src_p75 = float(max(np.percentile(c_src, 75), 3.0))
+        # 若原圖本身鮮豔而 3D 貼圖偏淡，自動拉回原圖彩度 (並微增 8% 抵消 3D 漫射光照造成的視覺變淡)
+        chroma_boost = float(np.clip((c_ref_p75 / c_src_p75) * 1.08, 1.04, 1.48))
+        v_lab[:, 1] *= chroma_boost
+        v_lab[:, 2] *= chroma_boost
+
+        out_rgb = np.clip(lab2rgb(v_lab[None])[0], 0.0, 1.0)
+        vc_full[:, :3] = np.round(out_rgb * 255.0).astype(np.uint8)
+        mesh.visual.vertex_colors = vc_full
+        print(f"  色彩對齊原圖: 明度補償 {l_shift:+.1f} (對比 x{l_gain:.2f}) · 鮮豔度 x{chroma_boost:.2f}", flush=True)
+    except Exception as e:
+        print(f"  (色彩對齊略過: {e})", flush=True)
+
+
+def mesh_palette(mesh, k, ref_rgba=None):
+    """從模型顏色挑調色盤：
+    - 若有原平面圖 ref_rgba，直接從『原平面圖主體平坦區像素』挑出 k 種印材代表色！
+      因為使用者看到的就是原平面圖的真實色彩（亮粉紅毛衣、橘虎斑、深黑眼珠、奶油白臉頰、淡紫耳機），
+      不會被 AI 3D 貼圖背面的假陰影拆成「亮粉紅 + 暗紅褐」兩種髒色！
+    - 若沒有原平面圖（純匯入外部 GLB），則依模型正面×2 + 背面×1 畫面挑調色盤。"""
     from skimage.color import rgb2lab
+    from scipy import ndimage
     rng = np.random.default_rng(0)
     vcol = np.asarray(mesh.visual.vertex_colors)[:, :3].astype(np.float32) / 255.0
     fcol = vcol[mesh.faces].mean(axis=1)
     if k <= 1:
         return np.average(fcol, 0, mesh.area_faces)[None]
-    px = []
-    for yaw, n in ((0, 2), (180, 1)):  # 正面算兩倍
-        img = np.asarray(render_view(mesh, fcol * 255, 384, yaw=yaw, pitch=5, shaded=False)).reshape(-1, 3)
-        fg = np.abs(img.astype(int) - np.array([238, 240, 243])).sum(1) > 6
-        px += [img[fg]] * n
-    px = np.concatenate(px).astype(np.float32) / 255.0
-    if len(px) > 3000:
+
+    px = None
+    if ref_rgba is not None:
+        arr = np.asarray(ref_rgba)
+        if arr.ndim == 3 and arr.shape[2] >= 4:
+            m2d = ndimage.binary_erosion(arr[:, :, 3] > 200, iterations=2)
+            if m2d.sum() > 1500:
+                rgb2d = arr[:, :, :3].astype(np.float32) / 255.0
+                lab2d = rgb2lab(rgb2d)
+                # 排除邊緣反鋸齒過渡像素，只取原圖色塊內部乾淨像素
+                g = sum(np.hypot(ndimage.sobel(lab2d[..., c], 0), ndimage.sobel(lab2d[..., c], 1)) for c in range(3))
+                flat = m2d & (g <= max(np.percentile(g[m2d], 60), 2.5))
+                px = rgb2d[flat] if flat.sum() > 1000 else rgb2d[m2d]
+
+    if px is None:
+        chunks = []
+        for yaw, n in ((0, 2), (180, 1)):  # 正面算兩倍
+            img = np.asarray(render_view(mesh, fcol * 255, 384, yaw=yaw, pitch=5, shaded=False)).reshape(-1, 3)
+            fg = np.abs(img.astype(int) - np.array([238, 240, 243])).sum(1) > 6
+            chunks += [img[fg]] * n
+        px = np.concatenate(chunks).astype(np.float32) / 255.0
+
+    if len(px) > 1000:
         lab = rgb2lab(px[None])[0]
         cents = palette_from_pixels(lab, k, rng)
         lbl = np.argmin((((lab * LAB_W)[:, None] - cents[None]) ** 2).sum(-1), axis=1)
-        return np.array([px[lbl == j].mean(0) if (lbl == j).any() else np.full(3, 0.5)
-                         for j in range(len(cents))])
+        out_cols = []
+        for j in range(len(cents)):
+            m = lbl == j
+            if not m.any():
+                out_cols.append(np.full(3, 0.5, dtype=np.float32))
+                continue
+            sub_px = px[m]
+            sub_lab = lab[m]
+            if np.median(sub_lab[:, 0]) < 34:
+                dark = sub_lab[:, 0] <= np.percentile(sub_lab[:, 0], 60)
+                rep = sub_px[dark].mean(0) if dark.sum() >= 20 else sub_px.mean(0)
+            else:
+                # 取中亮段 (排除暗角 AO 陰影，也排除極端白反光點)，最貼近原圖肉眼看到的真實色彩
+                lo, hi = np.percentile(sub_lab[:, 0], [32, 92])
+                clean = (sub_lab[:, 0] >= lo) & (sub_lab[:, 0] <= max(hi, lo + 1.0))
+                rep = sub_px[clean].mean(0) if clean.sum() >= 20 else sub_px.mean(0)
+                if ref_rgba is None:
+                    gray = float(rep.mean())
+                    rep = np.clip(gray + (rep - gray) * 1.14, 0.0, 1.0)
+            out_cols.append(rep)
+        return np.array(out_cols)
     return _mesh_palette_by_area(mesh, k, fcol, rng)
 
 
@@ -982,9 +1257,9 @@ def palette_from_pixels(lab, k, rng):
     cents = _kmeans(x, k0, rng)
     lbl = np.argmin(((x[:, None] - cents[None]) ** 2).sum(-1), axis=1)
     groups = [[cents[j], float((lbl == j).sum())] for j in range(k0) if (lbl == j).any()]
-    # 合併時: 亮度差看輕一點、色相/彩度差看重一點 -> 深綠和黑 (主要差在亮度) 先併,
-    # 粉紅、膚色這種色相明顯不同的顏色優先保留
-    mw = np.array([0.6, 1.3, 1.3]) / LAB_W
+    # 合併時: 亮度差權重壓低 (0.42)、色相/彩度差拉高 (1.45) -> 同一件毛衣或帽子的「亮部 vs 陰影暗部」會優先合併成單一印材槽位,
+    # 不會浪費兩個槽位在同一個部位的明暗上, 把寶貴槽位留給耳機、眼睛、衣服、膚色等真正不同色相的部位!
+    mw = np.array([0.42, 1.45, 1.45]) / LAB_W
     while len(groups) > k:
         best = None
         for i in range(len(groups)):
@@ -1057,9 +1332,11 @@ def quantize_colors(mesh, seg_palette, min_island_mm2=3.0):
     a = np.concatenate([adj[:, 0], adj[:, 1]])
     b = np.concatenate([adj[:, 1], adj[:, 0]])
 
-    # 資料成本 (單位 = 一個「不同色鄰居」的懲罰; 三角形最多 3 個鄰居)
-    lab_f = rgb2lab(fcol[None])[0] * LAB_W
-    lab_p = rgb2lab(pal[None])[0] * LAB_W
+    # 資料成本: 在匯入/AI貼圖模式 (沒有正面投影 alpha) 時壓輕 L 明度權重、加重 a/b 色相權重，
+    # 避免貼圖側面/背面的陰影讓粉紅毛衣跳到棕色印材
+    assign_w = LAB_W if front.any() else np.array([0.55, 1.35, 1.35])
+    lab_f = rgb2lab(fcol[None])[0] * assign_w
+    lab_p = rgb2lab(pal[None])[0] * assign_w
     cd = np.sqrt(((lab_f[:, None] - lab_p[None]) ** 2).sum(-1))
     srt = np.sort(cd, axis=1)
     cd = cd / max(np.median(srt[:, 1] - srt[:, 0]), 1e-3)  # 正規化: 最近 vs 次近 差 ~1
@@ -1212,9 +1489,9 @@ def render_view(mesh, face_rgb, size, yaw, pitch=12.0, shaded=True):
     n = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
     n /= np.linalg.norm(n, axis=1, keepdims=True) + 1e-12
     vis = n[:, 1] < 0
-    light = np.array([-0.35, -0.85, 0.4])
+    light = np.array([-0.32, -0.88, 0.36])
     light /= np.linalg.norm(light)
-    shade = (np.clip(n @ light, 0, 1) * 0.45 + 0.6)[vis].clip(0, 1)
+    shade = (np.clip(n @ light, 0, 1) * 0.24 + 0.80)[vis].clip(0, 1.04)
     if not shaded:  # 挑調色盤用: 不加光影, 畫出原本的顏色
         shade = np.ones_like(shade)
     cols = face_rgb[vis]
@@ -1227,7 +1504,7 @@ def render_view(mesh, face_rgb, size, yaw, pitch=12.0, shaded=True):
     img = Image.new("RGB", (size, size), (238, 240, 243))
     dr = ImageDraw.Draw(img)
     for i in order:
-        c = tuple(int(x) for x in cols[i] * shade[i])
+        c = tuple(min(255, int(round(x))) for x in cols[i] * shade[i])
         dr.polygon([(px[i, 0], py[i, 0]), (px[i, 1], py[i, 1]), (px[i, 2], py[i, 2])], fill=c, outline=c)
     return img
 
@@ -1433,10 +1710,14 @@ def _main():
                     help="輸入是圖片時用哪種方式 (trellis = Hugging Face 雲端 TRELLIS, 要網路); "
                          "輸入是 3D 模型檔 (GLB/OBJ/PLY/STL) 時自動改用匯入")
     ap.add_argument("--up", choices=["auto", "y", "z"], default="auto", help="匯入模型的朝上軸 (auto: GLB/OBJ=Y, 其他=Z)")
-    ap.add_argument("--hy-quality", choices=["fast", "fine", "ultra"], default="fast",
+    ap.add_argument("--hy-quality", choices=["fast", "fine", "ultra", "v21"], default="fast",
                     help="混元形狀品質: fast = Turbo 5 步 (快), fine = 完整 30 步、解析度 384 (細節較多), "
-                         "ultra = 完整版 Hunyuan3D-2 (1.1B)、解析度 512 (複雜角色明顯較好, 第一次要下載約 5 GB)")
+                         "ultra = 完整版 Hunyuan3D-2 (1.1B)、解析度 512, "
+                         "v21 = 最新旗艦版 Hunyuan3D-2.1 (3.05B MoE)、40 步、解析度 512 (五官與細節最強)")
     ap.add_argument("--paint-steps", type=int, default=30, help="混元 AI 貼圖多視角繪圖步數 (原版 30; 15 約快一倍)")
+    ap.add_argument("--paint-faces", type=int, default=40000, help="貼圖前保留的最大面數 (預設 40000; 旗艦可用 80000)")
+    ap.add_argument("--fuse-front", action="store_true",
+                    help="AI 貼圖完成後，將原 1024px 高清平面圖以餘弦羽化融合回正面五官與紋理")
     ap.add_argument("--no-delight", action="store_true",
                     help="混元 AI 貼圖不做去光影 (AI 生成的柔光概念圖不需要; 真實照片建議保留)")
     ap.add_argument("--no-paint", action="store_true", help="混元模式不用 AI 貼圖, 改用照片投影上色 (較快, 效果較差)")
@@ -1456,17 +1737,18 @@ def _main():
     ap.add_argument("--restart", action="store_true",
                     help="重新開始: 不用上次留下的去背 / 形狀 / 貼圖 (預設會從中斷處繼續)")
     a = ap.parse_args()
-    global PAINT_STEPS, NO_DELIGHT
-    PAINT_STEPS, NO_DELIGHT = max(4, min(50, a.paint_steps)), a.no_delight
+    global PAINT_STEPS, NO_DELIGHT, FUSE_FRONT, PAINT_MAX_FACES
+    is_v21 = (a.mode == "hy" and a.hy_quality == "v21")
+    PAINT_STEPS, NO_DELIGHT = max(30 if is_v21 else 4, min(50, a.paint_steps)), a.no_delight
+    FUSE_FRONT = bool(a.fuse_front or is_v21)
+    PAINT_MAX_FACES = max(20000, min(120000, max(80000 if is_v21 else 0, int(a.paint_faces))))
     is_model = os.path.splitext(a.image)[1].lower() in MODEL_EXTS
     if is_model:
         a.mode = "import"
-    # 封口成實心時的體素解析度。實測 (設計手冊 18 節): 簡單造型 256 / 384 看不出差別,
-    # 但雙馬尾、層層裙襬這類複雜角色 256 會把髮束和裙褶抹平, 384 保留得多很多。
-    # 雲端匯入 / TRELLIS / 混元精細以上本身細節多, 用 384; 混元快速版本身就粗, 維持 256 (比較快)
-    res = a.res or {"hy": 384 if a.hy_quality in ("fine", "ultra") else 256, "ai": 256, "relief": 220,
-                    "import": 384, "trellis": 384}[a.mode]
-    k = max(1, min(8, a.colors))
+    # 封口成實心時的體素解析度: v21 旗艦用 480 高密保特徵體素; 精細/超精細/TRELLIS 用 384; 快速版維持 256
+    res = a.res or {"hy": (480 if a.hy_quality == "v21" else 384 if a.hy_quality in ("fine", "ultra") else 256),
+                    "ai": 256, "relief": 220, "import": 384, "trellis": 384}[a.mode]
+    k = max(1, min(16, a.colors))  # 8 色以上給有混色功能的印表機 (之後用「轉成混色」以少數線材混出)
 
     name = os.path.splitext(os.path.basename(a.image))[0]
     a.out = a.out or os.path.dirname(os.path.abspath(a.image))
@@ -1566,8 +1848,14 @@ def _main():
     step(4, f"整理網格、分成 {k} 種顏色")
     detail(f"縮放到高度 {a.height:g} mm、修補網格…")
     mesh = finalize(mesh, a.height)
-    if seg_palette is None:  # 匯入模式: 沒有照片, 從模型顏色挑調色盤
-        seg_palette = mesh_palette(mesh, k)
+    if seg_palette is None:  # AI 貼圖 / TRELLIS / 匯入模式: 若有原平面圖先將 3D 貼圖色域對齊回原圖，再挑調色盤
+        if rgba is not None:
+            detail("校正 3D 貼圖明度與鮮豔度以貼近原平面圖…")
+            match_mesh_colors_to_photo(mesh, rgba)
+            if FUSE_FRONT:
+                detail("融合原圖 1024px 高清正面五官與服裝紋理…")
+                fuse_front_photo_colors(mesh, rgba)
+        seg_palette = mesh_palette(mesh, k, ref_rgba=rgba)
     detail(f"把顏色歸成 {k} 種印材…")
     labels, palette, share = quantize_colors(mesh, seg_palette)
     ext = mesh.extents

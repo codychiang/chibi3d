@@ -511,7 +511,9 @@ class Handler(BaseHTTPRequestHandler):
         if p == "/api/open":
             path = b.get("path", "")
             if path and os.path.exists(path):
-                os.startfile(path if os.path.isdir(path) else os.path.dirname(path))
+                sys.path.insert(0, os.path.normpath(os.path.join(HERE, "..", "..", "imgto3d", "core")))
+                import app_common as _ac
+                _ac.open_folder_focused(path)
             return self._json({"ok": True})
         if p == "/api/quit":
             LLM.stop()

@@ -1,0 +1,41 @@
+/* 混色調色盤嵌進 Chibi3D「超精緻 3D」中間檢視時的外觀 (在 style.css 之後載入，只作用在 Shadow DOM 裡) */
+:host {
+  color-scheme: dark; height: 100%;
+  /* 跟 Chibi3D 同一套深色: app.css 的 --bg / --panel / --panel-2 / --line / --text / --muted */
+  --bg: #0b0f1a; --surf: #111727; --surf2: #172036; --ink: #e8edf6; --mut: #8e9ab0; --line: #212b42;
+  --shadow: 0 1px 2px #0000004d, 0 10px 30px #00000059;
+  --r: 14px;
+  display: block;
+}
+.mx-body {
+  height: 100%; overflow-y: auto; overflow-x: hidden; background: transparent;
+  font: 14px/1.5 "Segoe UI Variable Text", "Segoe UI", "Microsoft JhengHei UI", "Microsoft JhengHei", system-ui, sans-serif;
+}
+/* 中間區塊比整頁窄: 拿掉大邊距與最大寬度 */
+.band { max-width: none; padding: 10px 16px; }
+.top { padding-top: 6px; padding-bottom: 6px; align-items: center; }
+/* 原本只屬於獨立網頁 / claude.ai 線上版的東西 */
+.top h1, #online, #dlproj, .notes { display: none !important; }
+/* 主要按鈕用 Chibi3D 的粉紅 */
+.btn.pri { background: #f472b6; color: #3b0a24; border-color: #f472b6; }
+.btn.pri:hover:not(:disabled) { background: #f9a8d4; }
+.mx-layer { position: relative; z-index: 50; }
+/* 上方工具列 (來源、載入、復原 / 重做、重設、複製設定、轉成混色、匯出) 固定在最上面: 捲動或全螢幕時都按得到 */
+.top { position: sticky; top: 0; z-index: 30; background: var(--bg); box-shadow: 0 6px 12px -10px #000; }
+/* 在 Chibi3D 裡: 這排放在上方工具列的中間空白處 (左邊是 2D / 3D / 混色縮圖，右邊是資料夾等按鈕；變數由 ultra.js 的 mixInsets 設) */
+/* 只在全螢幕 (ultra.js 給宿主加 .mx-inline) 時才擠進中間; 一般視窗維持原本的排法 */
+:host(.mx-inline) .band.top { padding: 12px var(--mxR, 16px) 10px var(--mxL, 16px); min-height: var(--mxH, auto);
+  align-items: flex-start; align-content: flex-start; justify-content: flex-start; gap: 10px 14px; }
+:host(.mx-inline) .top .sub { gap: 6px 8px; }
+/* 「全部耗材」可折疊 */
+.mx-strip-head { display: flex; align-items: center; gap: 10px; margin-top: 10px; flex-wrap: wrap; }
+.mx-fold { border: 1px solid var(--line); background: var(--surf); color: var(--ink); border-radius: 9px; padding: 5px 12px; font-size: 13px; font-weight: 600; cursor: pointer; }
+.mx-fold:hover { border-color: #f472b6; }
+.mx-fold .mx-n { font-weight: 400; color: var(--mut); }
+.mx-caret { display: inline-block; transition: transform .15s; }
+.mx-strip-head.collapsed .mx-caret { transform: rotate(-90deg); }
+.mx-dots { display: none; flex-wrap: wrap; gap: 4px; }
+.mx-strip-head.collapsed .mx-dots { display: flex; }
+.mx-dots button { width: 20px; height: 20px; border-radius: 6px; border: 1px solid #fff4; cursor: pointer; padding: 0; }
+.mx-dots button[aria-pressed="true"] { outline: 2px solid #fff; outline-offset: 1px; }
+.strip.mx-collapsed { display: none; }

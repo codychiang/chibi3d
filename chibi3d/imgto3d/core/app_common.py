@@ -22,26 +22,33 @@ EST_SEC = {
     "hy_shape_fast": 60,  # 混元形狀 Turbo 5 步 (含載入模型)
     "hy_shape_fine": 90,  # 混元形狀完整 30 步 + FlashVDM (含載入模型)
     "hy_shape_ultra": 240,  # 完整版 Hunyuan3D-2, 元件輪流進顯示卡 (實測 2.5～4 分鐘, 含封口 384)
+    "hy_shape_v21": 390,  # 旗艦版 Hunyuan3D-2.1 (3.05B MoE, 40 步 + 專用 ShapeVAE + 480 高密封口)
     "hy_paint": 95,  # AI 360 度貼圖 (CPU 混用) + 轉換貼圖顏色
+    "hy_paint_hq": 165,  # 完整 30 步高品質貼圖 + 80,000 面 UV + 正面 1024px 高清融合
     "hy_project": 45,  # 不用 AI 貼圖, 改照片投影上色
     "ai": 150,  # TripoSR
     "relief": 60,  # 浮雕
     "import": 105,  # 匯入 3D 模型檔
     "trellis": 240,  # TRELLIS 雲端 (排隊 + 運算 + 下載) + 匯入處理
 }
-HY_SHAPE_TIME = {"fast": "快速（約 1 分鐘）", "fine": "精細（約 1.5 分鐘）", "ultra": "超精細（約 4 分鐘）"}
+HY_SHAPE_TIME = {
+    "fast": "快速（約 1 分鐘）", "fine": "精細（約 1.5 分鐘）",
+    "ultra": "超精細 2.0（約 4 分鐘）", "v21": "旗艦 2.1（約 6.5 分鐘）",
+}
 HY_PAINT_TIME = "約 1.5 分鐘"
 
 # 參數組: 一般人選一個就好; 「自訂」才打開進階設定
 PRESETS = {
-    "fine": ("精細（建議）", "形狀細節較多＋AI 360 度貼圖"),
-    "ultra": ("超精細", "完整版混元形狀，髮束、裙褶等複雜細節最好；第一次要下載約 5 GB"),
+    "flagship": ("👑 旗艦 2.1（本機最高品質）", "最新混元 2.1 (3.05B MoE) 形狀＋30 步高精貼圖＋正臉 1024px 原圖高清融合；首次下載約 7.4 GB"),
+    "ultra": ("超精細 2.0", "完整版混元 1.1B 形狀，髮束、裙褶等複雜細節好；第一次要下載約 5 GB"),
+    "fine": ("精細（均衡建議）", "形狀細節較多＋AI 360 度貼圖"),
     "standard": ("標準", "混元形狀＋AI 貼圖，稍快"),
     "preview": ("快速預覽", "先看形狀，顏色用照片投影"),
     "trellis": ("TRELLIS（雲端）", "Hugging Face 雲端，品質高；免費額度每天幾分鐘，用完要等或付費；要網路、圖片會上傳"),
     "custom": ("自訂", "自己調整進階設定"),
 }
-PRESET_VALUES = {  # mode, 混元形狀品質, AI 貼圖, 細緻度 (0 = 自動: img2print 依形狀品質決定 256 / 384)
+PRESET_VALUES = {  # mode, 混元形狀品質, AI 貼圖, 細緻度 (0 = 自動: img2print 依形狀品質決定 256 / 384 / 480)
+    "flagship": ("hy", "v21", True, 0),
     "standard": ("hy", "fast", True, 0),
     "fine": ("hy", "fine", True, 0),
     "ultra": ("hy", "ultra", True, 0),
@@ -54,7 +61,8 @@ def preset_seconds(key):
     mode, q, paint, _ = PRESET_VALUES[key]
     if mode != "hy":
         return EST_SEC.get(mode, 120)
-    return EST_SEC["hy_base"] + EST_SEC["hy_shape_" + q] + EST_SEC["hy_paint" if paint else "hy_project"]
+    paint_key = ("hy_paint_hq" if q == "v21" else "hy_paint") if paint else "hy_project"
+    return EST_SEC["hy_base"] + EST_SEC["hy_shape_" + q] + EST_SEC[paint_key]
 
 
 def fmt_min(sec):
@@ -247,3 +255,123 @@ def worker_env(venv):
     env["U2NET_HOME"] = os.path.join(models, "u2net")
     env["HF_HUB_DISABLE_SYMLINKS_WARNING"] = "1"
     return env
+
+
+def _allow_fg_and_focus(target_hint="", is_folder=False):
+    """Windows 背景 Python 服務開啟檔案總管或瀏覽器時, Edge App 視窗常因 Foreground Lock 搶住前景導致新視窗只在工作列閃爍。
+    這裡在啟動前開放前景權限, 並在開啟後短暫輪詢把新開的檔案總管 / 瀏覽器視窗帶到最上層並取得焦點。"""
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+        import time
+        u32 = ctypes.windll.user32
+        k32 = ctypes.windll.kernel32
+        u32.AllowSetForegroundWindow(-1)  # ASFW_ANY
+        fg0 = u32.GetForegroundWindow()
+        hint = (target_hint or "").lower()
+
+        def _bring_up():
+            for _ in range(18):
+                time.sleep(0.08)
+                cur = u32.GetForegroundWindow()
+                # 若前景已經不再是原本的 Chibi3D Edge 視窗，代表系統已成功切過去，補一次 Focus 即可
+                if cur and cur != fg0:
+                    return
+                matches = []
+
+                @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+                def _cb(hwnd, _):
+                    if not u32.IsWindowVisible(hwnd) or hwnd == fg0:
+                        return True
+                    cls = ctypes.create_unicode_buffer(64)
+                    u32.GetClassNameW(hwnd, cls, 64)
+                    cname = cls.value
+                    n = u32.GetWindowTextLengthW(hwnd)
+                    buf = ctypes.create_unicode_buffer(n + 1) if n > 0 else None
+                    title = (u32.GetWindowTextW(hwnd, buf, n + 1) and buf.value) if buf else ""
+                    if title.startswith("Chibi3D Studio") or title.startswith("Img2Print Studio"):
+                        return True
+                    if is_folder and cname in ("CabinetWClass", "ExploreWClass"):
+                        if not hint or hint in title.lower():
+                            matches.insert(0, hwnd)
+                        else:
+                            matches.append(hwnd)
+                    elif not is_folder and cname in ("Chrome_WidgetWin_1", "MozillaWindowClass", "ApplicationFrameWindow"):
+                        if title:
+                            matches.append(hwnd)
+                    return True
+
+                u32.EnumWindows(_cb, 0)
+                if matches:
+                    target = matches[0]
+                    if u32.IsIconic(target):
+                        u32.ShowWindow(target, 9)  # SW_RESTORE
+                    else:
+                        u32.ShowWindow(target, 5)  # SW_SHOW
+                    # 暫借前景執行緒輸入佇列 + 模擬 Alt 鍵放開，解除 Windows SetForegroundWindow 鎖定
+                    fg_now = u32.GetForegroundWindow()
+                    tid_fg = u32.GetWindowThreadProcessId(fg_now, None) if fg_now else 0
+                    tid_me = k32.GetCurrentThreadId()
+                    attached = False
+                    if tid_fg and tid_fg != tid_me:
+                        attached = bool(u32.AttachThreadInput(tid_me, tid_fg, True))
+                    try:
+                        u32.keybd_event(0x12, 0, 0, 0)       # VK_MENU press
+                        u32.keybd_event(0x12, 0, 0x0002, 0)  # VK_MENU keyup
+                        u32.BringWindowToTop(target)
+                        u32.SetForegroundWindow(target)
+                        u32.SetFocus(target)
+                    finally:
+                        if attached:
+                            u32.AttachThreadInput(tid_me, tid_fg, False)
+                    if u32.GetForegroundWindow() == target:
+                        return
+
+        import threading
+        threading.Thread(target=_bring_up, daemon=True).start()
+    except Exception:
+        pass
+
+
+def open_folder_focused(path, select_file=False):
+    """開啟資料夾（或選取指定檔案）並強制將檔案總管視窗移到前景取得 Focus"""
+    if not path or not os.path.exists(path):
+        return
+    path = os.path.normpath(os.path.abspath(path))
+    is_file = os.path.isfile(path)
+    folder = os.path.dirname(path) if is_file else path
+    if os.name == "nt":
+        try:
+            import ctypes
+            ctypes.windll.user32.AllowSetForegroundWindow(-1)
+        except Exception:
+            pass
+        if is_file and select_file:
+            subprocess.Popen(["explorer.exe", f"/select,{path}"])
+        elif is_file:
+            subprocess.Popen(["explorer.exe", f"/select,{path}"])
+        else:
+            subprocess.Popen(["explorer.exe", folder])
+        _allow_fg_and_focus(os.path.basename(folder), is_folder=True)
+    else:
+        subprocess.Popen(["xdg-open", folder])
+
+
+def open_url_focused(url):
+    """開啟網頁並強制將瀏覽器視窗移到前景取得 Focus"""
+    u = str(url or "")
+    if not u.lower().startswith(("https://", "http://")):
+        return
+    if os.name == "nt":
+        try:
+            import ctypes
+            ctypes.windll.user32.AllowSetForegroundWindow(-1)
+        except Exception:
+            pass
+        os.startfile(u)
+        _allow_fg_and_focus("", is_folder=False)
+    else:
+        import webbrowser
+        webbrowser.open(u)

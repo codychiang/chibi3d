@@ -1,0 +1,1922 @@
+// Chibi3D Studio — 「✨ 超精緻 3D」分頁前端邏輯
+// 串接 Nano Banana / FLUX 雲端超精緻 3D 渲染圖 + 一鍵平面轉 3D 列印模型 (STL / 多色 3MF)
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+
+import {
+  getState, saveSettings, randomCharacter, chooseImage, makeModel, convertUnconvertedWorks, addBase, stopAll,
+  toggleFavorite, removeWork, exportWork, openFolder, openUrl, setWindowVisible, onJobDone,
+  saveHfToken, saveGeminiKey, cloudGenerate, cloudGenerateBatch, convert2dImage, buildAntigravityPrompt, importInboxImage,
+  checkTrellisStatus, getWorkDetails, cancelQueued, setView3d, reconvertColors, recolor3d, revert3d, reoutput3d,
+} from "./api.js";
+import { askChoice, askConfirm } from "./dialog.js";
+import { attachZoom } from "./zoompan.js";
+
+const $ = (id) => document.getElementById(id);
+const fileUrl = (p) => "/file?path=" + encodeURIComponent(p);
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const fmtClock = (s) => { s = Math.max(0, s | 0); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
+const fmtTime = (sec) => (sec >= 90 ? `${(sec / 60).toFixed(1).replace(".0", "")} 分鐘` : `${Math.round(sec)} 秒`);
+
+let S = null;
+let selId = null;
+let uiMode = "gen";          // "gen" = 描述生超精緻3D / "2d" = 平面圖轉3D
+let centerTab = "img";       // "img" = 圖片 / "3d" = 360° 3D 模型
+let viewMode = "full";       // "full" / "ams" / "wire"
+let showBase = true;
+let cloudStyle = "scale";
+let cloudEngine = "antigravity";
+let preset3d = "ultra";
+let restyle2d = false;
+
+let refGenFile = null;       // { name, data, preview }
+let upload2dFile = null;     // { name, data, preview }
+let loadedKey = "";
+let logTotal = 0;
+let logLines = [];
+const memo = {};
+const seen3d = {};
+
+function changed(name, ...data) {
+  const k = JSON.stringify(data);
+  if (memo[name] === k) return false;
+  memo[name] = k;
+  return true;
+}
+
+function toast(msg, ms = 3200) {
+  const t = $("toast");
+  t.textContent = msg;
+  t.classList.remove("hidden");
+  clearTimeout(toast.h);
+  toast.h = setTimeout(() => t.classList.add("hidden"), ms);
+}
+
+function act(promise, okMsg) {
+  return promise.then((r) => {
+    if (okMsg) toast(typeof okMsg === "function" ? okMsg(r) : okMsg, 3500);
+    poll();
+    return r;
+  }).catch((e) => {
+    toast(e.message || String(e), 5000);
+    poll();
+  });
+}
+
+const curWork = () => (S && S.works.find((w) => w.id === selId)) || null;
+
+// ================================================================ Three.js 360° 3D 檢視器
+const host = $("viewer");
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.NoToneMapping;
+host.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(32, 1, 1, 5000);
+camera.position.set(160, 120, 200);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.dampingFactor = 0.08;
+controls.target.set(0, 30, 0);
+
+// 中性平衡棚光 (正面總亮度 ≈ 1.0，不沖淡原圖飽和度，背面保留立體輪廓)
+scene.add(new THREE.HemisphereLight(0xffffff, 0x8a95ad, 0.58));
+const keyL = new THREE.DirectionalLight(0xffffff, 0.58);
+keyL.position.set(150, 240, 220);
+scene.add(keyL);
+const fillL = new THREE.DirectionalLight(0xffffff, 0.24);
+fillL.position.set(-200, 120, -150);
+scene.add(fillL);
+const rimL = new THREE.DirectionalLight(0xf8fafc, 0.20);
+rimL.position.set(0, 160, -240);
+scene.add(rimL);
+const grid = new THREE.GridHelper(180, 18, 0x9d4b79, 0x232c47);
+scene.add(grid);
+
+let model = null, modelBox = null;
+const loader = new GLTFLoader();
+
+function fitView(animate = true) {
+  if (!modelBox) return;
+  const size = modelBox.getSize(new THREE.Vector3()), c = modelBox.getCenter(new THREE.Vector3());
+  const dir = new THREE.Vector3(0.35, 0.25, 1).normalize();
+  const vf = THREE.MathUtils.degToRad(camera.fov) / 2;
+  const dist = (Math.max(size.y, size.x / (camera.aspect || 1)) / 2) / Math.tan(vf) * 1.25 + size.z / 2;
+  const to = c.clone().add(dir.multiplyScalar(dist));
+  if (!animate) { camera.position.copy(to); controls.target.copy(c); return; }
+  const from = camera.position.clone(), tFrom = controls.target.clone(), t0 = performance.now();
+  const step = (now) => {
+    const k = Math.min(1, (now - t0) / 420), e = 1 - Math.pow(1 - k, 3);
+    camera.position.lerpVectors(from, to, e);
+    controls.target.lerpVectors(tFrom, c, e);
+    if (k < 1) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+
+function resize() {
+  const w = host.clientWidth, h = host.clientHeight;
+  if (!w || !h) return;
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+  renderer.setSize(w, h, false);
+}
+new ResizeObserver(resize).observe(host);
+(function anim() {
+  requestAnimationFrame(anim);
+  if (!host.classList.contains("hidden")) {
+    controls.update();
+    renderer.render(scene, camera);
+  }
+})();
+
+function setEmpty(title, sub, loading = false) {
+  const el = $("empty");
+  el.classList.remove("hidden");
+  el.classList.toggle("loading", loading);
+  el.querySelector(".empty-title").textContent = title;
+  el.querySelector(".empty-sub").textContent = sub;
+}
+function hideEmpty() { $("empty").classList.add("hidden"); }
+
+const srgbToLinear = (c) => (c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
+
+function convertGeoColorsToLinear(geo) {
+  // trimesh 輸出的 GLB COLOR_0 存的是 sRGB 8-bit 數值，但 glTF 2.0 規範與 Three.js 會直接把它當作 Linear-sRGB 再套一次 gamma，導致顏色整整被沖淡發白！這裡還原成真正的線性色值。
+  const col = geo.attributes.color;
+  if (!col || col.userData?._linearFixed) return;
+  const n = col.count, itemSize = col.itemSize || 3;
+  const out = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) {
+    out[i * 3] = srgbToLinear(col.getX(i));
+    out[i * 3 + 1] = srgbToLinear(col.getY(i));
+    out[i * 3 + 2] = srgbToLinear(itemSize >= 3 ? col.getZ(i) : 0);
+  }
+  const attr = new THREE.BufferAttribute(out, 3);
+  attr.userData = { _linearFixed: true };
+  geo.setAttribute("color", attr);
+}
+
+function showModel(w) {
+  const r = w && w.result;
+  const useBase = showBase && w && w.base;
+  const path = r && (useBase ? w.base.glb_ams : viewMode === "ams" ? r.glb_ams : r.glb_full || r.glb_ams);
+  const keyNow = path ? `${path}|${viewMode}|${(r.palette || []).join()}` : `none|${w ? w.id + w.status + w.phase : ""}`;
+  if (keyNow === loadedKey) return;
+  loadedKey = keyNow;
+  if (!path) {
+    if (model) { scene.remove(model); model = null; modelBox = null; }
+    return;
+  }
+  const first = !model;
+  loader.load(fileUrl(path) + "&t=" + Date.now(), (g) => {
+    if (loadedKey !== keyNow) return;
+    if (model) scene.remove(model);
+    model = new THREE.Group();
+    g.scene.traverse((o) => {
+      if (!o.isMesh) return;
+      const geo = o.geometry;
+      if (!geo.attributes.normal) geo.computeVertexNormals();
+      convertGeoColorsToLinear(geo);
+      if (viewMode === "wire") {
+        model.add(new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.9, polygonOffset: true, polygonOffsetFactor: 1 })));
+        model.add(new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: 0xf9a8d4, wireframe: true, transparent: true, opacity: 0.35 })));
+      } else {
+        model.add(new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.68, metalness: 0.0 })));
+      }
+    });
+    model.rotation.x = -Math.PI / 2;
+    scene.add(model);
+    model.updateMatrixWorld(true);
+    const b0 = new THREE.Box3().setFromObject(model, true), c0 = b0.getCenter(new THREE.Vector3());
+    model.position.set(-c0.x, -b0.min.y, -c0.z);
+    model.updateMatrixWorld(true);
+    modelBox = new THREE.Box3().setFromObject(model, true);
+    resize();
+    if (first) fitView(false);
+    else fitView(true);
+    if (ed.active) edInit();  // 編輯中換成新載入的分色模型
+  });
+}
+
+// ================================================================ 檔案拖放與讀取工具
+function readFileData(file) {
+  return new Promise((resolve, reject) => {
+    if (!file || !/^image\//i.test(file.type)) {
+      reject(new Error("請選擇 PNG、JPG 或 WebP 圖片檔案"));
+      return;
+    }
+    const fr = new FileReader();
+    fr.onload = () => {
+      const dataUrl = String(fr.result || "");
+      resolve({ name: file.name, preview: dataUrl, data: dataUrl.split(",")[1] || "" });
+    };
+    fr.onerror = () => reject(new Error("讀取圖片失敗"));
+    fr.readAsDataURL(file);
+  });
+}
+
+function bindDropzone(dzEl, inputEl, onLoaded) {
+  dzEl.addEventListener("click", (e) => {
+    if (e.target.closest(".dz-clear")) return;
+    inputEl.click();
+  });
+  inputEl.addEventListener("change", async () => {
+    if (!inputEl.files || !inputEl.files[0]) return;
+    try { onLoaded(await readFileData(inputEl.files[0])); } catch (err) { toast(err.message); }
+    inputEl.value = "";
+  });
+  dzEl.addEventListener("dragover", (e) => { e.preventDefault(); dzEl.classList.add("drag"); });
+  dzEl.addEventListener("dragleave", () => dzEl.classList.remove("drag"));
+  dzEl.addEventListener("drop", async (e) => {
+    e.preventDefault();
+    dzEl.classList.remove("drag");
+    const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+    if (!f) return;
+    try { onLoaded(await readFileData(f)); } catch (err) { toast(err.message); }
+  });
+}
+
+bindDropzone($("dzRefGen"), $("fileRefGen"), (info) => {
+  refGenFile = info;
+  $("imgRefGen").src = info.preview;
+  $("lblRefGen").textContent = `參考圖：${info.name}`;
+  $("dzRefGenEmpty").classList.add("hidden");
+  $("dzRefGenPreview").classList.remove("hidden");
+});
+$("btnClearRefGen").onclick = (e) => {
+  e.stopPropagation();
+  refGenFile = null;
+  $("dzRefGenEmpty").classList.remove("hidden");
+  $("dzRefGenPreview").classList.add("hidden");
+};
+
+bindDropzone($("dz2d"), $("file2d"), (info) => {
+  upload2dFile = info;
+  $("img2d").src = info.preview;
+  $("lbl2d").textContent = info.name;
+  $("dz2dEmpty").classList.add("hidden");
+  $("dz2dPreview").classList.remove("hidden");
+});
+$("btnClear2d").onclick = (e) => {
+  e.stopPropagation();
+  upload2dFile = null;
+  $("dz2dEmpty").classList.remove("hidden");
+  $("dz2dPreview").classList.add("hidden");
+};
+
+// ================================================================ 模式切換與按鈕更新
+function updateModeUI() {
+  const isGen = uiMode === "gen";
+  $("modeBtnGen").classList.toggle("on", isGen);
+  $("modeBtn2d").classList.toggle("on", !isGen);
+  $("paneGen").classList.toggle("hidden", !isGen);
+  $("pane2d").classList.toggle("hidden", isGen);
+
+  const needCloud = isGen || restyle2d;
+  $("secStyle").classList.toggle("hidden", !needCloud);
+  $("genExtraOpts").classList.toggle("hidden", !isGen);
+  $("secCloudEngine").classList.toggle("hidden", !needCloud);
+  $("box2dNote").classList.toggle("hidden", isGen || !restyle2d);
+
+  updateActionButtons();
+}
+
+function isLocalGenEngine(key = cloudEngine) {
+  const e = (S && S.cloud_engines || []).find((x) => x.key === key);
+  return e ? e.provider === "local" : key === "sana-local";
+}
+
+function isCloud3dPreset(key = preset3d) {
+  return key === "trellis";
+}
+
+function is3dPhase(ph) {
+  return ph === "3D" || ph === "雲端 3D" || ph === "雲端預檢" || ph === "整理";
+}
+
+function updateActionButtons() {
+  const runningLocal = !!(S && S.job === "run");
+  const runningCloud = !!(S && S.cloud_job === "run");
+  const genUsesLocal = isLocalGenEngine(cloudEngine);
+  const p3UsesCloud = isCloud3dPreset(preset3d);
+  const genLaneBusy = genUsesLocal ? runningLocal : runningCloud;
+  const genOtherBusy = genUsesLocal ? runningCloud : runningLocal;
+  const p3LaneBusy = p3UsesCloud ? runningCloud : runningLocal;
+  const p3OtherBusy = p3UsesCloud ? runningLocal : runningCloud;
+  const btnMain = $("btnOneClick");
+  const btnSub = $("btnImgOnly");
+
+  // 本機 GPU 軌（本機 1024px 生圖 / 本機混元 3D）與雲端軌（雲端生圖 / TRELLIS 雲端 3D）完全獨立對稱並行！
+  btnMain.classList.remove("stop");
+  if (uiMode === "gen") {
+    const nImg = Math.max(1, Math.min(12, parseInt($("selCloudCount").value, 10) || 1));
+    if (!genLaneBusy && genOtherBusy) {
+      btnMain.textContent = genUsesLocal
+        ? "⚡ 立即本機生圖 ＋ 自動接續轉 3D（與雲端並行！）"
+        : "⚡ 立即雲端生圖 ＋ 自動接續轉 3D（與本機並行！）";
+      btnSub.textContent = `🖼 只產生 ${nImg} 張平面圖，不轉 3D（${genUsesLocal ? "本機" : "雲端"}，可與另一軌並行）`;
+    } else if (genLaneBusy) {
+      btnMain.textContent = "➕ 排入超精緻生圖 ＋ 自動轉 3D 佇列";
+      btnSub.textContent = `➕ 只產生 ${nImg} 張平面圖，不轉 3D（排入${genUsesLocal ? "本機" : "雲端"}佇列）`;
+    } else {
+      btnMain.textContent = "🚀 一鍵：超精緻 3D 圖 ＋ 轉 3D 模型";
+      btnSub.textContent = `🖼 只產生 ${nImg} 張平面圖，不轉 3D（${genUsesLocal ? "本機 1024px 免費" : "雲端約 8～15 秒"}）`;
+    }
+    btnSub.classList.remove("hidden");
+  } else if (restyle2d) {
+    btnMain.textContent = (!genLaneBusy && genOtherBusy)
+      ? "⚡ 立即立體化重繪 ＋ 接續轉 3D"
+      : (genLaneBusy ? "➕ 排入立體化重繪 ＋ 轉 3D 佇列" : "🚀 一鍵：立體化重繪 ＋ 轉 3D 模型");
+    btnSub.classList.remove("hidden");
+    btnSub.textContent = "🪄 只立體化重繪成超精緻 3D 公仔圖";
+  } else {
+    if (!p3LaneBusy && p3OtherBusy) {
+      btnMain.textContent = p3UsesCloud
+        ? "⚡ 立即雲端 TRELLIS 轉 3D（與本機生圖同步並行！）"
+        : "⚡ 立即本機 GPU 轉 3D（與雲端生圖同步並行！）";
+    } else if (p3LaneBusy) {
+      btnMain.textContent = p3UsesCloud ? "➕ 把這張平面圖加入雲端 3D 佇列" : "➕ 把這張平面圖加入本機 3D 佇列";
+    } else {
+      btnMain.textContent = "🚀 一鍵：平面圖片直接轉 3D 列印模型";
+    }
+    btnSub.classList.add("hidden");
+  }
+
+  const stopRow = $("stopRow"), bStopC = $("btnStopCloud"), bStop3 = $("btnStop3d");
+  if (stopRow && bStopC && bStop3) {
+    stopRow.classList.toggle("hidden", !(runningLocal || runningCloud));
+    bStopC.classList.toggle("hidden", !runningCloud);
+    bStop3.classList.toggle("hidden", !runningLocal);
+    if (runningCloud) {
+      const cq = S.cloud_queue || 0;
+      const cName = is3dPhase(S.cloud_phase) ? "雲端 3D" : "雲端生圖";
+      bStopC.textContent = cq > 0 ? `⏹ 停${cName}（+${cq}）` : `⏹ 停${cName}`;
+    }
+    if (runningLocal) {
+      const lq = S.queue || 0;
+      const lName = (S.local_phase === "本機精繪" || S.local_phase === "概念圖") ? "本機生圖" : "本機 3D";
+      bStop3.textContent = lq > 0 ? `⏹ 停${lName}（+${lq}）` : `⏹ 停${lName}`;
+    }
+  }
+}
+
+$("modeBtnGen").onclick = () => { uiMode = "gen"; updateModeUI(); };
+$("modeBtn2d").onclick = () => { uiMode = "2d"; updateModeUI(); };
+
+$("restyleCards").querySelectorAll(".card").forEach((c) => {
+  c.onclick = () => {
+    restyle2d = c.dataset.restyle === "1";
+    $("restyleCards").querySelectorAll(".card").forEach((x) => x.classList.toggle("sel", x === c));
+    if (restyle2d && cloudEngine === "flux-hf") cloudEngine = "nano-banana";
+    renderRightOptions();
+    updateModeUI();
+  };
+});
+
+// ================================================================ 觸發執行動作
+async function runPrimaryAction(then3dFlag = true) {
+  if (uiMode === "gen") {
+    const desc = $("txtDesc").value.trim();
+    const count = Math.max(1, Math.min(12, parseInt($("selCloudCount").value, 10) || 1));
+    const for3d = $("selBgMode").value === "3d";
+    const srcTag = isLocalGenEngine(cloudEngine) ? "本機 1024px " : "雲端";
+    const wid = await act(
+      cloudGenerate(desc, {
+        style: cloudStyle,
+        engine: cloudEngine,
+        count,
+        for3d,
+        then3d: then3dFlag,
+        preset3d,
+        refName: refGenFile ? refGenFile.name : "",
+        refData: refGenFile ? refGenFile.data : "",
+      }),
+      then3dFlag ? `已排入：${srcTag}超精緻生圖 ＋ 自動轉 3D 模型` : `已開始繪製${srcTag}超精緻 3D 渲染圖`
+    );
+    if (wid) { selId = wid; centerTab = "img"; renderCenter(); }
+  } else {
+    if (!upload2dFile) {
+      toast("請先拖入或點選一張平面圖片！");
+      $("file2d").click();
+      return;
+    }
+    const note = $("txt2dNote").value.trim();
+    const wid = await act(
+      convert2dImage(upload2dFile.name, upload2dFile.data, {
+        restyle: restyle2d,
+        style: cloudStyle,
+        engine: cloudEngine,
+        desc: note,
+        preset3d,
+        then3d: then3dFlag,
+      }),
+      restyle2d
+        ? (then3dFlag ? "已排入：雲端立體化重繪 ＋ 自動轉 3D 模型" : "已開始雲端立體化重繪")
+        : "已開始將平面圖片轉成 3D 模型"
+    );
+    if (wid) { selId = wid; centerTab = "img"; renderCenter(); }
+  }
+}
+
+$("btnOneClick").onclick = () => runPrimaryAction(true);
+$("btnImgOnly").onclick = () => runPrimaryAction(false);
+$("btnStopCloud").onclick = () => act(stopAll("cloud"), "已停止雲端工作佇列");
+$("btnStop3d").onclick = () => act(stopAll("local"), "已停止本機 GPU 工作佇列");
+
+async function runBatchCloudGen(then3dFlag = false) {
+  const raw = $("txtDesc").value.trim();
+  const lines = raw ? raw.split(/\r?\n/).map((x) => x.trim()).filter(Boolean) : [];
+  const promptsList = lines.length >= 2 ? lines : [];
+  const randomCount = Math.max(1, Math.min(30, parseInt($("selBatchCloudCount").value, 10) || 5));
+  const for3d = $("selBgMode").value === "3d";
+  const srcTag = isLocalGenEngine(cloudEngine) ? "本機 1024px" : "雲端";
+  const r = await act(
+    cloudGenerateBatch({
+      promptsList,
+      randomCount,
+      style: cloudStyle,
+      engine: cloudEngine,
+      for3d,
+      then3d: then3dFlag,
+      preset3d,
+    }),
+    (res) => res
+      ? `🎨 已一次排入 ${res.queued} 張${srcTag}超精緻生圖${then3dFlag ? "（每畫完一張自動分流接續轉 3D！）" : "（可與另一軌的 3D 同步並行！）"}`
+      : ""
+  );
+  if (r && r.ids && r.ids.length) {
+    selId = r.ids[0];
+    centerTab = "img";
+    renderWorks();
+    renderCenter();
+  }
+}
+$("btnBatchImgsOnly").onclick = () => runBatchCloudGen(false);
+$("btnBatchImgsAnd3d").onclick = () => runBatchCloudGen(true);
+
+// ================================================================ 右欄控制項與金鑰
+$("btnRandom").onclick = async () => {
+  try {
+    const r = await randomCharacter();
+    $("txtDesc").value = r.zh;
+  } catch (e) { toast(e.message); }
+};
+$("selHistory").onchange = () => {
+  if ($("selHistory").value) {
+    $("txtDesc").value = $("selHistory").value;
+    $("selHistory").value = "";
+  }
+};
+
+$("btnSaveGemini").onclick = () => {
+  const k = $("txtGeminiKey").value.trim();
+  act(saveGeminiKey(k), k ? "✓ 已儲存 Google Gemini API Key" : "已清除 Gemini API Key").then(() => {
+    $("txtGeminiKey").value = "";
+  });
+};
+$("lnkGetGeminiKey").onclick = (e) => {
+  e.preventDefault();
+  openUrl("https://aistudio.google.com/apikey").catch(() => {});
+};
+$("btnSaveHf").onclick = () => {
+  const k = $("txtHfKey").value.trim();
+  act(saveHfToken(k), k ? "✓ 已儲存 Hugging Face Token" : "已清除 Hugging Face Token").then(() => {
+    $("txtHfKey").value = "";
+    if (preset3d === "trellis") refreshTrellisStatus(true);
+  });
+};
+
+let _trellisChecking = false;
+let _trellisLastT = 0;
+let _trellisStatus = null; // null | { loading: true } | { ok, msg, fix }
+
+function renderTrellisInlineStatus() {
+  const el = document.getElementById("trellisInlineStatus");
+  if (!el) return;
+  if (!_trellisStatus || _trellisStatus.loading) {
+    el.style.background = "rgba(148,163,184,.12)";
+    el.style.border = "1px solid rgba(148,163,184,.28)";
+    el.style.color = "var(--muted)";
+    el.innerHTML = `<span>⏳ 正在預檢 Hugging Face TRELLIS 雲端狀態（不扣額度）…</span>`;
+    return;
+  }
+  const r = _trellisStatus;
+  if (r.ok) {
+    el.style.background = "rgba(52,211,153,.12)";
+    el.style.border = "1px solid rgba(52,211,153,.35)";
+    el.style.color = "#6ee7b7";
+    el.innerHTML = `<div style="display:flex;align-items:center;justify-content:space-between;gap:6px">`
+      + `<b>● ${esc(r.msg)}</b>`
+      + `<button type="button" data-recheck="1" class="link" style="font-size:11px;padding:0 4px;flex:none">🔄 重檢</button></div>`
+      + `<div style="color:var(--muted);margin-top:2px">每次轉 3D 前會自動先預檢，不可用會立刻中止不浪費等待時間（註：HF 未提供剩餘免費秒數查詢）</div>`;
+  } else {
+    el.style.background = "rgba(248,113,113,.12)";
+    el.style.border = "1px solid rgba(248,113,113,.38)";
+    el.style.color = "#fca5a5";
+    el.innerHTML = `<div style="display:flex;align-items:center;justify-content:space-between;gap:6px">`
+      + `<b>✕ ${esc(r.msg)}</b>`
+      + `<button type="button" data-recheck="1" class="link" style="font-size:11px;padding:0 4px;flex:none">🔄 重檢</button></div>`
+      + (r.fix ? `<div style="color:var(--muted);margin-top:2px">${esc(r.fix)}</div>` : "");
+  }
+  const btn = el.querySelector("[data-recheck]");
+  if (btn) btn.onclick = (e) => { e.stopPropagation(); refreshTrellisStatus(true); };
+}
+
+async function refreshTrellisStatus(force = false) {
+  if (preset3d !== "trellis") return;
+  if (_trellisChecking || (!force && Date.now() - _trellisLastT < 25000 && _trellisStatus && !_trellisStatus.loading)) {
+    renderTrellisInlineStatus();
+    return;
+  }
+  _trellisChecking = true;
+  _trellisStatus = { loading: true };
+  renderTrellisInlineStatus();
+  try {
+    _trellisStatus = await checkTrellisStatus();
+    _trellisLastT = Date.now();
+  } catch (e) {
+    _trellisStatus = { ok: false, msg: "檢查失敗：" + (e.message || e), fix: "" };
+  } finally {
+    _trellisChecking = false;
+    renderTrellisInlineStatus();
+  }
+}
+
+$("btnCopyAgPrompt").onclick = async () => {
+  try {
+    const desc = $("txtDesc").value.trim();
+    const for3d = $("selBgMode").value === "3d";
+    const r = await buildAntigravityPrompt(desc, { style: cloudStyle, for3d });
+    await navigator.clipboard.writeText(r.prompt);
+    toast("✓ 已複製完整 Prompt！請直接貼到 Antigravity 對話框，畫完按右邊「📥 收取剛生好的圖轉 3D」", 5000);
+  } catch (e) { toast(e.message || "複製失敗"); }
+};
+
+$("btnImportInbox").onclick = async () => {
+  const wid = await act(importInboxImage(preset3d, true), "✓ 已收取 Antigravity 最新圖並開始轉成 3D 模型");
+  if (wid) { selId = wid; centerTab = "img"; renderCenter(); }
+};
+
+$("rngHeight").oninput = () => { $("lblHeight").textContent = $("rngHeight").value + " mm"; };
+$("rngHeight").onchange = () => saveSettings({ height: parseFloat($("rngHeight").value) });
+$("rngColors").oninput = () => { $("lblColors").textContent = $("rngColors").value + " 色"; };
+$("rngColors").onchange = () => saveSettings({ colors: parseInt($("rngColors").value, 10) });
+$("selBaseShape").onchange = () => saveSettings({ base_shape: $("selBaseShape").value });
+$("chkLoop").onchange = () => saveSettings({ loop: $("chkLoop").checked });
+$("chkMix").onchange = () => {
+  const on = $("chkMix").checked;
+  const ch = { mix: on };
+  const n = parseInt($("rngColors").value, 10);
+  if (!on && n > 8) ch.colors = 8;  // 關掉混色: 分色數回到 AMS 槽位上限
+  if (S && S.settings) Object.assign(S.settings, ch);
+  act(saveSettings(ch), on ? "已開啟混色：分色數最多 16 色" : (ch.colors ? "已關閉混色：分色數改成 8 色" : "已關閉混色"));
+};
+
+// 全部重轉分色數: 已轉好的 3D (本機、雲端各算一份) 分色數跟目前設定不同的
+function outdatedColorCopies() {
+  const want = S && S.settings ? Number(S.settings.colors) : 0;
+  let copies = 0, works = 0;
+  for (const w of (S && S.works) || []) {
+    if (!w.result || w.status === "running" || w.status === "queued") continue;
+    const n = Object.values(w.colors3d || {}).filter((c) => Number(c) !== want).length;
+    if (n) { copies += n; works += 1; }
+  }
+  return { copies, works, want };
+}
+function updateReconvertBtn() {
+  const b = $("btnReconvertColors");
+  if (!b || !S) return;
+  // 一律顯示: 有要更新的才能按; 沒有就寫「都已是 N 色」; 舊版服務 (沒回傳 colors3d) 提示先重啟
+  const o = outdatedColorCopies();
+  const anyResult = (S.works || []).some((w) => w.result);
+  const oldServer = anyResult && !(S.works || []).some((w) => w.colors3d);
+  b.classList.remove("hidden");
+  const t = oldServer ? "🔁 全部重轉分色數（要先按右上角「🔄 重啟」才能用）"
+    : !anyResult ? "🔁 全部重轉分色數（還沒有轉好的 3D）"
+    : o.copies ? `🔁 全部重轉成 ${o.want} 色（${o.works} 個作品 · ${o.copies} 份 3D · 沿用形狀與貼圖）`
+    : `✓ 所有 3D 都已經是 ${o.want} 色`;
+  if (b.textContent !== t) b.textContent = t;
+  b.disabled = oldServer || !o.copies || !(S.env && S.env.ok);
+}
+$("btnReconvertColors").onclick = async () => {
+  const o = outdatedColorCopies();
+  if (!o.copies) return;
+  const ok = await askConfirm(`把 ${o.works} 個作品、共 ${o.copies} 份 3D 模型重轉成 ${o.want} 色？\n\n`
+    + "去背、形狀、AI 貼圖、TRELLIS 雲端模型都沿用上次的結果（不會再用雲端額度），只重做封口、分色、輸出 STL / 3MF。\n"
+    + "本機和雲端兩份都有的作品，兩份都會重轉。排進佇列後可以關視窗，會在背景做完。", { ok: "🔁 全部重轉" });
+  if (!ok) return;
+  act(reconvertColors($("chkFavOnly").checked), (r) => r && r.queued
+    ? `已排入 ${r.queued} 個作品（${r.copies} 份 3D）重轉成 ${r.colors} 色`
+    : "沒有需要重轉的作品");
+};
+
+// 「🎨 用混色調色盤開啟」: 切到中間的「🎨 混色」檢視（混色調色盤在 web/mixer/，放在 Shadow DOM 裡）
+function openInMixer(w) {
+  if (!w || !w.result) { toast("這個作品還沒有 3MF"); return; }
+  selId = w.id;
+  centerTab = "mix";
+  renderWorks();
+  renderCenter();
+}
+
+// 混色檢視: 第一次才載入混色程式；換作品 (或本機 / 雲端那份) 時換檔，有沒匯出的修改先問
+let mixLoaded = "", mixAsking = false, mixSyncing = null;
+function mixTarget(w) {
+  const r = w && w.result;
+  const p = r && (r["3mf"] || r["3mf_raw"]);
+  return p ? { path: p, name: String(p).split(/[\\/]/).pop(), dir: w.dir, workId: w.id } : null;
+}
+function syncMixer(w) {  // 每秒的狀態更新都會叫: 同時只跑一個
+  if (mixSyncing) return mixSyncing;
+  mixSyncing = syncMixerOnce(w).finally(() => { mixSyncing = null; });
+  return mixSyncing;
+}
+async function syncMixerOnce(w) {
+  const t = mixTarget(w);
+  if (!t || t.path === mixLoaded || mixAsking) return;
+  const host = $("mixView");
+  if (!window.MXHost) { toast("混色調色盤沒有載入（找不到 mixer/mx_host.js）"); return; }
+  if (!MXHost.isMounted()) {
+    setEmpty("🎨 載入混色調色盤…", "第一次開啟要一兩秒", true);
+    try { await MXHost.mount(host); } catch (e) { setEmpty("混色調色盤載入失敗", e.message || String(e)); return; }
+    hideEmpty();
+    host.addEventListener("mx-saved", () => poll());
+  }
+  if (mixLoaded && MX.dirty()) {
+    mixAsking = true;
+    const v = await askChoice("混色調色盤裡有還沒匯出的修改。\n要先匯出再換到這個作品嗎？\n（不匯出也沒關係：下次開同一個 3MF 會問要不要套用這次的修改）", [
+      { label: "直接換", value: "go" },
+      { label: "💾 先匯出再換", value: "export", kind: "primary", focus: true },
+    ], { title: "換作品" });
+    mixAsking = false;
+    if (v === "export") {
+      await new Promise((ok) => {
+        const done = () => { host.removeEventListener("mx-saved", done); ok(); };
+        host.addEventListener("mx-saved", done);
+        MX.cmd("export");
+        setTimeout(done, 20000);
+      });
+    }
+    const now = curWork();
+    if (!now || mixTarget(now)?.path !== t.path) return;  // 問的時候又換了別的作品
+  }
+  mixLoaded = t.path;
+  const ok = await MX.open(t.path, t.name, t.dir, t.workId);
+  if (!ok) mixLoaded = "";
+}
+
+$("btnAddBase").onclick = () => {
+  const w = curWork();
+  if (w) act(addBase(w.id), "已排入底座／掛環加工");
+};
+
+// ================================================================ 中間工具列與 Lightbox
+$("segTab").querySelectorAll(".thumb-btn").forEach((b) => {
+  b.onclick = () => { centerTab = b.dataset.t; renderCenter(); };
+});
+$("segView").querySelectorAll("button").forEach((b) => {
+  b.onclick = () => { viewMode = b.dataset.v; renderCenter(); };
+});
+$("btnBaseView").onclick = () => { showBase = !showBase; renderCenter(); };
+$("segLane").querySelectorAll("button").forEach((b) => {
+  b.onclick = async () => {
+    const w = curWork();
+    if (!w || b.disabled) return;
+    if (w.src3d === b.dataset.l) { centerTab = "3d"; renderCenter(); return; }
+    centerTab = "3d";
+    await act(setView3d(w.id, b.dataset.l), b.dataset.l === "cloud" ? "已切換成 ☁ 雲端 3D 模型" : "已切換成 💻 本機 3D 模型");
+    poll();
+  };
+});
+$("btnFit").onclick = () => fitView(true);
+// 浮動工具列的高度 → ✏ 編輯列放在它正下方 (CSS 變數 --tbH)
+// 混色檢視: 混色工具列左邊讓出縮圖、右邊讓出動作按鈕、高度至少跟工具列一樣 (--mxL / --mxR / --mxH，會傳進 Shadow DOM)
+function mixInsets() {
+  const cp = $("centerPane"), tb = cp.querySelector(":scope > .toolbar"), host = $("mixView");
+  if (!tb) return;
+  cp.style.setProperty("--tbH", tb.offsetHeight + "px");
+  host.classList.toggle("mx-inline", cp.classList.contains("ovmix"));
+  if (!cp.classList.contains("ovmix")) {  // 非全螢幕: 混色工具列用原本的位置與寬度
+    for (const v of ["--mxL", "--mxR", "--mxH"]) host.style.removeProperty(v);
+    return;
+  }
+  const c = cp.getBoundingClientRect(), sw = $("segTab").getBoundingClientRect();
+  const acts = tb.querySelector(".tb-actions").getBoundingClientRect();
+  host.style.setProperty("--mxL", Math.round(sw.right - c.left + 14) + "px");
+  host.style.setProperty("--mxR", Math.round(acts.width ? c.right - acts.left + 14 : 16) + "px");
+  host.style.setProperty("--mxH", tb.offsetHeight + "px");
+}
+new ResizeObserver(mixInsets).observe(document.querySelector("#centerPane > .toolbar"));
+new ResizeObserver(mixInsets).observe($("centerPane"));
+// ⛶ 3D 全螢幕: 整個中間區塊進全螢幕 (編輯工具列、本機/雲端切換都還在)；Esc 離開
+async function toggleCenterFullscreen() {  // 平面圖 / 3D / 混色共用: 整個中間區塊全螢幕
+  try {
+    if (document.fullscreenElement) await document.exitFullscreen();
+    else await $("centerPane").requestFullscreen();
+  } catch (e) { toast("這裡不能全螢幕：" + (e.message || e)); }
+}
+$("btnFull3d").onclick = toggleCenterFullscreen;
+document.addEventListener("fullscreenchange", () => {
+  const fe = document.fullscreenElement;
+  const on = !!fe && $("centerPane").contains(fe);  // 混色 3D 預覽再全螢幕一層時 (fe = #mixView) 也算
+  // 提示訊息、右鍵選單要跟著進出全螢幕的元素，不然全螢幕時看不到
+  // 全螢幕裡切到 2D / 3D / 混色都要用得到: 放大看原圖、內容對話框、執行日誌也一起帶進去
+  for (const id of ["toast", "ctxMenu", "lightbox", "dlgInfo", "dlgLog"]) {
+    const el = $(id);
+    if (el) (on ? $("centerPane") : document.body).appendChild(el);
+  }
+  $("btnFull3d").textContent = on ? "⛶ 離開全螢幕" : "⛶ 全螢幕";
+  document.querySelectorAll("#gallery .cand .fs").forEach((b) => { b.textContent = on ? "⛶ 離開全螢幕" : "⛶ 全螢幕"; });
+  setTimeout(() => { resize(); fitView(false); }, 60);  // 尺寸變了: 重算畫布並把模型放回畫面
+  renderCenter();
+});
+$("btnOpenDir").onclick = () => { const w = curWork(); if (w) openFolder(w.dir); };
+$("btnExportZip").onclick = () => { const w = curWork(); if (w) act(exportWork(w.id), "已打包作品包 ZIP"); };
+
+// 放大看原圖: 滾輪 / 兩指縮放、拖曳移動、雙擊放大還原；點背景關閉 (點圖不關，不然雙擊的第一下就關掉了)
+const lbZoom = attachZoom($("lightboxImg"), { wheelAlways: true });
+$("lightbox").onclick = (e) => { if (e.target === $("lightboxImg")) return; $("lightbox").classList.add("hidden"); lbZoom.reset(); };
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && !$("lightbox").classList.contains("hidden")) { $("lightbox").classList.add("hidden"); lbZoom.reset(); }
+});
+$("chkFavOnly").onchange = () => renderWorks();
+$("txtFind").oninput = () => renderWorks();
+$("btnBatchUnconverted").onclick = () => {
+  const favOnly = $("chkFavOnly").checked;
+  const pInfo = (S && S.presets3d || []).find((x) => x.key === preset3d);
+  const pLabel = pInfo ? pInfo.name : preset3d;
+  act(convertUnconvertedWorks({ preset3d, includeErrors: true, favOnly }), (r) =>
+    r && r.queued > 0
+      ? `📦 已排入 ${r.queued} 個未轉換作品（${pLabel}）！轉換中可隨時看進度，關閉視窗也會在背景續跑`
+      : "目前列表中沒有尚未轉成 3D 的圖片作品"
+  );
+};
+
+// 主視窗縮小或隱藏 -> 通知後端顯示右下角小進度條
+document.addEventListener("visibilitychange", () => setWindowVisible(!document.hidden).catch(() => {}));
+
+$("btnLog").onclick = () => { $("preLog").textContent = logLines.join("\n"); $("dlgLog").classList.remove("hidden"); };
+$("btnCloseLog").onclick = () => $("dlgLog").classList.add("hidden");
+
+// ================================================================ 作品卡片專屬右鍵選單
+const ctxMenu = $("ctxMenu");
+function hideCtxMenu() { ctxMenu.classList.add("hidden"); }
+document.addEventListener("click", hideCtxMenu);
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") hideCtxMenu(); });
+window.addEventListener("blur", hideCtxMenu);
+
+function openWorkCtxMenu(e, w) {
+  e.preventDefault();
+  e.stopPropagation();
+  const pInfo = (S && S.presets3d || []).find((x) => x.key === preset3d);
+  const pLabel = pInfo ? pInfo.name : preset3d;
+  const hasImg = !!(w.images && w.images.length);
+  const running = w.status === "running";
+  const queued = w.status === "queued";
+  const busy = running || queued;
+
+  ctxMenu.innerHTML = "";
+  const addItem = (label, fn, { disabled = false, danger = false } = {}) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = label;
+    if (danger) b.className = "danger";
+    b.disabled = disabled;
+    b.onclick = () => { hideCtxMenu(); fn(); };
+    ctxMenu.appendChild(b);
+  };
+  const addSep = () => ctxMenu.appendChild(document.createElement("hr"));
+
+  addItem("📂 開啟作品資料夾", () => openFolder(w.dir));
+  addItem("ℹ 內容（產生方式與耗時）", () => openWorkInfo(w.id));
+  addItem(`🧊 轉成 3D（${pLabel}）`, () => act(makeModel(w.id, false, preset3d), `已排入轉 3D（${pLabel}）`), { disabled: !hasImg || busy });
+  if ((w.lanes3d || []).length > 1) {
+    const other = w.src3d === "cloud" ? "local" : "cloud";
+    addItem(`🔀 改看${other === "cloud" ? "☁ 雲端" : "💻 本機"} 3D 模型`, () => {
+      act(setView3d(w.id, other), `已切換成${other === "cloud" ? " ☁ 雲端" : " 💻 本機"} 3D 模型`).then(() => { centerTab = "3d"; poll(); });
+    }, { disabled: w.status === "running" });
+  }
+  addItem(w.fav ? "☆ 取消收藏" : "★ 加入收藏", () => act(toggleFavorite(w.id), (ok) => ok ? "已加入收藏 ★" : "已取消收藏"));
+  {  // 這個作品的 3D 分色數跟目前設定不同: AMS 重新分色 (沿用形狀、貼圖，只重做分色)
+    const want = S && S.settings ? Number(S.settings.colors) : 0;
+    const old = Object.entries(w.colors3d || {}).filter(([, c]) => Number(c) !== want);
+    if (w.result && old.length) {
+      const lanesTxt = old.map(([l, c]) => `${l === "cloud" ? "☁ 雲端" : "💻 本機"} ${c ?? "?"} 色`).join("、");
+      addItem(`🎨 AMS 重新分色為 ${want} 色（目前 ${lanesTxt}）`, () =>
+        act(reconvertColors(false, w.id), (r) => r && r.queued
+          ? `已排入重新分色為 ${r.colors} 色（${r.copies} 份 3D，沿用形狀與貼圖）` : "這個作品已經是目前的分色數"),
+      { disabled: busy || !(S.env && S.env.ok) });
+    } else {  // 已經符合 (或還沒轉 3D): 一樣顯示但停用，寫出原因
+      addItem(!w.result ? `🎨 AMS 重新分色為 ${want} 色（還沒轉 3D）`
+        : !w.colors3d ? `🎨 AMS 重新分色為 ${want} 色（要先按 🔄 重啟）`
+        : `🎨 AMS 重新分色（已是 ${want} 色）`, () => {}, { disabled: true });
+    }
+  }
+  addItem("🎨 用混色調色盤開啟 3MF", () => openInMixer(w), { disabled: !w.result });
+  addItem("📦 匯出作品包 ZIP", () => act(exportWork(w.id), "已打包作品包 ZIP"), { disabled: !w.result });
+  if (queued) addItem("⏸ 取消排隊（保留作品）", () => act(cancelQueued(w.id), "已取消排隊"));
+  addSep();
+  const qNote = queued ? "\n（還沒開始執行的排隊工作會一併取消）" : "";
+  addItem("✕ 從清單移除（保留檔案）", async () => {
+    if (await askConfirm(`從清單移除「${w.desc || w.name}」？\n檔案仍會保留在硬碟。${qNote}`, { ok: "從清單移除" })) {
+      act(removeWork(w.id, false), "已從清單移除");
+    }
+  }, { disabled: running });
+  addItem("🗑 刪除作品與檔案", async () => {
+    if (await askConfirm(`確定要永久刪除「${w.desc || w.name}」的整個資料夾與 3D 檔案嗎？\n刪除後無法復原。${qNote}`, { ok: "🗑 永久刪除", danger: true })) {
+      act(removeWork(w.id, true), "已刪除作品與檔案");
+    }
+  }, { disabled: running, danger: true });
+
+  ctxMenu.classList.remove("hidden");
+  const mw = ctxMenu.offsetWidth || 195, mh = ctxMenu.offsetHeight || 220;
+  const x = Math.min(e.clientX, window.innerWidth - mw - 8);
+  const y = Math.min(e.clientY, window.innerHeight - mh - 8);
+  ctxMenu.style.left = Math.max(6, x) + "px";
+  ctxMenu.style.top = Math.max(6, y) + "px";
+}
+
+// ================================================================ 作品「內容」對話框（總覽 + 每個模型一個分頁）
+const SRC_ICON = { cloud: "☁", local: "💻", upload: "📥" };
+const SRC_TIP = { cloud: "雲端產生", local: "本機產生", upload: "使用者上傳" };
+const LANE_NAME = { cloud: "☁ 雲端", local: "💻 本機", upload: "📥 上傳" };
+let infoData = null, infoTab = "sum";
+
+function fmtSec(s) {
+  if (s === null || s === undefined || s === "") return "（未記錄）";
+  s = Number(s);
+  if (s < 60) return `${s.toFixed(1)} 秒`;
+  const m = Math.floor(s / 60), r = Math.round(s % 60);
+  return m >= 60 ? `${Math.floor(m / 60)} 小時 ${m % 60} 分 ${r} 秒` : `${m} 分 ${r} 秒`;
+}
+function fmtTs(t) {
+  if (!t) return "—";
+  const d = new Date(t * 1000);
+  return d.toLocaleString("zh-TW", { hour12: false });
+}
+const laneTag = (l) => l ? `<span class="lane ${esc(l)}">${LANE_NAME[l] || esc(l)}</span>` : "—";
+const STATUS_NAME = { done: "✓ 完成", error: "✗ 失敗", stopped: "⏹ 已停止" };
+const PARAM_NAME = {
+  steps: "步數", size: "解析度", count: "張數", style: "風格", variant_of: "變化自", provider: "供應者",
+  background: "背景", ref_image: "參考圖", restyle2d: "立體化重繪", image: "輸入圖", height_mm: "高度 (mm)",
+  colors: "分色數", restart: "重新開始", flags: "引擎參數", clean3d: "先整理概念圖", precheck_sec: "雲端預檢 (秒)",
+  shape: "底座形狀", loop: "掛環", file: "檔案", seed: "seed",
+};
+const RESULT_NAME = {
+  images: "產出張數", prompt: "實際提示詞", seed: "seed", model: "模型", device: "裝置", gen_sec: "純生圖耗時 (秒)",
+  size: "尺寸", translated: "翻譯後", faces: "面數", size_mm: "成品尺寸 (mm)", watertight: "水密可列印",
+  palette: "印材分色", stl: "STL", "3mf": "3MF",
+};
+function fmtVal(k, v) {
+  if (v === true) return "是";
+  if (v === false) return "否";
+  if (k === "palette" && Array.isArray(v)) {
+    return v.map((c) => `<span style="display:inline-block;width:13px;height:13px;border-radius:3px;background:${esc(c)};vertical-align:middle;border:1px solid #fff4" title="${esc(c)}"></span>`).join(" ");
+  }
+  if (k === "size_mm" && Array.isArray(v)) return v.map((x) => Number(x).toFixed(1)).join(" × ");
+  if (k === "faces" && v) return Number(v).toLocaleString();
+  if (k === "prompt" || k === "translated") return `<pre>${esc(v)}</pre>`;
+  if ((k === "stl" || k === "3mf") && v) return `<a href="#" data-open="${esc(v)}" style="color:var(--pink)">${esc(String(v).split(/[\\/]/).pop())}</a>`;
+  return esc(typeof v === "object" ? JSON.stringify(v) : String(v));
+}
+function kvTable(obj, names) {
+  const rows = Object.entries(obj || {}).filter(([, v]) => v !== null && v !== undefined && v !== "");
+  if (!rows.length) return `<div class="hint">（無）</div>`;
+  return `<table>${rows.map(([k, v]) => `<tr><th>${esc(names[k] || k)}</th><td>${fmtVal(k, v)}</td></tr>`).join("")}</table>`;
+}
+
+async function openWorkInfo(wid) {
+  try {
+    infoData = await getWorkDetails(wid);
+  } catch (e) { toast(e.message || "讀取內容失敗"); return; }
+  infoTab = "sum";
+  $("infoTitle").textContent = `ℹ 內容：${infoData.desc || infoData.name}`;
+  renderWorkInfo();
+  $("dlgInfo").classList.remove("hidden");
+}
+
+function renderWorkInfo() {
+  const d = infoData;
+  if (!d) return;
+  const tabs = [["sum", "📋 總覽"]].concat(d.runs.map((r, i) => [
+    String(i), `${r.kind === "3d" ? "🧊" : r.kind === "gen2d" ? "🖼" : r.kind === "import" ? "📥" : "🔧"} ${(r.engine_name || r.kind_name || "").replace(/（.*?）/g, "")}`,
+  ]));
+  $("infoTabs").innerHTML = tabs.map(([k, label]) => `<button data-k="${k}" class="${k === infoTab ? "on" : ""}">${esc(label)}</button>`).join("");
+  $("infoTabs").querySelectorAll("button").forEach((b) => { b.onclick = () => { infoTab = b.dataset.k; renderWorkInfo(); }; });
+
+  let html = "";
+  if (infoTab === "sum") {
+    const maxSec = Math.max(1, ...d.runs.map((r) => Number(r.sec) || 0));
+    html += `<table>
+      <tr><th>作品名稱</th><td>${esc(d.name)}</td></tr>
+      <tr><th>建立時間</th><td>${fmtTs(d.created)}</td></tr>
+      <tr><th>資料夾</th><td><a href="#" data-open="${esc(d.dir)}" style="color:var(--pink)">${esc(d.dir)}</a></td></tr>
+      <tr><th>累計耗時</th><td><b>${fmtSec(d.total_sec)}</b>（${d.runs.length} 個步驟）</td></tr>
+      <tr><th>3D 模型來源</th><td>${d.src3d ? laneTag(d.src3d) : "尚未轉 3D"}</td></tr>
+    </table>`;
+    html += `<b>流程與耗時</b><table><tr><th>步驟</th><td style="color:var(--muted)">引擎 · 本機 / 雲端 · 狀態 · 耗時</td></tr>`
+      + d.runs.map((r) => `<tr><th>${esc(r.kind_name)}</th><td>${esc(r.engine_name || "")} · ${laneTag(r.lane)} · ${STATUS_NAME[r.status] || esc(r.status || "")}`
+        + ` · <b>${fmtSec(r.sec)}</b>${r.legacy ? ' <span class="hint">（舊作品，細節未記錄）</span>' : ""}`
+        + `<div class="tl-bar" style="width:${Math.max(1, ((Number(r.sec) || 0) / maxSec) * 100)}%"></div></td></tr>`).join("")
+      + `</table>`;
+    if (d.images.length) {
+      html += `<b>平面圖（${d.images.length} 張）</b><div class="thumbs" style="margin-top:6px">`
+        + d.images.map((im, i) => `<figure><img src="${fileUrl(im.path)}" alt=""><div>#${i + 1}${i === d.chosen ? " ✓選中" : ""} ${SRC_ICON[im.src && im.src.lane] || ""}</div>`
+          + `<div>${esc((im.src && im.src.engine_name) || "")}</div>${im.score != null ? `<div>適合度 ${im.score}</div>` : ""}</figure>`).join("")
+        + `</div>`;
+    }
+  } else {
+    const r = d.runs[Number(infoTab)];
+    html += `<table>
+      <tr><th>步驟</th><td>${esc(r.kind_name)}${r.phase ? `（${esc(r.phase)}）` : ""}</td></tr>
+      <tr><th>模型 / 引擎</th><td><b>${esc(r.engine_name || "")}</b>${r.engine ? ` <span class="hint">${esc(r.engine)}</span>` : ""}</td></tr>
+      <tr><th>產生方式</th><td>${laneTag(r.lane)} ${esc(r.device || "")}</td></tr>
+      <tr><th>狀態</th><td>${STATUS_NAME[r.status] || esc(r.status || "")}${r.msg ? ` — ${esc(r.msg)}` : ""}</td></tr>
+      <tr><th>開始 / 結束</th><td>${fmtTs(r.t_start)} → ${fmtTs(r.t_end)}</td></tr>
+      <tr><th>耗時</th><td><b>${fmtSec(r.sec)}</b>${r.downloaded ? "（含第一次下載模型）" : ""}${r.reused ? "（部分重用上次結果）" : ""}</td></tr>
+      ${r.wait_sec ? `<tr><th>排隊等候</th><td>${fmtSec(r.wait_sec)}（不算在耗時內）</td></tr>` : ""}
+    </table>`;
+    if (r.legacy) html += `<div class="hint" style="margin-bottom:8px">這是新版記錄功能之前做的作品，只能顯示推算出的資訊。</div>`;
+    html += `<b>參數</b>${kvTable(r.params, PARAM_NAME)}`;
+    if (r.steps && r.steps.length) {
+      const tot = Number(r.sec) || r.steps[r.steps.length - 1].t || 1;
+      html += `<b>各步驟時間軸</b><table>` + r.steps.map((s, i) => {
+        const nextT = i + 1 < r.steps.length ? r.steps[i + 1].t : tot;
+        const dur = Math.max(0, nextT - s.t);
+        return `<tr><th>${s.i}/${s.n} · +${fmtSec(s.t)}</th><td>${esc(s.msg)} · <b>${fmtSec(dur)}</b>`
+          + `<div class="tl-bar" style="width:${Math.max(1, dur / tot * 100)}%"></div></td></tr>`;
+      }).join("") + `</table>`;
+    }
+    html += `<b>結果</b>${kvTable(r.result, RESULT_NAME)}`;
+    const imgs = d.images.filter((im) => im.src && im.src.run === r.id);
+    if (imgs.length) {
+      html += `<b>這次產生的圖</b><div class="thumbs" style="margin-top:6px">`
+        + imgs.map((im) => `<figure><img src="${fileUrl(im.path)}" alt=""><div>${im.src.t != null ? `第 ${fmtSec(im.src.t)} 完成` : ""}</div></figure>`).join("") + `</div>`;
+    }
+  }
+  $("infoBody").innerHTML = html;
+  $("infoBody").querySelectorAll("[data-open]").forEach((a) => {
+    a.onclick = (e) => { e.preventDefault(); openFolder(a.dataset.open); };
+  });
+}
+$("btnCloseInfo").onclick = () => $("dlgInfo").classList.add("hidden");
+$("dlgInfo").onclick = (e) => { if (e.target === $("dlgInfo")) $("dlgInfo").classList.add("hidden"); };
+
+// ================================================================ 畫面渲染
+function renderRightOptions() {
+  if (!S) return;
+
+  // 招牌範本按鈕
+  if (changed("samples", S.cloud_samples)) {
+    const box = $("sampleChips");
+    box.innerHTML = "";
+    for (const smp of S.cloud_samples || []) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "chip";
+      b.textContent = smp.title;
+      b.onclick = () => {
+        $("txtDesc").value = smp.desc;
+        cloudStyle = smp.style;
+        renderRightOptions();
+        toast(`已套用「${smp.title}」描述與風格`);
+      };
+      box.appendChild(b);
+    }
+  }
+
+  // 4 種超精緻質感風格卡片
+  if (changed("styles", S.cloud_styles, cloudStyle)) {
+    const g = $("styleGrid");
+    g.innerHTML = "";
+    for (const st of S.cloud_styles || []) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "style-card" + (st.key === cloudStyle ? " on" : "");
+      b.innerHTML = `<b>${esc(st.name)}</b><span>${esc(st.desc)}</span>`;
+      b.onclick = () => { cloudStyle = st.key; renderRightOptions(); };
+      g.appendChild(b);
+    }
+  }
+
+  // 精繪引擎卡片 (雲端 / 本機 1024px) + 連線/金鑰狀態
+  // 不是由 Antigravity 啟動 → Antigravity 精繪不能用: 卡片停用，已選的話自動改選其他可用引擎
+  const agOff = (e) => e && e.provider === "antigravity" && !S.antigravity_connected;
+  const curEng = (S.cloud_engines || []).find((x) => x.key === cloudEngine);
+  if (agOff(curEng)) {
+    const others = (S.cloud_engines || []).filter((e) => !agOff(e));
+    const ready = others.find((e) => (e.provider === "local" && S.env && S.env.ok)
+      || (e.provider === "gemini" && S.gemini_key_set) || (e.provider === "hf" && S.hf_token_set));
+    const pick = ready || others.find((e) => e.provider === "local") || others[0];
+    if (pick) cloudEngine = pick.key;
+  }
+  const engInfo = (S.cloud_engines || []).find((x) => x.key === cloudEngine) || (S.cloud_engines || [])[0];
+  const isEngineReady = (e) => {
+    if (!e) return false;
+    if (e.provider === "local") return !!(S.env && S.env.ok);
+    if (e.provider === "antigravity") return !!S.antigravity_connected;
+    if (e.provider === "gemini") return !!S.gemini_key_set;
+    return !!S.hf_token_set;
+  };
+  const keyReady = isEngineReady(engInfo);
+  const pill = $("keyStatusPill");
+  pill.className = "key-pill " + (keyReady ? "ok" : "miss");
+  if (engInfo && engInfo.provider === "local") {
+    pill.textContent = keyReady
+      ? (engInfo.cached ? "● 本機 1024px 已下載就緒" : "● 本機免費無限（首次自動下載）")
+      : "⏳ 正在檢查本機環境…";
+  } else if (engInfo && engInfo.provider === "antigravity") {
+    pill.textContent = keyReady ? "● Antigravity 已連線（免金鑰）" : "⚠ 獨立啟動模式（可用下方橋接）";
+  } else {
+    pill.textContent = keyReady
+      ? `● ${engInfo.provider === "gemini" ? "Gemini 金鑰已就緒" : "HF Token 已就緒"}`
+      : `⚠ 需設定 ${engInfo && engInfo.provider === "hf" ? "HF Token" : "Gemini 金鑰"}`;
+  }
+  // 獨立啟動時一律顯示橋接（複製 Prompt 給 Antigravity / 收取收件匣），不必先選 Antigravity 引擎
+  $("agBridgeBox").classList.toggle("hidden", !!S.antigravity_connected
+    || !(S.cloud_engines || []).some((e) => e.provider === "antigravity"));
+  if (!keyReady && engInfo && !["antigravity", "local"].includes(engInfo.provider) && !renderRightOptions._openedOnce) {
+    $("detKeys").open = true;
+    renderRightOptions._openedOnce = true;
+  }
+
+  if (changed("engines", S.cloud_engines, cloudEngine, S.antigravity_connected, S.gemini_key_set, S.hf_token_set, S.env && S.env.ok, restyle2d, uiMode)) {
+    const box = $("engineCards");
+    box.innerHTML = "";
+    for (const e of S.cloud_engines || []) {
+      const noAg = agOff(e);
+      const disabled = noAg || (uiMode === "2d" && restyle2d && !e.supports_ref);
+      const okKey = isEngineReady(e);
+      const tagText = e.provider === "local"
+        ? (e.cached ? "本機已下載" : "本機免費")
+        : e.provider === "antigravity"
+          ? (okKey ? "已自動連線" : "⛔ 需由 Antigravity 啟動")
+          : (okKey ? "金鑰就緒" : "待填金鑰");
+      const div = document.createElement("div");
+      div.className = "card" + (e.key === cloudEngine ? " sel" : "") + (disabled ? " off" : "");
+      div.innerHTML = `<div class="card-top"><b>${esc(e.name)}</b>`
+        + `<span class="tag ${okKey ? "ok" : noAg ? "no" : ""}">${tagText}</span></div>`
+        + `<div class="card-desc">${esc(e.desc)}</div>`
+        + (noAg ? `<div class="card-desc" style="color:#fca5a5">⚠ 目前不是由 Antigravity 啟動，不能直接用這個引擎精繪。`
+          + `請在 Antigravity 說「幫我開 Chibi3D」重新啟動，或用下方「📋 複製 Prompt 給 Antigravity」橋接。</div>` : "");
+      if (noAg) {
+        div.title = "目前不是由 Antigravity 啟動，無法使用 Antigravity 精繪";
+        div.onclick = () => toast("⚠ 目前不是由 Antigravity 啟動，無法使用 Antigravity 精繪：請在 Antigravity 說「幫我開 Chibi3D」，或用下方「📋 複製 Prompt」橋接", 5200);
+      } else if (!disabled) {
+        div.onclick = () => { cloudEngine = e.key; renderRightOptions(); };
+      }
+      box.appendChild(div);
+    }
+  }
+
+  // 3D 轉換引擎卡片（優先沿用已儲存設定，若剛設好 HF Token 且未指定則優先選 TRELLIS 雲端）
+  if (changed("presets3d", S.presets3d, preset3d, S.settings && S.settings.preset3d, S.hf_token_set)) {
+    if (!renderRightOptions._initPreset && S.settings) {
+      const saved = S.settings.preset3d;
+      if (saved && S.presets3d.some((p) => p.key === saved)) {
+        preset3d = saved;
+      } else if (S.hf_token_set && S.presets3d.some((p) => p.key === "trellis")) {
+        preset3d = "trellis";
+      } else {
+        preset3d = S.presets3d.some((p) => p.key === "ultra") ? "ultra" : (S.presets3d[0]?.key || "fine");
+      }
+      renderRightOptions._initPreset = true;
+    }
+    const box = $("preset3dCards");
+    box.innerHTML = "";
+    const rankOrder = ["trellis", "flagship", "ultra", "fine", "standard", "preview", "triposr"];
+    const sortedPresets = [...(S.presets3d || [])].sort((a, b) => {
+      const ia = rankOrder.indexOf(a.key), ib = rankOrder.indexOf(b.key);
+      return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+    });
+    for (const p of sortedPresets) {
+      const off = p.lic && !p.lic.ok;
+      const div = document.createElement("div");
+      div.className = "card" + (p.key === preset3d ? " sel" : "") + (off ? " off" : "");
+      div.innerHTML = `<div class="card-top"><b>${esc(p.name)}</b>`
+        + `<span class="tag">${p.key === "trellis" ? "雲端" : "約 " + fmtTime(p.sec)}</span></div>`
+        + `<div class="card-desc">${esc(off ? p.lic.why : p.desc)}</div>`
+        + (p.key === "trellis" && preset3d === "trellis"
+            ? `<div id="trellisInlineStatus" style="margin-top:7px;padding:6px 8px;border-radius:7px;font-size:11.5px;line-height:1.45"></div>`
+            : "");
+      if (!off) {
+        div.onclick = () => {
+          preset3d = p.key;
+          saveSettings({ preset3d: p.key });
+          renderRightOptions();
+          refreshTrellisStatus(true);
+        };
+      }
+      box.appendChild(div);
+    }
+    if (preset3d === "trellis") refreshTrellisStatus(false);
+  }
+
+  // 同步高度/顏色設定值
+  if (S.settings && document.activeElement !== $("rngHeight") && document.activeElement !== $("rngColors")) {
+    $("rngHeight").value = S.settings.height;
+    $("lblHeight").textContent = S.settings.height + " mm";
+    const mixOn = !!S.settings.mix;
+    $("chkMix").checked = mixOn;
+    $("rngColors").max = mixOn ? 16 : 8;
+    $("lblColorsName").textContent = mixOn ? "分色數（混色：用少數線材混出）" : "多色列印分色數（AMS 槽位）";
+    $("mixHint").classList.toggle("hidden", !mixOn);
+    $("rngColors").value = S.settings.colors;
+    $("lblColors").textContent = S.settings.colors + " 色";
+    $("selBaseShape").value = S.settings.base_shape;
+    $("chkLoop").checked = !!S.settings.loop;
+  }
+
+  // 描述歷史
+  if (changed("hist", S.history)) {
+    const sel = $("selHistory");
+    sel.innerHTML = `<option value="">🕘 最近輸入過的描述</option>`
+      + (S.history || []).map((h) => `<option value="${esc(h)}">${esc(h.slice(0, 34))}</option>`).join("");
+  }
+}
+
+function renderWorks() {
+  if (!S) return;
+  const q = $("txtFind").value.trim().toLowerCase();
+  const favOnly = $("chkFavOnly").checked;
+  const list = (S.works || []).filter((w) => {
+    if (favOnly && !w.fav) return false;
+    if (!q) return true;
+    return `${w.desc} ${w.subject} ${w.name}`.toLowerCase().includes(q);
+  });
+  $("workCount").textContent = list.length;
+
+  // 統計目前列表裡「已有圖片但尚未完成 3D」的作品數，以及正在佇列中/轉換中的作品數
+  const unconv = list.filter((w) => w.images && w.images.length && !w.result && w.status !== "running" && w.status !== "queued");
+  const active3d = (S.works || []).filter((w) => w.status === "running" || w.status === "queued");
+  const bar = $("batch3dBar"), btnB = $("btnBatchUnconverted"), noteB = $("batch3dNote");
+  const pInfo = (S.presets3d || []).find((x) => x.key === preset3d);
+  const pShort = pInfo ? pInfo.name.replace(/（.*）/, "") : preset3d;
+  if (unconv.length > 0 || active3d.length > 0) {
+    bar.classList.remove("hidden");
+    if (unconv.length > 0) {
+      btnB.disabled = !(S.env && S.env.ok);
+      btnB.textContent = `🧊 一次轉換未轉列表圖（共 ${unconv.length} 個 · ${pShort}）`;
+    } else {
+      btnB.disabled = true;
+      btnB.textContent = `⏳ 列表佇列轉換中（剩餘 ${active3d.length} 個）`;
+    }
+    noteB.textContent = active3d.length > 0
+      ? `轉換進行中（佇列共 ${active3d.length} 個）· 可關閉視窗背景續跑，重開自動連回`
+      : "可隨時看即時進度，也可直接關閉視窗在背景轉完、下次啟動自動重連";
+  } else {
+    bar.classList.add("hidden");
+  }
+
+  if (!selId && list.length) selId = list[0].id;
+  if (selId && !(S.works || []).some((w) => w.id === selId)) selId = list[0] ? list[0].id : null;
+
+  if (!changed("works", list.map((w) => [w.id, w.desc, w.status, w.progress, w.msg, w.fav, w.images[0], !!w.result, w.chosen, (w.src2d || []).join(), w.src3d, (w.lanes3d || []).join(), w.mixes_n]), selId)) return;
+
+  const box = $("works");
+  box.innerHTML = "";
+  for (const w of list) {
+    const div = document.createElement("div");
+    div.className = "work" + (w.id === selId ? " sel" : "");
+    const thumbImg = w.images && w.images.length
+      ? `<img src="${fileUrl(w.images[w.chosen ?? 0] || w.images[0])}" alt="">`
+      : `<div class="ph">✨</div>`;
+    const s2 = (w.src2d || [])[w.chosen ?? 0] || (w.src2d || [])[0];
+    const badges = [];
+    if (s2) badges.push(`<span class="src-badge ${s2}" title="${SRC_TIP[s2] || ""}（平面圖）">${SRC_ICON[s2] || ""}</span>`);
+    if (w.mixes_n) badges.push(`<span class="src-badge" title="有 ${w.mixes_n} 個混色調色盤存的 3MF（改色 / 轉成混色）">🎨</span>`);
+    const lanes = (w.lanes3d && w.lanes3d.length) ? w.lanes3d : (w.src3d ? [w.src3d] : []);
+    if (lanes.length) {
+      const both = lanes.length > 1;
+      badges.push(`<span class="src-badge ${lanes.length === 1 ? lanes[0] : ""}" title="3D 模型：${lanes.map((l) => SRC_TIP[l] || l).join(" ＋ ")}`
+        + `${both ? `（目前檢視：${SRC_TIP[w.src3d] || ""}）` : ""}">🧊${lanes.map((l) => SRC_ICON[l] || "").join("")}</span>`);
+    }
+    const thumb = `<div class="thumb">${thumbImg}</div>`;
+    const stClass = w.status === "running" ? "running" : w.status === "error" ? "error" : w.result ? "done" : "";
+    const stText = w.status === "running" ? `${w.phase} · ${w.progress}%`
+      : w.status === "queued" ? w.msg
+      : w.status === "error" ? "✗ 失敗（點此看原因）"
+      : w.result ? "✓ 已完成 3D 模型"
+      : w.images.length ? `🖼 ${w.images.length} 張圖` : "待命";
+    div.innerHTML = `${thumb}<div class="info">`
+      + `<div class="t">${w.fav ? "★ " : ""}${esc(w.desc || w.name)}</div>`
+      + `<div class="s ${stClass}">${esc(stText)}</div>`
+      + (w.status === "running" ? `<div class="mini-bar"><i style="width:${w.progress}%"></i></div>` : "")
+      + `</div><div class="side">${badges.length ? `<div class="src-badges">${badges.join("")}</div>` : ""}`
+      + `<button class="link open-dir" title="在檔案總管開啟這個作品的資料夾">📂</button></div>`
+      + `<button class="link x" title="移除作品">✕</button>`;
+    div.onclick = (e) => {
+      if (e.target.closest(".open-dir")) {
+        e.stopPropagation();
+        openFolder(w.dir);
+        return;
+      }
+      if (e.target.closest(".x")) {
+        e.stopPropagation();
+        if (w.status === "running") { toast("工作中的作品不能移除，請先停止"); return; }
+        askChoice(`移除「${w.desc || w.name}」？`
+          + (w.status === "queued" ? "\n（還沒開始執行的排隊工作會一併取消）" : ""), [
+          { label: "取消", value: null },
+          { label: "🗑 連檔案一起刪除", value: "del", kind: "danger" },
+          { label: "只從清單移除", value: "list", kind: "primary", focus: true },
+        ]).then((v) => {
+          if (v === "list") act(removeWork(w.id, false), "已從清單移除");
+          else if (v === "del") act(removeWork(w.id, true), "已刪除作品與檔案");
+        });
+        return;
+      }
+      selId = w.id;
+      if (w.result && !w.images.length && centerTab === "img") centerTab = "3d";  // 沒有平面圖: 2D 檢視沒東西看 (混色檢視不動)
+      renderWorks();
+      renderCenter();
+    };
+    div.oncontextmenu = (e) => {
+      selId = w.id;
+      renderWorks();
+      renderCenter();
+      openWorkCtxMenu(e, w);
+    };
+    box.appendChild(div);
+  }
+}
+
+function renderCenter() {
+  if (!S) return;
+  const w = curWork();
+
+  // 若剛完成新的 3D 模型，自動切到 3D 檢視讓使用者馬上看到成品!
+  if (w && w.result && w.result.stl && seen3d[w.id] !== w.result.stl) {
+    if (seen3d[w.id] !== undefined) centerTab = "3d";
+    seen3d[w.id] = w.result.stl;
+  } else if (w && !seen3d[w.id]) {
+    seen3d[w.id] = w.result ? w.result.stl : null;
+  }
+
+  const runningWorks = (S.works || []).filter((x) => x.status === "running");
+  const runWork = (w && w.status === "running") ? w : (runningWorks[0] || null);
+  const parallelWork = runningWorks.find((x) => runWork && x.id !== runWork.id) || null;
+
+  const curImg = w && w.images && w.images.length ? (w.images[w.chosen ?? 0] || w.images[0]) : "";
+  const thImg = $("tabThumbImg"), thPh = $("tabThumbPh");
+  if (thImg && thPh) {
+    if (curImg) {
+      const u = fileUrl(curImg);
+      if (thImg.getAttribute("data-src") !== u) {
+        thImg.src = u;
+        thImg.setAttribute("data-src", u);
+      }
+      thImg.classList.remove("hidden");
+      thPh.classList.add("hidden");
+    } else {
+      thImg.classList.add("hidden");
+      thPh.classList.remove("hidden");
+    }
+  }
+
+  const r3 = w && w.result;
+  let cur3dThumb = r3
+    ? (viewMode === "ams" ? (r3.preview || r3.mid) : (r3.mid || r3.preview))
+    : "";
+  // 相容尚未重啟的執行中服務：從 glb_ams / glb_full 路徑直接對應同目錄下的 _3d.png / _mid.png 預覽縮圖
+  if (!cur3dThumb && r3 && (r3.glb_ams || r3.glb_full)) {
+    const gp = r3.glb_ams || r3.glb_full;
+    const base = gp.replace(/_(ams|full)\.glb$/i, "");
+    if (base !== gp) cur3dThumb = base + (viewMode === "ams" ? "_3d.png" : "_mid.png");
+  }
+  const th3d = $("tabThumb3d"), th3dPh = $("tabThumb3dPh");
+  if (th3d && th3dPh) {
+    if (cur3dThumb) {
+      const u3 = fileUrl(cur3dThumb) + "&pal=" + encodeURIComponent((r3.palette || []).join(","));
+      if (th3d.getAttribute("data-src") !== u3) {
+        th3d.onload = () => { th3d.classList.remove("hidden"); th3dPh.classList.add("hidden"); };
+        th3d.onerror = () => { th3d.classList.add("hidden"); th3dPh.classList.remove("hidden"); th3dPh.textContent = "🧊 3D 模型"; };
+        th3d.src = u3;
+        th3d.setAttribute("data-src", u3);
+      }
+    } else {
+      th3d.removeAttribute("data-src");
+      th3d.classList.add("hidden");
+      th3dPh.classList.remove("hidden");
+      th3dPh.textContent = (w && w.status === "running" && is3dPhase(w.phase)) ? "🧊 轉換中…" : "🧊 未轉 3D";
+    }
+  }
+
+  $("segTab").querySelectorAll(".thumb-btn").forEach((b) => b.classList.toggle("on", b.dataset.t === centerTab));
+  $("segView").classList.toggle("hidden", centerTab !== "3d" || !(w && w.result));
+  $("segView").querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.v === viewMode));
+  {  // 「AMS 分色（N色）」: N = 目前這個模型實際分了幾色 (還沒轉 3D 時用設定的分色數)
+    const nPal = (w && w.result && (w.result.palette || []).length) || (S.settings && S.settings.colors) || 16;
+    const t = `AMS 分色（${nPal}色）`;
+    if ($("btnViewAms").textContent !== t) $("btnViewAms").textContent = t;
+  }
+  $("btnFit").classList.toggle("hidden", centerTab !== "3d" || !(w && w.result));
+  $("btnFull3d").classList.toggle("hidden", !(((centerTab === "3d" || centerTab === "mix") && w && w.result)
+    || (centerTab === "img" && w && w.images && w.images.length) || document.fullscreenElement));
+  // 有 3D 模型就一定顯示（就算只有一份，另一份也灰著提示怎麼產生）；舊版服務沒回傳 lanes3d 時用 src3d 推
+  const lanes3d = (w && w.lanes3d && w.lanes3d.length) ? w.lanes3d : (w && w.result ? [w.src3d || "local"] : []);
+  $("segLane").classList.toggle("hidden", !(w && w.result));
+  $("segLane").querySelectorAll("button").forEach((b) => {
+    const has = lanes3d.includes(b.dataset.l);
+    b.classList.toggle("on", !!w && w.src3d === b.dataset.l);
+    b.disabled = !has;
+    b.title = has ? (b.dataset.l === "cloud" ? "看雲端（TRELLIS）轉出的 3D 模型" : "看本機 GPU 轉出的 3D 模型")
+      : `還沒有${b.dataset.l === "cloud" ? "雲端" : "本機"}轉出的 3D：選${b.dataset.l === "cloud" ? "雲端 TRELLIS" : "本機混元"}引擎再轉一次，兩份會同時保留`;
+  });
+  $("btnBaseView").classList.toggle("hidden", centerTab !== "3d" || !(w && w.base));
+  $("btnBaseView").classList.toggle("btn-primary", showBase && !!(w && w.base));
+  $("btnOpenDir").classList.toggle("hidden", !w);
+  $("btnExportZip").classList.toggle("hidden", !(w && w.result));
+  $("btnEdit3d").classList.toggle("hidden", !(w && w.result && w.result.glb_ams) || centerTab !== "3d" || ed.active);
+  $("btnEdit3d").disabled = !!(w && (w.status === "running" || w.status === "queued"));
+  if (ed.active && (!w || w.id !== ed.workId || centerTab !== "3d")) edExit(true);  // 換作品 / 換檢視: 結束編輯
+  if (ed.active) {
+    $("edRevert").disabled = !(w && w.edited3d);
+    $("edBase").disabled = $("edReout").disabled = !!(w && (w.status === "running" || w.status === "queued"));
+  }
+  $("btnAddBase").disabled = !(w && w.result) || w.status === "running";
+
+  $("centerPane").classList.toggle("ov3d", centerTab === "3d");  // 3D 檢視: 工具列浮在 3D 畫面上
+  // 混色: 只有全螢幕時才把混色工具列填進上方中間 (一般視窗太窄，維持原本的排法: 工具列在縮圖列下面)
+  const ovmix = centerTab === "mix" && !!(w && w.result) && !!document.fullscreenElement;
+  $("centerPane").classList.toggle("ovimg", centerTab === "img" && !!document.fullscreenElement);  // 平面圖全螢幕: 圖撐滿、按鈕浮著
+  $("centerPane").classList.toggle("ovmix", ovmix);
+  mixInsets();
+  $("gallery").classList.toggle("hidden", centerTab !== "img");
+  $("viewer").classList.toggle("hidden", centerTab !== "3d");
+  $("mixView").classList.toggle("hidden", centerTab !== "mix" || !(w && w.result));
+  {  // 混色縮圖: 用分色後 (AMS) 的預覽圖
+    const tm = $("tabThumbMix"), tmPh = $("tabThumbMixPh");
+    const p = r3 && (r3.preview || r3.mid);
+    const u = p ? fileUrl(p) + "&pal=" + encodeURIComponent((r3.palette || []).join(",")) : "";
+    if (u && tm.getAttribute("data-src") !== u) {
+      tm.onload = () => { tm.classList.remove("hidden"); tmPh.classList.add("hidden"); };
+      tm.onerror = () => { tm.classList.add("hidden"); tmPh.classList.remove("hidden"); };
+      tm.src = u; tm.setAttribute("data-src", u);
+    } else if (!u) {
+      tm.removeAttribute("data-src"); tm.classList.add("hidden"); tmPh.classList.remove("hidden");
+      tmPh.textContent = "🎨 未轉 3D";
+    }
+  }
+
+  // 錯誤框與進度條
+  if (w && w.status === "error") {
+    $("errBox").classList.remove("hidden");
+    $("errMsg").textContent = w.msg || "執行失敗";
+    $("errFix").textContent = w.fix || "";
+  } else {
+    $("errBox").classList.add("hidden");
+  }
+
+  if (runWork) {
+    const qParts = [];
+    if (S.queue > 0) qParts.push(`本機待處理 ${S.queue}`);
+    if (S.cloud_queue > 0) qParts.push(`雲端待處理 ${S.cloud_queue}`);
+    const qTail = qParts.length ? `（${qParts.join(" · ")} · 可關視窗背景續跑）` : "（可關視窗背景續跑）";
+    const who = (!w || runWork.id !== w.id) ? `【${runWork.desc || runWork.name}】` : "";
+    $("busy").classList.remove("hidden");
+    $("busyTitle").textContent = `${who}${runWork.phase || "處理中"}：${runWork.msg || ""}`;
+    $("busyTime").textContent = fmtClock(runWork.elapsed);
+    $("busyBar").style.width = `${Math.max(3, runWork.progress || 0)}%`;
+    $("busyDetail").textContent = (runWork.detail || "") + (runWork.detail ? " " : "") + qTail;
+    const actInfo = runWork.act;
+    let actLine = actInfo
+      ? `CPU ${actInfo.cpu?.toFixed?.(0) ?? 0}%` + (actInfo.gpu !== undefined ? ` · GPU ${actInfo.gpu.toFixed(0)}%（顯存 ${(actInfo.vram / 1024).toFixed(1)} GB）` : "")
+      : (runWork.phase === "雲端精繪" ? "☁ 正在等待雲端 GPU 回傳高解析渲染圖…"
+        : (runWork.phase === "雲端 3D" ? "☁ Hugging Face ZeroGPU 正在雲端運算 3D 模型…" : ""));
+    if (parallelWork) {
+      const pText = `⚡ 雙軌同步並行：【${(parallelWork.desc || parallelWork.name).slice(0, 18)}】${parallelWork.phase} · ${parallelWork.progress || 0}%`;
+      actLine = actLine ? `${actLine} ｜ ${pText}` : pText;
+    }
+    $("busyAct").textContent = actLine;
+  } else {
+    $("busy").classList.add("hidden");
+  }
+
+  if (!w) {
+    hideEmpty();
+    setEmpty("✨ 準備好製作超精緻 3D 作品", "在右欄輸入角色描述（或點招牌範本／拖入平面圖片），按「🚀 一鍵」即可完成！");
+    $("meta").classList.add("hidden");
+    return;
+  }
+
+  if (centerTab === "img") {
+    showModel(null);
+    const imgs = w.images || [];
+    if (!imgs.length) {
+      $("gallery").innerHTML = "";
+      setEmpty(
+        w.status === "running"
+          ? (w.phase === "本機精繪" ? "💻 本機 GPU 正在繪製 1024px 超精緻 3D 圖…" : "☁ 雲端正在繪製超精緻 3D 圖…")
+          : "這個作品還沒有圖片",
+        w.status === "running" ? "完成後會自動顯示在這裡" : "可在右欄點選生圖或上傳平面圖",
+        w.status === "running"
+      );
+    } else {
+      hideEmpty();
+      if (changed("gal", w.id, imgs, w.chosen, w.scores, w.status, preset3d)) {
+        const gal = $("gallery");
+        gal.innerHTML = "";
+        const pInfo = (S.presets3d || []).find((x) => x.key === preset3d);
+        const pLabel = pInfo ? pInfo.name : preset3d;
+        imgs.forEach((p, idx) => {
+          const card = document.createElement("div");
+          card.className = "cand" + (idx === w.chosen ? " sel" : "");
+          const sc = w.scores && w.scores[idx] != null ? ` · 適合度 ${w.scores[idx]}` : "";
+          card.innerHTML = `<img src="${fileUrl(p)}" alt="">`
+            + `<span class="badge">#${idx + 1}${idx === w.chosen ? " ✓ 選中" : ""}${sc}</span>`
+            + `<div class="cand-tools"><button class="fs" title="平面圖全螢幕（連同上面的工具列，還是可以切 2D / 3D / 混色；Esc 離開）">${document.fullscreenElement ? "⛶ 離開全螢幕" : "⛶ 全螢幕"}</button>`
+            + `<button class="zoom" title="放大檢視高解析原圖">🔍 放大</button></div>`
+            + `<div class="cand-actions">`
+            + `  <button data-act="to3d" title="使用目前步驟 ④ 選中的引擎轉成 3D 模型">🧊 轉 3D（${esc(pLabel)}）</button>`
+            + `  <button data-act="restyle" title="以這張圖為基礎，用雲端重新立體化精繪">🪄 立體微調</button>`
+            + `  <button data-act="paint" title="送到「圖片 → 3D」分頁做手動塗色或浮雕">📤 進階塗色</button>`
+            + `</div>`;
+          let pickTimer = 0;
+          attachZoom(card.querySelector("img"));  // 兩指捏合 / Ctrl+滾輪縮放、拖曳平移、雙擊放大還原
+          card.onclick = (e) => {
+            if (e.target.closest(".fs")) {
+              e.stopPropagation();
+              toggleCenterFullscreen();
+              return;
+            }
+            if (e.target.closest(".zoom")) {
+              e.stopPropagation();
+              $("lightboxImg").src = fileUrl(p);
+              lbZoom.reset();
+              $("lightbox").classList.remove("hidden");
+              return;
+            }
+            const btn = e.target.closest("[data-act]");
+            if (btn) {
+              e.stopPropagation();
+              const a = btn.dataset.act;
+              if (a === "to3d") {
+                chooseImage(w.id, idx).then(() => act(makeModel(w.id, false, preset3d), `已排入轉 3D（${pLabel}）`));
+              } else if (a === "restyle") {
+                act(cloudGenerate(w.desc || "", {
+                  style: cloudStyle, engine: cloudEngine === "flux-hf" ? "nano-banana" : cloudEngine,
+                  count: 1, for3d: true, then3d: false, refPath: p, workId: w.id,
+                }), "已排入雲端微調重繪");
+              } else if (a === "paint") {
+                window.parent.postMessage({ type: "chibi3d:to-image", path: p }, location.origin);
+              }
+              return;
+            }
+            if (idx !== w.chosen && w.status !== "running") {
+              // 等一下確定不是雙擊才選圖: 選圖會重畫清單，雙擊放大就沒了
+              clearTimeout(pickTimer);
+              if (e.detail < 2) pickTimer = setTimeout(() => act(chooseImage(w.id, idx)), 280);
+            }
+          };
+          gal.appendChild(card);
+        });
+      }
+    }
+    $("meta").classList.add("hidden");
+  } else if (centerTab === "mix") {
+    // 🎨 混色檢視: 3MF 混色調色盤 (Shadow DOM)，選中的作品 / 本機雲端那份換了就載入它的 3MF
+    showModel(null);
+    $("meta").classList.add("hidden");
+    if (!w.result) {
+      setEmpty("尚未轉成 3D 模型", "轉好 3D 之後，這裡可以改耗材顏色、調混色比例，或轉成 CMYKW 混色專案", false);
+    } else {
+      hideEmpty();
+      syncMixer(w);
+    }
+  } else {
+    // 3D 模型檢視模式
+    if (!w.result) {
+      showModel(null);
+      setEmpty(
+        w.status === "running" && is3dPhase(w.phase) ? "🧊 正在將平面圖轉成 3D 模型…" : "尚未轉成 3D 模型",
+        w.images && w.images.length
+          ? "切回「🖼 平面縮圖」點卡片上的「🧊 轉 3D」即可開始轉換"
+          : "請先產生或上傳一張圖片",
+        w.status === "running" && is3dPhase(w.phase)
+      );
+      $("meta").classList.add("hidden");
+    } else {
+      hideEmpty();
+      resize();
+      showModel(w);
+      const r = w.result;
+      const est = (showBase && w.estimate_base) ? w.estimate_base : w.estimate;
+      const sz = (r.size_mm || []).join(" × ");
+      const pal = (r.palette || []).map((c) =>
+        `<span style="display:inline-block;width:14px;height:14px;border-radius:4px;background:${esc(c)};border:1px solid #fff4;vertical-align:middle" title="${esc(c)}"></span>`
+      ).join(" ");
+      $("meta").classList.remove("hidden");
+      $("meta").innerHTML = `<b>尺寸</b> ${esc(sz)} mm`
+        + ` · <b>面數</b> ${(r.faces || 0).toLocaleString()}`
+        + ` · <b>水密可列印</b> ${r.watertight ? "✓ 是" : "△ 已修補"}`
+        + (pal ? ` · <b>印材分色</b> ${pal}` : "")
+        + (est ? ` · <b>預估耗材</b> 約 ${est.grams} g（NT$ ${est.cost}）` : "")
+        + `<span class="grow"></span>`
+        + `<button class="btn btn-ghost" id="btnMetaMixer" style="padding:5px 10px;font-size:12px;margin-right:6px" title="在「🎨 3MF 混色」分頁開啟這個多色 3MF：改耗材顏色、調混色，或轉成 CMYKW 混色專案">🎨 用混色調色盤開啟</button>`
+        + `<button class="btn btn-primary" id="btnMetaOpen3mf" style="padding:5px 10px;font-size:12px">📂 在資料夾顯示 STL / 多色 3MF</button>`;
+      const bMix = $("btnMetaMixer");
+      if (bMix) bMix.onclick = () => openInMixer(w);
+      const bOpen = $("btnMetaOpen3mf");
+      if (bOpen) bOpen.onclick = () => openFolder(r["3mf"] || r.stl || w.dir);
+    }
+  }
+}
+
+// ================================================================ 背景服務是舊版程式: 開啟 App 後問要不要重啟
+// (關掉視窗再打開只會連回原本在背景跑的服務，不會換成磁碟上改過的新程式)
+let askedStale = false;
+async function askRestartStale(s) {
+  const t0 = s.server_started ? new Date(s.server_started * 1000).toLocaleTimeString("zh-TW", { hour12: false }) : "";
+  const busyN = (s.works || []).filter((w) => w.status === "running" || w.status === "queued").length;
+  const msg = `目前連到的是舊的背景服務${t0 ? `（${t0} 啟動）` : ""}，程式已經更新過了。\n`
+    + "要重啟成新的服務嗎？新功能要重啟後才會生效（約 2 秒，視窗會自動重新開啟）。"
+    + (busyN ? `\n\n⚠ 目前有 ${busyN} 個作品正在處理或排隊，重啟會把它們停掉（之後可以再轉一次，做好的步驟會沿用）。` : "");
+  const ok = await askConfirm(msg, { ok: "🔄 重啟新服務", cancel: "稍後再說", danger: busyN > 0, title: "程式已更新" });
+  if (ok) window.parent.postMessage({ type: "chibi3d:restart" }, location.origin);
+  else toast("之後要更新：按右上角「🔄 重啟」（底部狀態列也會提示）", 4200);
+}
+
+// ================================================================ 狀態輪詢
+async function poll() {
+  try {
+    const s = await getState(logTotal, selId);
+    S = s;
+    if (s.log && s.log.length) {
+      logLines.push(...s.log);
+      if (logLines.length > 2000) logLines.splice(0, logLines.length - 2000);
+      if (!$("dlgLog").classList.contains("hidden")) $("preLog").textContent = logLines.join("\n");
+    }
+    logTotal = s.log_total || 0;
+
+    $("stEnv").textContent = `本機 3D 環境：${s.env?.label || "檢查中"}`;
+    $("stStale").classList.toggle("hidden", !s.code_stale);
+    if (s.code_stale && !askedStale) { askedStale = true; askRestartStale(s); }
+    const stParts = [];
+    if (s.job === "run") stParts.push(`💻 ${s.local_phase || "本機 GPU"}中（待處理 ${s.queue || 0}）`);
+    if (s.cloud_job === "run") stParts.push(`☁ ${s.cloud_phase || "雲端"}中（待處理 ${s.cloud_queue || 0}）`);
+    const prefix = (s.batch && s.batch.total > 1 && stParts.length ? `📊 佇列 ${s.batch.done}/${s.batch.total} 完成 · ` : "")
+      + (stParts.length >= 2 ? "⚡ 雙軌同步並行：" : "");
+    $("stQueue").textContent = stParts.length
+      ? `${prefix}${stParts.join(" ｜ ")} · 關閉視窗仍會背景完成，重開自動連回`
+      : "待命";
+
+    renderRightOptions();
+    renderWorks();
+    renderCenter();
+    updateActionButtons();
+    updateReconvertBtn();
+  } catch (e) {
+    $("stEnv").textContent = "與本機服務連線中斷";
+  }
+}
+
+onJobDone((ev) => {
+  if (ev && ev.status === "done") {
+    toast(`✓ 「${ev.name}」${ev.phase}完成！`, 3800);
+  }
+  if (preset3d === "trellis" && ev && is3dPhase(ev.phase)) {
+    refreshTrellisStatus(true);
+  }
+  poll();
+});
+
+updateModeUI();
+poll();
+setInterval(poll, 1100);
+
+// 張數: 可直接輸入或按 −／＋，超出範圍自動修正，記住上次的值
+for (const id of ["selCloudCount", "selBatchCloudCount"]) {
+  const inp = $(id);
+  const lo = +inp.min || 1, hi = +inp.max || 12;
+  const fix = () => {
+    const v = Math.round(Number(inp.value));
+    inp.value = String(Number.isFinite(v) ? Math.max(lo, Math.min(hi, v)) : lo);
+    try { localStorage.setItem("chibi3d." + id, inp.value); } catch (e) { /* 無痕模式 */ }
+    updateActionButtons();
+  };
+  try { const saved = localStorage.getItem("chibi3d." + id); if (saved) inp.value = saved; } catch (e) { /* 無痕模式 */ }
+  inp.addEventListener("change", fix);
+  inp.addEventListener("input", () => { if (inp.value !== "") updateActionButtons(); });
+  inp.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); inp.blur(); } });
+  inp.parentElement.querySelectorAll("button[data-d]").forEach((b) => {
+    b.onclick = () => { inp.value = String((parseInt(inp.value, 10) || lo) + Number(b.dataset.d)); fix(); };
+  });
+  fix();
+}
+
+
+// ================================================================ ✏ 3D 編輯: 換印材顏色 / 筆刷 / 填色 / 滴管取代
+// 在 AMS 分色預覽 (減面過的 GLB，每個三角形一個印材色) 上即時編輯；每個動作用「模型座標 (mm)」記下來，
+// 按「套用」送給後端 (recolor_3d → img2print --recolor --edits → apply_paint_edits 套到完整網格，重新輸出 3MF)。
+// 做法移植自「圖片 → 3D」分頁 (imgto3d/web_app/web/app.js 的手動塗色)。
+const ed = {
+  active: false, workId: null, tool: "brush", r: 3, sel: 0,
+  palette: [], add: [], ops: [], undo: [], basePal: [],
+  mesh: null, labels: null, cent: null, rgb: [], adj: null, stroke: null, ring: null, lastPt: null,
+};
+const raycaster = new THREE.Raycaster();
+const rgbOf = (h) => [1, 3, 5].map((i) => srgbToLinear(parseInt(h.slice(i, i + 2), 16) / 255));
+
+function edEnter() {
+  const w = curWork();
+  if (!w || !w.result || !w.result.glb_ams) return;
+  if (w.status === "running" || w.status === "queued") { toast("這個作品正在處理中，等一下再編輯"); return; }
+  Object.assign(ed, { active: true, workId: w.id, ops: [], add: [], undo: [], sel: 0, adj: null, stroke: null,
+    basePal: [...(w.result.palette || [])], palette: [...(w.result.palette || [])] });
+  showBase = false;
+  $("editBar").classList.remove("hidden");
+  edSetTool(ed.tool);
+  if (viewMode !== "ams") {  // 塗色要在分色預覽上做
+    viewMode = "ams";
+    loadedKey = "";
+    renderCenter();  // 載入完成後會呼叫 edInit
+  } else if (model) edInit();
+  edSwatches();
+  renderCenter();
+}
+
+function edExit(reload) {
+  ed.active = false; ed.mesh = null; ed.labels = null; ed.stroke = null;
+  if (ed.ring) { scene.remove(ed.ring); ed.ring = null; }
+  $("editBar").classList.add("hidden");
+  $("edReplaceMenu").classList.add("hidden");
+  controls.enabled = true;
+  if (reload) { loadedKey = ""; showModel(curWork()); }
+}
+
+// 模型載入後: 讀出每個三角形目前是哪個印材，算三角形中心 (模型座標)
+function edInit() {
+  let mesh = null;
+  model && model.traverse((o) => { if (!mesh && o.isMesh && o.geometry.attributes.color) mesh = o; });
+  if (!mesh) { toast("找不到分色模型，無法編輯"); edExit(false); return; }
+  if (mesh.geometry.index) mesh.geometry = mesh.geometry.toNonIndexed();
+  const geo = mesh.geometry, pos = geo.attributes.position, col0 = geo.attributes.color;
+  const nv = pos.count, nf = nv / 3;
+  const col = new THREE.BufferAttribute(new Float32Array(nv * 3), 3);
+  for (let i = 0; i < nv; i++) col.setXYZ(i, col0.getX(i), col0.getY(i), col0.getZ(i));
+  geo.setAttribute("color", col);
+  const base = ed.basePal.map(rgbOf);
+  const labels = new Int16Array(nf), cent = new Float32Array(nf * 3);
+  for (let f = 0; f < nf; f++) {
+    const r = col.getX(f * 3), g = col.getY(f * 3), b = col.getZ(f * 3);
+    let best = 0, bd = 1e9;
+    base.forEach((c, i) => { const d = (c[0] - r) ** 2 + (c[1] - g) ** 2 + (c[2] - b) ** 2; if (d < bd) { bd = d; best = i; } });
+    labels[f] = best;
+    for (let k = 0; k < 3; k++) cent[f * 3 + k] = (pos.getComponent(f * 3, k) + pos.getComponent(f * 3 + 1, k) + pos.getComponent(f * 3 + 2, k)) / 3;
+  }
+  Object.assign(ed, { mesh, labels, cent, adj: null });
+  edRecolorAll();
+  if (!ed.ring) {
+    ed.ring = new THREE.Mesh(new THREE.RingGeometry(0.82, 1, 48),
+      new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.9, depthTest: false, side: THREE.DoubleSide }));
+    ed.ring.renderOrder = 999; ed.ring.visible = false; scene.add(ed.ring);
+  }
+  edUpdateCur();
+}
+
+function edRecolorAll() {
+  if (!ed.mesh) return;
+  ed.rgb = ed.palette.map(rgbOf);
+  const col = ed.mesh.geometry.attributes.color, L = ed.labels;
+  for (let f = 0; f < L.length; f++) edSetFace(col, f, L[f]);
+  col.needsUpdate = true;
+}
+function edSetFace(col, f, lab) { const c = ed.rgb[lab]; for (let k = 0; k < 3; k++) col.setXYZ(f * 3 + k, c[0], c[1], c[2]); }
+
+function edPushUndo() {
+  ed.undo.push({ labels: ed.labels ? ed.labels.slice() : null, ops: ed.ops.length, palette: [...ed.palette], add: [...ed.add] });
+  if (ed.undo.length > 40) ed.undo.shift();
+}
+function edUndo() {
+  const u = ed.undo.pop();
+  if (!u) { toast("沒有可以復原的動作"); return; }
+  if (u.labels) ed.labels = u.labels;
+  ed.ops.length = u.ops; ed.palette = u.palette; ed.add = u.add;
+  if (ed.sel >= ed.palette.length) ed.sel = 0;
+  edRecolorAll(); edSwatches();
+}
+
+// 滑鼠位置 → 模型上的點 (模型座標 = 預覽 GLB 座標 = 完整網格座標，單位 mm)
+function edPick(e) {
+  if (!ed.mesh) return null;
+  const rc = renderer.domElement.getBoundingClientRect();
+  raycaster.setFromCamera(new THREE.Vector2(((e.clientX - rc.left) / rc.width) * 2 - 1, -((e.clientY - rc.top) / rc.height) * 2 + 1), camera);
+  const h = raycaster.intersectObject(ed.mesh, false)[0];
+  if (!h) return null;
+  return { face: h.faceIndex, world: h.point, local: ed.mesh.worldToLocal(h.point.clone()),
+    normal: h.face.normal.clone().transformDirection(ed.mesh.matrixWorld) };
+}
+
+function edBrushAt(p) {
+  const { cent, labels } = ed, col = ed.mesh.geometry.attributes.color, r2 = ed.r * ed.r, L = ed.sel;
+  for (let f = 0; f < labels.length; f++) {
+    const dx = cent[f * 3] - p.x, dy = cent[f * 3 + 1] - p.y, dz = cent[f * 3 + 2] - p.z;
+    if (dx * dx + dy * dy + dz * dz <= r2 && labels[f] !== L) { labels[f] = L; edSetFace(col, f, L); }
+  }
+  col.needsUpdate = true;
+}
+
+// 油漆桶: 預覽網格的頂點不共用，用頂點座標找相鄰三角形
+function edBuildAdj() {
+  const pos = ed.mesh.geometry.attributes.position, nv = pos.count, ids = new Int32Array(nv), map = new Map();
+  for (let i = 0; i < nv; i++) {
+    const k = `${Math.round(pos.getX(i) * 1000)},${Math.round(pos.getY(i) * 1000)},${Math.round(pos.getZ(i) * 1000)}`;
+    let id = map.get(k); if (id === undefined) { id = map.size; map.set(k, id); } ids[i] = id;
+  }
+  const nu = map.size, cnt = new Int32Array(nu + 1);
+  for (let i = 0; i < nv; i++) cnt[ids[i] + 1]++;
+  for (let i = 0; i < nu; i++) cnt[i + 1] += cnt[i];
+  const faces = new Int32Array(nv), fill = cnt.slice(0, nu);
+  for (let i = 0; i < nv; i++) faces[fill[ids[i]]++] = (i / 3) | 0;
+  ed.adj = { ids, start: cnt, faces };
+}
+function edFillAt(seed) {
+  if (!ed.adj) edBuildAdj();
+  const { ids, start, faces } = ed.adj, labels = ed.labels, from = labels[seed], L = ed.sel;
+  if (from === L) return;
+  const col = ed.mesh.geometry.attributes.color, stack = [seed];
+  labels[seed] = L; edSetFace(col, seed, L);
+  while (stack.length) {
+    const f = stack.pop();
+    for (let k = 0; k < 3; k++) {
+      const v = ids[f * 3 + k];
+      for (let j = start[v]; j < start[v + 1]; j++) {
+        const g = faces[j];
+        if (labels[g] === from) { labels[g] = L; edSetFace(col, g, L); stack.push(g); }
+      }
+    }
+  }
+  col.needsUpdate = true;
+}
+
+function edReplaceLabel(a, b) {
+  if (a === b) return;
+  edPushUndo();
+  ed.ops.push({ type: "replace", from: a, to: b });
+  const col = ed.mesh.geometry.attributes.color, labels = ed.labels;
+  for (let f = 0; f < labels.length; f++) if (labels[f] === a) { labels[f] = b; edSetFace(col, f, b); }
+  col.needsUpdate = true;
+  toast(`AMS #${a + 1} 的區塊都改成 AMS #${b + 1} 了（套用後印材會少一個）`);
+}
+function edAddColor(hex) {
+  ed.palette.push(hex); ed.add.push(hex); ed.rgb = ed.palette.map(rgbOf);
+  return ed.palette.length - 1;
+}
+
+let edColorCb = null;
+function edChooseColor(initial, cb) { edColorCb = cb; $("edColorPick").value = initial; $("edColorPick").click(); }
+$("edColorPick").addEventListener("change", (e) => { const cb = edColorCb; edColorCb = null; if (cb) cb(e.target.value.toUpperCase()); });
+
+function edShowReplaceMenu(a, x, y) {
+  const m = $("edReplaceMenu");
+  m.innerHTML = `<div class="rm-title">把 <i style="background:${ed.palette[a]}"></i> AMS #${a + 1} 全部取代成：</div>`
+    + ed.palette.map((c, i) => (i === a ? "" : `<button data-to="${i}"><i style="background:${c}"></i>AMS #${i + 1}　${c}</button>`)).join("")
+    + `<button data-to="new"><i style="background:conic-gradient(red,yellow,lime,cyan,blue,magenta,red)"></i>新顏色…</button>`
+    + `<button data-to="cancel" style="color:var(--muted)">取消</button>`;
+  m.classList.remove("hidden");
+  m.style.left = Math.min(x + 8, innerWidth - 240) + "px";
+  m.style.top = Math.max(8, Math.min(y + 8, innerHeight - m.offsetHeight - 8)) + "px";
+  m.onclick = (e) => {
+    const b = e.target.closest("button"); if (!b) return;
+    m.classList.add("hidden");
+    if (b.dataset.to === "cancel") return;
+    if (b.dataset.to === "new") {
+      edChooseColor(ed.palette[a], (hex) => { edPushUndo(); const i = edAddColor(hex); ed.undo.pop(); edReplaceLabel(a, i); edSwatches(); });
+      return;
+    }
+    edReplaceLabel(a, +b.dataset.to); edSwatches();
+  };
+}
+
+function edSetTool(t) {
+  ed.tool = t;
+  $("edTools").querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.t === t));
+  $("edSizeBox").style.display = t === "brush" ? "" : "none";
+  $("edHint").textContent = {
+    brush: "左鍵在模型上拖曳塗色（[ ] 調筆刷大小）；在空白處拖曳旋轉、右鍵平移、滾輪縮放",
+    fill: "左鍵點模型：把相連的同色區塊整塊換成目前顏色",
+    pick: "左鍵點模型上的顏色：選擇要把那個印材全部取代成哪個顏色",
+  }[t];
+  if (ed.ring) ed.ring.visible = false;
+}
+function edUpdateCur() {
+  const c = ed.palette[ed.sel] || "#FFFFFF";
+  $("edCurChip").style.background = c; $("edCurName").textContent = `AMS #${ed.sel + 1}`;
+  if (ed.ring) ed.ring.material.color.set(c);
+}
+
+// 印材清單: 點 = 選要塗的顏色；✎ = 把這個印材整個換色；＋ = 新增一個印材顏色
+function edSwatches() {
+  const box = $("edSwatches");
+  box.innerHTML = ed.palette.map((c, i) => `<button type="button" class="${i === ed.sel ? "sel" : ""}" data-i="${i}" title="點一下選這個顏色來塗；✎ 把這個印材整個換色">`
+      + `<i style="background:${c}"></i>#${i + 1}${i >= ed.basePal.length ? "（新）" : ""}<span class="ed" data-edit="${i}">✎</span></button>`).join("")
+    + (ed.palette.length < 16 ? `<button type="button" data-add="1" title="新增一個印材顏色（最多 16 個）">＋ 新增</button>` : "");
+  edUpdateCur();
+}
+$("edSwatches").onclick = (e) => {
+  const ex = e.target.closest("[data-edit]"), b = e.target.closest("button");
+  if (!b) return;
+  if (ex) {
+    const i = +ex.dataset.edit;
+    edChooseColor(ed.palette[i], (hex) => { if (hex === ed.palette[i]) return; edPushUndo(); ed.palette[i] = hex; edRecolorAll(); edSwatches(); });
+    return;
+  }
+  if (b.dataset.add) {
+    edChooseColor("#FFFFFF", (hex) => { edPushUndo(); ed.sel = edAddColor(hex); edSwatches(); });
+    return;
+  }
+  ed.sel = +b.dataset.i; edSwatches();
+};
+
+$("btnEdit3d").onclick = () => edEnter();
+$("edTools").onclick = (e) => { const b = e.target.closest("button"); if (b) edSetTool(b.dataset.t); };
+$("edBrush").oninput = (e) => { ed.r = +e.target.value; $("edBrushVal").textContent = `${ed.r} mm`; };
+$("edUndo").onclick = () => edUndo();
+$("edCancel").onclick = async () => {
+  if ((ed.ops.length || ed.palette.join() !== ed.basePal.join()) && !(await askConfirm("放棄這次的換色與塗色？", { ok: "放棄", danger: true }))) return;
+  edExit(true);
+  renderCenter();
+};
+$("edApply").onclick = async () => {
+  const w = curWork(); if (!w) return;
+  if (!ed.ops.length && ed.palette.join() === ed.basePal.join()) { edExit(true); renderCenter(); return; }
+  const ok = await act(recolor3d(w.id, ed.palette, { add: ed.add, ops: ed.ops }), "套用中：重新輸出分色後 3MF（幾秒到幾十秒）…");
+  if (ok === undefined) return;  // 失敗 (act 已顯示原因)
+  edExit(false);
+  renderCenter();
+};
+$("edBase").onclick = () => { const w = curWork(); if (w) act(addBase(w.id), "已排入底座／掛環加工"); };
+$("edReout").onclick = async () => {
+  const w = curWork(); if (!w) return;
+  const st = S && S.settings ? S.settings : {};
+  if (!(await askConfirm(`用目前設定重新輸出這份 3D？\n分色 ${st.colors} 色 · 高度 ${st.height} mm\n\n去背、形狀、AI 貼圖都沿用，只重做封口、分色、輸出 STL / 3MF。`
+    + (w.edited3d ? "\n⚠ 這份 3D 的換色 / 塗色會被新的結果蓋掉。" : ""), { ok: "🔁 重新輸出" }))) return;
+  edExit(false);
+  act(reoutput3d(w.id), "已排入重新輸出（沿用形狀與貼圖）");
+};
+$("edRevert").onclick = async () => {
+  const w = curWork(); if (!w) return;
+  if (!(await askConfirm("丟掉這份 3D 所有的換色 / 塗色，回到轉換時的原始結果？", { ok: "⟲ 還原", danger: true }))) return;
+  edExit(false);
+  act(revert3d(w.id), "已排入還原原始結果");
+};
+addEventListener("keydown", (e) => {
+  if (!ed.active || e.target.closest?.("input, textarea")) return;
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") { e.preventDefault(); edUndo(); }
+  if (e.key === "Escape") $("edReplaceMenu").classList.add("hidden");
+  if (e.key === "[" || e.key === "]") {
+    ed.r = Math.max(0.5, Math.min(15, ed.r + (e.key === "]" ? 0.5 : -0.5)));
+    $("edBrush").value = ed.r; $("edBrushVal").textContent = `${ed.r} mm`;
+  }
+});
+
+// 滑鼠: 點在模型上 = 塗色 (擋掉旋轉)；點在空白處 = 照常旋轉
+{
+  const cvs = renderer.domElement;
+  cvs.addEventListener("pointerdown", (e) => {
+    if (!ed.active || e.button !== 0) return;
+    $("edReplaceMenu").classList.add("hidden");
+    const h = edPick(e); if (!h) return;
+    e.stopImmediatePropagation(); e.preventDefault();
+    const pt = [h.local.x, h.local.y, h.local.z].map((v) => +v.toFixed(2));
+    if (ed.tool === "brush") {
+      edPushUndo();
+      ed.stroke = { type: "brush", label: ed.sel, r: ed.r, pts: [pt] };
+      ed.ops.push(ed.stroke);
+      ed.lastPt = h.local; edBrushAt(h.local);
+      controls.enabled = false; cvs.setPointerCapture(e.pointerId);
+    } else if (ed.tool === "fill") {
+      edPushUndo();
+      ed.ops.push({ type: "fill", label: ed.sel, pt });
+      edFillAt(h.face);
+    } else if (ed.tool === "pick") {
+      edShowReplaceMenu(ed.labels[h.face], e.clientX, e.clientY);
+    }
+  }, { capture: true });
+  let moveQueued = null;
+  cvs.addEventListener("pointermove", (e) => {
+    if (!ed.active || !ed.mesh) return;
+    if (moveQueued) { moveQueued = e; return; }
+    moveQueued = e;
+    requestAnimationFrame(() => {
+      const ev = moveQueued; moveQueued = null;
+      const h = edPick(ev);
+      if (ed.ring) {
+        ed.ring.visible = !!h && ed.tool === "brush";
+        if (h) { ed.ring.position.copy(h.world); ed.ring.lookAt(h.world.clone().add(h.normal)); ed.ring.scale.setScalar(ed.r); }
+      }
+      if (ed.stroke && h && h.local.distanceTo(ed.lastPt) >= ed.r * 0.35) {
+        ed.stroke.pts.push([h.local.x, h.local.y, h.local.z].map((v) => +v.toFixed(2)));
+        ed.lastPt = h.local; edBrushAt(h.local);
+      }
+    });
+  });
+  const endStroke = () => { if (ed.stroke) { ed.stroke = null; controls.enabled = true; } };
+  cvs.addEventListener("pointerup", endStroke);
+  cvs.addEventListener("pointercancel", endStroke);
+  cvs.addEventListener("pointerleave", () => { if (ed.ring) ed.ring.visible = false; });
+}

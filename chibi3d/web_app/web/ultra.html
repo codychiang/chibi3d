@@ -1,0 +1,587 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<script src="uistore.js"></script><!-- 先把硬碟上存的網頁設定灌回 localStorage (要在其他 script 之前) -->
+<script src="mixer/mx_host.js"></script><!-- 🎨 混色檢視 (3MF 混色調色盤，放在 Shadow DOM 裡) -->
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chibi3D Studio — 超精緻雲端 3D ＆ 一鍵平面轉 3D</title>
+<link rel="icon" href="favicon.ico" sizes="any">
+<link rel="stylesheet" href="app.css">
+<script type="importmap">
+{ "imports": { "three": "./vendor/three.module.min.js", "three/addons/": "./vendor/addons/" } }
+</script>
+<style>
+  .mode-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 12px; }
+  .mode-btn { border: 1px solid var(--line-2); background: var(--panel-2); color: var(--muted); border-radius: 11px;
+    padding: 9px 10px; font-weight: 600; font-size: 13px; text-align: center; transition: .15s; }
+  .mode-btn:hover { border-color: var(--pink); color: var(--text); }
+  .mode-btn.on { border-color: var(--pink); background: linear-gradient(135deg, rgba(244,114,182,.18), rgba(167,139,250,.16));
+    color: #fff; box-shadow: 0 0 0 2px rgba(244,114,182,.12); }
+  .mode-btn small { display: block; font-size: 11px; font-weight: 400; color: var(--muted); margin-top: 2px; }
+  .mode-btn.on small { color: #fbcfe8; }
+
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .chip { border: 1px solid var(--line-2); background: var(--panel-2); color: var(--text); border-radius: 999px;
+    padding: 4px 10px; font-size: 12px; transition: .15s; }
+  .chip:hover { border-color: var(--pink); background: var(--pink-bg); color: #fbcfe8; }
+
+  .dropzone { border: 2px dashed var(--line-2); border-radius: 12px; background: rgba(23, 32, 54, .65);
+    padding: 14px 12px; text-align: center; cursor: pointer; transition: .15s; position: relative; }
+  .dropzone:hover, .dropzone.drag { border-color: var(--pink); background: rgba(244, 114, 182, .09); }
+  .dropzone.compact { padding: 9px 10px; font-size: 12px; }
+  .dropzone img.preview-thumb { max-height: 150px; max-width: 100%; border-radius: 9px; display: block; margin: 0 auto 8px;
+    background: #fff; object-fit: contain; }
+  .dropzone .dz-clear { position: absolute; top: 6px; right: 6px; background: #000b; color: #fff; border: 0;
+    border-radius: 6px; padding: 2px 7px; font-size: 12px; }
+
+  .key-pill { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; padding: 2px 8px;
+    border-radius: 999px; font-weight: 600; }
+  .key-pill.ok { background: rgba(52, 211, 153, .15); color: var(--green); }
+  .key-pill.miss { background: rgba(245, 165, 36, .18); color: var(--amber); }
+
+  .cand-actions { position: absolute; left: 10px; right: 10px; bottom: 10px; display: flex; gap: 7px; justify-content: center;
+    opacity: 0; transition: opacity .15s; }
+  .cand:hover .cand-actions, .cand.sel .cand-actions { opacity: 1; }
+  .cand-actions button { background: rgba(11, 15, 26, .88); color: #fff; border: 1px solid rgba(255,255,255,.22);
+    border-radius: 9px; padding: 6px 12px; font-size: 12.5px; font-weight: 600; backdrop-filter: blur(4px); }
+  .cand-actions button:hover { border-color: var(--pink); color: var(--pink); }
+
+  /* 超精緻大圖展示區: 卡片放大 4 倍 (單張時撐滿高解析大圖、多張時每張也以大尺寸顯示) */
+  /* 換行的 flex (不用 grid): grid 會在知道卡片寬度前就算好列高，正方形卡片長大後疊到下一列 */
+  .gallery { display: flex; flex-wrap: wrap; justify-content: center; align-content: flex-start; align-items: flex-start; }
+  .gallery .cand { flex: 1 1 540px; width: 100%; max-width: min(100%, calc(100vh - 145px)); aspect-ratio: 1; flex-shrink: 1; }
+
+  .lightbox { position: fixed; inset: 0; background: rgba(6, 9, 16, .88); z-index: 99; display: grid; place-items: center;
+    padding: 28px; cursor: zoom-out; }
+  .lightbox img { max-width: 92vw; max-height: 90vh; border-radius: 14px; background: #fff; box-shadow: 0 20px 60px #000; }
+
+  .sub-btn-row { display: grid; grid-template-columns: 1fr; gap: 7px; margin-top: 7px; }
+  .style-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 6px; }
+  .style-card { text-align: left; border: 1px solid var(--line-2); background: var(--panel-2); border-radius: 10px;
+    padding: 8px 9px; transition: .15s; }
+  .style-card:hover { border-color: #4b5c82; }
+  .style-card.on { border-color: var(--pink); background: var(--pink-bg); }
+  .style-card b { display: block; font-size: 12.5px; color: var(--text); }
+  .style-card span { display: block; font-size: 11px; color: var(--muted); margin-top: 2px; line-height: 1.35; }
+
+  /* 嚴格隔離中間 3D 畫布與右欄捲動區域，避免 canvas 溢出或攔截右欄滾輪 */
+  .center { overflow: hidden; }
+  /* 工具列放不下時換行（右邊的動作按鈕整組靠右、往下排），不會被右欄蓋住 */
+  /* 右邊動作按鈕: 靠右、由上往下排成一直行 (同寬) */
+  .toolbar { align-items: flex-start; flex-wrap: nowrap; min-width: 0; }
+  .toolbar .tb-actions { margin-left: auto; display: flex; flex-direction: column; align-items: stretch; gap: 6px; flex-shrink: 0; }
+  .toolbar .tb-actions .btn { white-space: nowrap; text-align: left; padding: 6px 12px; }
+  .toolbar .seg { flex-wrap: nowrap; flex-shrink: 0; }
+  .toolbar .seg button { white-space: nowrap; }
+  .view-switch { display: inline-flex; flex-direction: row; align-items: center; gap: 6px; background: var(--panel-2);
+    border: 1px solid var(--line-2); border-radius: 14px; padding: 6px; flex-shrink: 0; }
+  .view-switch .thumb-btn { border: 2px solid transparent; background: rgba(255, 255, 255, .04); border-radius: 10px;
+    padding: 3px; display: flex; align-items: center; justify-content: center; width: 104px; height: 104px; overflow: hidden; transition: .15s; flex-shrink: 0; position: relative; }
+  .view-switch .thumb-btn:hover { border-color: rgba(244, 114, 182, .5); }
+  .view-switch .thumb-btn.on { border-color: var(--pink); background: var(--pink-bg); box-shadow: 0 0 0 2px rgba(244, 114, 182, .15); }
+  .view-switch .thumb-btn img { width: 100%; height: 100%; object-fit: contain; border-radius: 7px; background: #fff; display: block; }
+  .view-switch .thumb-btn img.thumb-3d { background: #eef0f3; }
+  .view-switch .thumb-tag { position: absolute; right: 5px; bottom: 5px; background: rgba(11, 15, 26, .78); color: #fff;
+    font-size: 10.5px; font-weight: 700; padding: 1px 5px; border-radius: 5px; pointer-events: none; line-height: 1.3; }
+  .view-switch .thumb-ph { font-size: 12px; color: var(--muted); white-space: nowrap; padding: 0 6px; text-align: center; line-height: 1.4; }
+  #segView { display: inline-flex; flex-direction: column; align-items: stretch; gap: 3px; padding: 5px; border-radius: 12px; }
+  #segView button { text-align: left; padding: 6px 12px; }
+  .view-switch { align-items: flex-start; }
+  .view-switch .thumb-col { display: flex; flex-direction: column; gap: 5px; width: 104px; flex-shrink: 0; }
+  .lane-sw { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; width: 104px; }
+  .lane-sw.hidden { display: none; }
+  .lane-sw button { height: 26px; padding: 0 2px; border-radius: 8px; border: 1px solid var(--line-2); background: rgba(255, 255, 255, .04);
+    color: var(--muted); font-size: 11.5px; font-weight: 600; white-space: nowrap; cursor: pointer; transition: .15s; }
+  .lane-sw button:hover:not(:disabled) { border-color: rgba(244, 114, 182, .5); color: var(--text); }
+  .lane-sw button.on { border-color: var(--pink); background: var(--pink-bg); color: #fbcfe8; }
+  .lane-sw button:disabled { opacity: .35; cursor: not-allowed; }
+  #viewer { overflow: hidden; position: relative; }
+  /* 平面圖卡片右上角: ⛶ 全螢幕 + 🔍 放大 */
+  .cand .cand-tools { position: absolute; right: 8px; top: 8px; display: flex; gap: 6px; z-index: 2; }
+  .cand .cand-tools .zoom { position: static; }
+  .cand .cand-tools .fs { background: #000a; color: #fff; border: 0; border-radius: 6px; padding: 2px 8px; font-size: 12px; cursor: pointer; }
+  .cand .cand-tools button:hover { color: var(--pink); }
+  .lightbox { overflow: hidden; }
+  .lightbox .lb-close { position: fixed; right: 16px; top: 14px; z-index: 1; background: var(--panel); color: var(--text, #fff);
+    border: 1px solid var(--line-2); border-radius: 999px; padding: 6px 14px; font-size: 13px; cursor: pointer; }  /* 圖放大後會蓋滿背景，沒有背景可點 */
+  .lightbox .lb-hint { position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%); background: var(--panel); color: var(--muted);
+    border: 1px solid var(--line-2); border-radius: 999px; padding: 5px 14px; font-size: 12px; pointer-events: none; }
+  .gallery .cand img { touch-action: pan-x pan-y; }  /* 一指捲動清單；兩指捏合交給 zoompan.js */
+  .mix-view { flex: 1; min-height: 0; position: relative; overflow: hidden; isolation: isolate; z-index: 0; }  /* 混色裡的 z-index 不能蓋過外面的浮動工具列 */
+  /* ⛶ 全螢幕: 整個中間區塊 (工具列 + 編輯列 + 3D 檢視) 撐滿螢幕 */
+  #centerPane:fullscreen { background: var(--bg); width: 100vw; height: 100vh; }
+  /* 3D 檢視: 整個中間區塊都是 3D 畫面，工具列 (縮圖、檢視模式、右邊按鈕) 和 ✏ 編輯列浮在上面 */
+  .center.ov3d .toolbar, .center.ovmix .toolbar, .center.ovimg .toolbar { position: absolute; top: 0; left: 0; right: 0; z-index: 4; pointer-events: none; }
+  .center.ov3d .toolbar > *, .center.ovmix .toolbar > *, .center.ovimg .toolbar > * { pointer-events: auto; }
+  /* 平面圖全螢幕: 整個畫面都是圖，按鈕浮在上面 */
+  .center.ovimg .view-switch { box-shadow: 0 6px 18px rgba(0, 0, 0, .45); }
+  .center.ovimg .gallery { padding: 12px; }
+  .center.ovimg .gallery .cand { max-width: min(100%, calc(100vh - 24px)); }
+  .center.ovimg .cand .cand-tools { top: auto; bottom: 58px; }  /* 上面被浮動按鈕擋住: 放大鈕移到右下 */
+  .center.ovimg .cand .cand-tools .fs { display: none; }        /* 工具列右邊已經有 ⛶ 離開全螢幕 */
+  /* 混色檢視: 外面的工具列也浮著，混色的工具列 (來源、資訊、載入…匯出) 填進縮圖和右邊按鈕之間 (mixer/css/chibi3d.css 用 --mxL / --mxR / --mxH) */
+  .center.ovmix .view-switch { box-shadow: 0 6px 18px rgba(0, 0, 0, .45); }
+  .center.ov3d .view-switch, .center.ov3d #segView { background: var(--panel-2); box-shadow: 0 6px 18px rgba(0, 0, 0, .45); }
+  .center.ov3d .edit-bar { position: absolute; top: var(--tbH, 150px); left: 0; right: 0; z-index: 4;
+    background: var(--panel-2); box-shadow: 0 8px 22px rgba(0, 0, 0, .5); }
+  .center.ov3d .tb-actions .btn { box-shadow: 0 4px 12px rgba(0, 0, 0, .4); }
+  .center.ov3d .meta, .center.ov3d .busy, .center.ov3d .err-box { background: var(--panel); }
+  /* 浮在 3D 上的按鈕、色塊: 不用半透明底色 */
+  .center.ov3d .view-switch .thumb-btn, .center.ov3d .lane-sw button, .edit-bar .eb-swatches button { background: var(--panel); }
+  .center.ov3d #viewer { flex: 1; }
+  /* ✏ 3D 編輯工具列 */
+  .edit-bar { flex: none; margin: 0 16px 8px; padding: 8px 10px; border-radius: 12px; background: var(--panel-2);
+    border: 1px solid var(--pink); display: flex; flex-direction: column; gap: 6px; }
+  .edit-bar.hidden { display: none; }
+  .edit-bar .eb-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .edit-bar .btn { padding: 5px 10px; font-size: 12.5px; }
+  .edit-bar .seg.small button { padding: 5px 10px; font-size: 12.5px; }
+  .edit-bar .eb-size { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+  .edit-bar .eb-size input { width: 110px; }
+  .edit-bar .eb-cur { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; }
+  .edit-bar .eb-cur i { width: 18px; height: 18px; border-radius: 5px; border: 1px solid #fff6; display: inline-block; }
+  .edit-bar .eb-lbl { font-size: 12px; color: var(--muted); }
+  .edit-bar .eb-hint { font-size: 11.5px; color: var(--muted); }
+  .eb-swatches { display: flex; flex-wrap: wrap; gap: 4px; }
+  .eb-swatches button { display: inline-flex; align-items: center; gap: 4px; padding: 3px 6px 3px 3px; border-radius: 8px; font-size: 11.5px;
+    border: 1px solid var(--line-2); background: rgba(255,255,255,.04); color: var(--text); cursor: pointer; }
+  .eb-swatches button.sel { border-color: var(--pink); background: var(--pink-bg); }
+  .eb-swatches button i { width: 18px; height: 18px; border-radius: 5px; border: 1px solid #fff5; display: inline-block; }
+  .eb-swatches button .ed { opacity: .65; padding: 0 2px; }
+  .eb-swatches button .ed:hover { opacity: 1; color: var(--pink); }
+  .ed-replace { position: fixed; z-index: 130; background: #141c30; border: 1px solid var(--line-2); border-radius: 10px; padding: 6px;
+    box-shadow: 0 12px 36px rgba(0,0,0,.55); display: flex; flex-direction: column; gap: 2px; max-height: 70vh; overflow-y: auto; min-width: 210px; }
+  .ed-replace.hidden { display: none; }
+  .ed-replace .rm-title { font-size: 12px; color: var(--muted); padding: 4px 6px; }
+  .ed-replace button { text-align: left; border: 0; background: none; color: var(--text); border-radius: 7px; padding: 5px 8px; font-size: 12.5px;
+    display: flex; align-items: center; gap: 8px; cursor: pointer; }
+  .ed-replace button:hover { background: var(--pink-bg); }
+  .ed-replace i { width: 16px; height: 16px; border-radius: 4px; display: inline-block; border: 1px solid #fff5; }
+  .mix-view.hidden { display: none; }
+  #viewer canvas { width: 100% !important; height: 100% !important; display: block; }
+  .right { position: relative; z-index: 5; }
+  .right-scroll { overscroll-behavior: contain; }
+  .go-bar { padding: 12px 16px; border-top: 1px solid var(--line); background: var(--panel); flex: none; }
+  .card { cursor: pointer; }
+  .card.sel { border-color: var(--pink); background: var(--pink-bg); }
+  .card.off { opacity: .45; cursor: not-allowed; }
+  .card-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+  .card-desc { font-size: 11.5px; color: var(--muted); margin-top: 3px; line-height: 1.4; }
+  .work .t { padding-right: 4px; }
+  /* 右側欄: 上面一排來源小圖示（☁ 雲端 / 💻 本機 / 📥 上傳），下面是 📂 開啟資料夾 */
+  .work .side { flex: none; display: flex; flex-direction: column; align-items: flex-end; justify-content: flex-end; gap: 4px; padding-top: 18px; }
+  .work .open-dir { opacity: 0; font-size: 13px; padding: 2px 5px; line-height: 1; }
+  .work:hover .open-dir, .work.sel .open-dir { opacity: 1; }
+  .work .thumb { position: relative; flex: none; width: 52px; height: 52px; }
+  .work .thumb img, .work .thumb .ph { width: 52px; height: 52px; }
+  .work .src-badges { display: flex; gap: 3px; }
+  .work .src-badge { min-width: 17px; height: 17px; padding: 0 2px; border-radius: 6px; font-size: 10.5px; line-height: 17px; text-align: center;
+    background: #0f172a; border: 1px solid var(--line-2); box-shadow: 0 1px 3px #0008; }
+  .work .src-badge.cloud { border-color: rgba(96, 165, 250, .7); }
+  .work .src-badge.local { border-color: rgba(52, 211, 153, .7); }
+  .work .src-badge.upload { border-color: rgba(251, 191, 36, .7); }
+  .info-tabs { display: flex; gap: 4px; flex-wrap: wrap; border-bottom: 1px solid var(--line); padding: 0 2px 6px; margin-bottom: 10px; }
+  .info-tabs button { border: 1px solid var(--line-2); background: var(--panel-2); color: var(--muted); border-radius: 8px; padding: 5px 10px; font-size: 12px; cursor: pointer; }
+  .info-tabs button.on { border-color: var(--pink); background: var(--pink-bg); color: #fce7f3; font-weight: 600; }
+  .info-body { max-height: 62vh; overflow-y: auto; font-size: 12.5px; line-height: 1.55; }
+  .info-body table { width: 100%; border-collapse: collapse; margin: 4px 0 10px; }
+  .info-body td, .info-body th { border-bottom: 1px solid var(--line); padding: 4px 6px; text-align: left; vertical-align: top; }
+  .info-body th { color: var(--muted); font-weight: 500; width: 120px; white-space: nowrap; }
+  .info-body .tl-bar { height: 7px; border-radius: 4px; background: linear-gradient(90deg, var(--pink), #a78bfa); min-width: 2px; }
+  .info-body .lane { display: inline-block; padding: 1px 7px; border-radius: 6px; font-size: 11.5px; border: 1px solid var(--line-2); }
+  .info-body .lane.cloud { color: #93c5fd; border-color: rgba(96,165,250,.6); }
+  .info-body .lane.local { color: #6ee7b7; border-color: rgba(52,211,153,.6); }
+  .info-body .lane.upload { color: #fcd34d; border-color: rgba(251,191,36,.6); }
+  .info-body .thumbs { display: flex; gap: 8px; flex-wrap: wrap; }
+  .info-body .thumbs figure { margin: 0; width: 110px; font-size: 11px; color: var(--muted); text-align: center; }
+  .info-body .thumbs img { width: 110px; height: 110px; object-fit: contain; background: #fff; border-radius: 8px; }
+  .info-body pre { white-space: pre-wrap; word-break: break-word; background: var(--panel-2); padding: 6px 8px; border-radius: 7px; font-size: 11.5px; margin: 0; }
+  .batch-3d-bar { margin: 4px 10px 8px; display: flex; flex-direction: column; gap: 4px; }
+  .batch-3d-btn { width: 100%; border: 1px solid rgba(244, 114, 182, .45); background: linear-gradient(135deg, rgba(244, 114, 182, .16), rgba(167, 139, 250, .14));
+    color: #fce7f3; border-radius: 9px; padding: 7px 10px; font-size: 12.5px; font-weight: 600; display: flex; align-items: center; justify-content: center; gap: 6px; transition: .15s; }
+  .batch-3d-btn:hover:not(:disabled) { border-color: var(--pink); background: linear-gradient(135deg, rgba(244, 114, 182, .26), rgba(167, 139, 250, .24)); color: #fff; }
+  .batch-3d-btn:disabled { opacity: .45; cursor: not-allowed; }
+  .batch-3d-note { font-size: 11px; color: var(--muted); text-align: center; line-height: 1.35; }
+
+  .num-step { display: inline-flex; align-items: center; gap: 4px; }
+  .num-step button { width: 28px; height: 30px; border-radius: 8px; border: 1px solid var(--line-2); background: var(--panel-2);
+    color: var(--text); font-size: 15px; line-height: 1; cursor: pointer; flex: none; }
+  .num-step button:hover { border-color: var(--pink); color: #fbcfe8; }
+  .num-step input { width: 52px; text-align: center; padding: 5px 4px; -moz-appearance: textfield; }
+  .num-step input::-webkit-outer-spin-button, .num-step input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+  .num-step span { font-size: 12px; color: var(--muted); }
+  .ctx-menu { position: fixed; z-index: 120; min-width: 185px; background: #141c30; border: 1px solid var(--line-2);
+    border-radius: 10px; padding: 5px; box-shadow: 0 12px 36px rgba(0, 0, 0, .55); display: flex; flex-direction: column; gap: 2px; }
+  .ctx-menu button { text-align: left; border: 0; background: none; color: var(--text); border-radius: 7px;
+    padding: 7px 10px; font-size: 13px; display: flex; align-items: center; gap: 8px; }
+  .ctx-menu button:hover:not(:disabled) { background: var(--pink-bg); color: #fbcfe8; }
+  .ctx-menu button.danger:hover:not(:disabled) { background: rgba(248, 113, 113, .16); color: #fca5a5; }
+  .ctx-menu button:disabled { opacity: .4; cursor: not-allowed; }
+  .ctx-menu hr { border: 0; border-top: 1px solid var(--line); margin: 3px 4px; }
+</style>
+</head>
+<body>
+<div id="app">
+
+  <!-- ============ 左欄: 作品清單 ============ -->
+  <aside class="left">
+    <div class="brand">
+      <div class="logo">✨</div>
+      <div>
+        <div class="brand-name">超精緻雲端 3D 工坊</div>
+        <div class="brand-sub">Nano Banana 精繪 · 一鍵平面轉 3D</div>
+      </div>
+    </div>
+    <div class="section-head">
+      <span>作品清單 <b id="workCount">0</b></span>
+      <label class="fav-filter"><input type="checkbox" id="chkFavOnly">只看收藏 ★</label>
+    </div>
+    <input id="txtFind" class="find" type="search" placeholder="🔍 搜尋作品描述或檔名">
+    <div id="batch3dBar" class="batch-3d-bar hidden">
+      <button type="button" id="btnBatchUnconverted" class="batch-3d-btn" title="把列表裡所有已有圖片但還沒轉成 3D 的作品一次排入佇列轉換（關閉視窗也會在背景繼續完成，下次開啟自動重連）"></button>
+      <div id="batch3dNote" class="batch-3d-note"></div>
+    </div>
+    <div id="works" class="works"></div>
+  </aside>
+
+  <!-- ============ 中間: 超精緻 3D 渲染圖 / 360° 3D 模型 ============ -->
+  <main class="center" id="centerPane">
+    <div class="toolbar">
+      <div class="view-switch" id="segTab">
+        <button type="button" data-t="img" class="thumb-btn on" title="檢視平面圖片">
+          <img id="tabThumbImg" class="hidden" alt="">
+          <span id="tabThumbPh" class="thumb-ph">🖼 無圖</span>
+          <span class="thumb-tag">2D</span>
+        </button>
+        <div class="thumb-col">
+          <button type="button" data-t="3d" class="thumb-btn" title="檢視 360° 立體模型">
+            <img id="tabThumb3d" class="thumb-3d hidden" alt="">
+            <span id="tabThumb3dPh" class="thumb-ph">🧊 未轉 3D</span>
+            <span class="thumb-tag">3D</span>
+          </button>
+          <!-- 本機 / 雲端 3D 切換: 3D 縮圖正下方, 兩顆並排、總寬 = 縮圖寬 -->
+          <div class="lane-sw hidden" id="segLane" title="本機和雲端轉出的 3D 模型都會保留，可隨時切換要看 / 匯出哪一份">
+            <button type="button" data-l="local">💻 本機</button>
+            <button type="button" data-l="cloud">☁ 雲端</button>
+          </div>
+        </div>
+        <button type="button" data-t="mix" class="thumb-btn" title="3MF 混色調色盤：改耗材顏色、調混色比例、3D 塗色、轉成 CMYKW 混色專案（P3C）">
+          <img id="tabThumbMix" class="thumb-3d hidden" alt="">
+          <span id="tabThumbMixPh" class="thumb-ph">🎨 混色</span>
+          <span class="thumb-tag">混色</span>
+        </button>
+      </div>
+      <div class="seg hidden" id="segView">
+        <button data-v="full" class="on">全彩原貌</button>
+        <button data-v="ams" id="btnViewAms">AMS 分色（16色）</button>
+        <button data-v="wire">線框</button>
+      </div>
+      <button id="btnBaseView" class="btn btn-ghost hidden" title="切換顯示含底座 / 不含底座版本">🧱 含底座</button>
+      <div class="tb-actions">
+        <button id="btnEdit3d" class="btn btn-primary hidden" title="編輯這份 3D：換印材顏色、筆刷 / 填色 / 滴管取代、加底座、重新輸出、還原原始結果">✏ 編輯</button>
+        <button id="btnOpenDir" class="btn btn-ghost hidden" title="在檔案總管打開這個作品的資料夾">📂 資料夾</button>
+        <button id="btnExportZip" class="btn btn-ghost hidden" title="打包圖片 + STL + 多色 3MF + 授權說明">📦 匯出作品包</button>
+        <button id="btnFit" class="btn btn-ghost hidden">重設視角</button>
+        <button id="btnFull3d" class="btn btn-ghost hidden" title="全螢幕（平面圖 / 3D / 混色都可以；連同上面的工具列、編輯列、混色工具列；Esc 或再按一次離開）">⛶ 全螢幕</button>
+      </div>
+    </div>
+
+    <!-- ✏ 3D 編輯工具列 (3D 檢視最上方；按「✏ 編輯」才出現) -->
+    <div id="editBar" class="edit-bar hidden">
+      <div class="eb-row">
+        <div class="seg small" id="edTools">
+          <button type="button" data-t="brush" class="on" title="在模型上按住左鍵拖曳塗色（[ ] 調大小）">🖌 筆刷</button>
+          <button type="button" data-t="fill" title="點一下：把相連的同色區塊整塊換成目前顏色">🪣 填色</button>
+          <button type="button" data-t="pick" title="點模型上的顏色：把那個印材全部取代成另一個">💧 滴管取代</button>
+        </div>
+        <label class="eb-size" id="edSizeBox">筆刷 <input type="range" id="edBrush" min="0.5" max="15" step="0.5" value="3"> <b id="edBrushVal">3 mm</b></label>
+        <span class="eb-cur" title="目前要塗的顏色（在下面的印材清單點選）"><i id="edCurChip"></i><span id="edCurName">AMS #1</span></span>
+        <span class="grow"></span>
+        <button type="button" id="edUndo" class="btn btn-ghost" title="復原 (Ctrl+Z)">↶ 復原</button>
+        <button type="button" id="edCancel" class="btn btn-ghost">取消</button>
+        <button type="button" id="edApply" class="btn btn-primary" title="把換色與塗色寫進分色後 3MF（不重跑 AI，幾秒到幾十秒）">✔ 套用</button>
+      </div>
+      <div class="eb-row">
+        <span class="eb-lbl">印材</span>
+        <div id="edSwatches" class="eb-swatches"></div>
+        <span class="grow"></span>
+        <button type="button" id="edBase" class="btn btn-ghost" title="照右欄設定加底座 / 鑰匙圈掛環（另存成 _底座 / _掛環 檔，原本的不變）">🧱 加底座 / 掛環</button>
+        <button type="button" id="edReout" class="btn btn-ghost" title="用目前的分色數與成品高度重新輸出這份 3D（去背、形狀、貼圖都沿用；會覆蓋這次的換色 / 塗色）">🔁 用目前設定重新輸出</button>
+        <button type="button" id="edRevert" class="btn btn-ghost" title="丟掉所有換色 / 塗色，回到轉換時的原始結果">⟲ 還原原始結果</button>
+      </div>
+      <div class="eb-hint" id="edHint">左鍵在模型上拖曳塗色；在空白處拖曳旋轉、右鍵平移、滾輪縮放</div>
+      <input type="color" id="edColorPick" class="hidden">
+    </div>
+    <div id="edReplaceMenu" class="ed-replace hidden"></div>
+    <div id="gallery" class="gallery"></div>
+    <div id="viewer" class="hidden"></div>
+    <div id="mixView" class="mix-view hidden"></div>
+
+    <div id="empty" class="empty loading">
+      <div class="spinner"></div>
+      <div class="empty-title">連線中…</div>
+      <div class="empty-sub">正在同步作品與環境狀態</div>
+    </div>
+
+    <div id="errBox" class="err-box hidden"><b id="errMsg"></b><div id="errFix"></div></div>
+    <div id="meta" class="meta hidden"></div>
+
+    <div id="busy" class="busy hidden">
+      <div class="busy-row">
+        <div class="spinner small"></div>
+        <b id="busyTitle">處理中…</b>
+        <span class="grow"></span>
+        <span id="busyTime"></span>
+      </div>
+      <div class="bar"><i id="busyBar"></i></div>
+      <div id="busyDetail" class="busy-detail"></div>
+      <div id="busyAct" class="busy-act"></div>
+    </div>
+  </main>
+
+  <!-- ============ 右欄: 一鍵超精緻生圖 & 平面轉 3D ============ -->
+  <aside class="right">
+    <div class="right-scroll">
+
+      <!-- 頂部雙模式切換 -->
+      <section>
+        <div class="mode-tabs">
+          <button class="mode-btn on" id="modeBtnGen" data-m="gen">
+            ✨ 描述 → 超精緻 3D
+            <small>文字／參考圖 → 3D 大圖 ＋ 模型</small>
+          </button>
+          <button class="mode-btn" id="modeBtn2d" data-m="2d">
+            🖼 平面圖片 → 轉 3D
+            <small>任何 2D 圖 → 立體重繪／直轉 3MF</small>
+          </button>
+        </div>
+
+        <!-- 模式 A: 描述 -> 超精緻 3D -->
+        <div id="paneGen">
+          <h3>① 角色與細節描述 <span class="hint">（支援長篇中文細節，不受 75 字限制）</span></h3>
+          <textarea id="txtDesc" rows="4" placeholder="直接用中文寫出角色外觀、表情、服裝材質、配件與姿勢（留空 = 自動隨機精緻角色）"></textarea>
+          <div class="row" style="margin-top:6px">
+            <button id="btnRandom" class="btn btn-ghost">🎲 隨機角色</button>
+            <select id="selHistory" class="history" style="flex:1"><option value="">🕘 最近輸入過的描述</option></select>
+          </div>
+          <div class="hint" style="margin-top:8px">✨ 一鍵套用三款招牌超精緻範本：</div>
+          <div id="sampleChips" class="chips"></div>
+
+          <div style="margin-top:10px">
+            <input type="file" id="fileRefGen" accept="image/*" class="hidden">
+            <div id="dzRefGen" class="dropzone compact">
+              <div id="dzRefGenEmpty">📎 <b>可選：拖入參考圖</b>（依參考圖的角色或構圖畫出超精緻 3D 圖）</div>
+              <div id="dzRefGenPreview" class="hidden">
+                <button type="button" class="dz-clear" id="btnClearRefGen">✕ 移除</button>
+                <img id="imgRefGen" class="preview-thumb" alt="">
+                <div id="lblRefGen" class="hint"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 模式 B: 平面圖 -> 轉 3D -->
+        <div id="pane2d" class="hidden">
+          <h3>① 上傳要轉 3D 的平面圖片</h3>
+          <input type="file" id="file2d" accept="image/*" class="hidden">
+          <div id="dz2d" class="dropzone">
+            <div id="dz2dEmpty">
+              <div style="font-size:26px;margin-bottom:4px">🖼</div>
+              <b>把 2D 圖片拖到這裡，或點此選擇檔案</b>
+              <div class="hint" style="margin-top:4px">支援 PNG、JPG、WebP（動漫插畫、設計圖、照片或剛畫好的 3D 圖皆可）</div>
+            </div>
+            <div id="dz2dPreview" class="hidden">
+              <button type="button" class="dz-clear" id="btnClear2d">✕ 換一張</button>
+              <img id="img2d" class="preview-thumb" alt="">
+              <div id="lbl2d" style="font-size:12px;color:var(--text)"></div>
+            </div>
+          </div>
+
+          <div class="field" style="margin-top:10px">
+            <label>轉換方式</label>
+            <div class="cards" id="restyleCards">
+              <div class="card sel" data-restyle="0">
+                <div class="card-top"><b>🧊 直接平面轉 3D 列印模型</b><span class="tag ok">最快 · 免雲端金鑰</span></div>
+                <div class="card-desc">直接把這張圖片去背、推測 360° 形狀與 AI 貼圖，輸出可列印的 STL 與多色 3MF</div>
+              </div>
+              <div class="card" data-restyle="1">
+                <div class="card-top"><b>🪄 先雲端立體化重繪 → 再轉 3D</b><span class="tag">插畫／複雜背景推薦</span></div>
+                <div class="card-desc">先用 Nano Banana 把扁平 2D 插畫或半身雜亂背景圖重繪成「純白底全身立體 3D 公仔圖」，再自動轉成 3D 模型！</div>
+              </div>
+            </div>
+          </div>
+          <div id="box2dNote" class="hidden" style="margin-top:8px">
+            <input id="txt2dNote" placeholder="可選補充說明（例如：補齊全身雙腳站立、改成二頭身 Q 版比例…）">
+          </div>
+        </div>
+      </section>
+
+      <!-- 質感風格 (描述生圖 與 平面立體化重繪 共用) -->
+      <section id="secStyle">
+        <h3>② 超精緻 3D 質感風格</h3>
+        <div id="styleGrid" class="style-grid"></div>
+        <div id="genExtraOpts" style="margin-top:10px">
+          <div class="two">
+            <div class="field">
+              <label>同一描述產生張數（1～12，可直接輸入）</label>
+              <div class="num-step" title="同一段描述要畫幾張（多張可挑最好看的一張轉 3D）">
+                <button type="button" data-d="-1">−</button>
+                <input type="number" id="selCloudCount" min="1" max="12" step="1" value="1" inputmode="numeric">
+                <button type="button" data-d="1">＋</button>
+                <span>張</span>
+              </div>
+            </div>
+            <div class="field">
+              <label>背景模式</label>
+              <select id="selBgMode">
+                <option value="3d" selected>純白無遮擋（轉 3D 最佳）</option>
+                <option value="photo">展示台商品攝影背景</option>
+              </select>
+            </div>
+          </div>
+
+          <!-- 一次批次生多張不同角色 / 多行描述 -->
+          <div style="margin-top:10px;padding:9px 10px;border-radius:10px;background:rgba(244,114,182,.07);border:1px solid rgba(244,114,182,.28)">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
+              <b style="font-size:12.5px;color:#fce7f3">🎨 一次批次生多張圖（轉 3D 時也可同步生圖！）</b>
+            </div>
+            <div class="hint" style="margin-top:3px">若上方描述框寫<b>多行（每行一隻）</b>會依行逐張生圖；若描述留空或單行，則自動隨機產生多款不同角色：</div>
+            <div class="row" style="margin-top:7px;gap:6px">
+              <div class="num-step" style="flex:none" title="隨機批次產生的張數（1～30，可直接輸入）">
+                <button type="button" data-d="-1">−</button>
+                <input type="number" id="selBatchCloudCount" min="1" max="30" step="1" value="5" inputmode="numeric">
+                <button type="button" data-d="1">＋</button>
+                <span>張</span>
+              </div>
+              <button type="button" id="btnBatchImgsOnly" class="btn btn-primary" style="flex:1;padding:7px 8px;font-size:12.5px">✨ 批次只生圖</button>
+              <button type="button" id="btnBatchImgsAnd3d" class="btn btn-ghost" style="flex:1;padding:7px 8px;font-size:12.5px" title="雲端每畫好一張就自動排入 3D 佇列">🚀 批次生圖＋轉 3D</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 雲端／本機精繪引擎與 API 金鑰 -->
+      <section id="secCloudEngine">
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px">
+          <h3 style="margin:0">③ 超精緻精繪引擎（雲端 ／ 本機免費）</h3>
+          <span id="keyStatusPill" class="key-pill miss">尚未設定金鑰</span>
+        </div>
+        <div id="engineCards" class="cards"></div>
+
+        <!-- 若不是由 Antigravity 直接啟動，顯示一鍵複製 Prompt ＋ 收圖轉 3D 橋接列 -->
+        <div id="agBridgeBox" class="hidden" style="margin-top:8px;padding:9px 10px;border-radius:10px;background:rgba(167,139,250,.10);border:1px solid rgba(167,139,250,.32)">
+          <div style="font-size:12px;color:#e9d5ff;margin-bottom:6px">
+            <b>💡 免金鑰使用 Antigravity 生圖：</b>在 Antigravity 說「幫我開 Chibi3D」即可全自動一鍵生圖；若您是雙擊桌面啟動，也可以用下方兩鍵橋接：
+          </div>
+          <div class="row" style="gap:6px">
+            <button type="button" id="btnCopyAgPrompt" class="btn btn-primary" style="flex:1;font-size:12px;padding:7px 8px">📋 複製 Prompt 給 Antigravity</button>
+            <button type="button" id="btnImportInbox" class="btn btn-ghost" style="flex:1;font-size:12px;padding:7px 8px">📥 收取剛生好的圖轉 3D</button>
+          </div>
+        </div>
+
+        <details class="adv" id="detKeys" style="margin-top:8px">
+          <summary>🔑 設定雲端 API 金鑰（本機安全儲存）</summary>
+          <div class="field" style="margin-top:8px">
+            <label>Google Gemini API Key（Nano Banana 用）</label>
+            <div class="row">
+              <input id="txtGeminiKey" type="password" placeholder="貼上 AIza 開頭的金鑰" style="flex:1">
+              <button id="btnSaveGemini" class="btn btn-primary">儲存</button>
+            </div>
+            <div class="hint">
+              還沒有金鑰？<a href="#" id="lnkGetGeminiKey" style="color:var(--pink)">點此開啟 Google AI Studio 免費建立 API Key ↗</a>（只存在您的電腦，不會上傳到別處）
+            </div>
+          </div>
+          <div class="field" style="margin-top:8px">
+            <label>Hugging Face Token（FLUX 雲端生圖 ／ TRELLIS 雲端轉 3D 共用）</label>
+            <div class="row">
+              <input id="txtHfKey" type="password" placeholder="貼上 hf_ 開頭的 Read/Inference Token" style="flex:1">
+              <button id="btnSaveHf" class="btn btn-ghost">儲存</button>
+            </div>
+          </div>
+        </details>
+      </section>
+
+      <!-- 3D 轉換與多色列印設定 -->
+      <section>
+        <h3>④ 平面轉 3D 引擎與列印規格</h3>
+        <div id="preset3dCards" class="cards"></div>
+        <div class="slider-row" style="margin-top:8px"><label>成品高度</label><b id="lblHeight">60 mm</b></div>
+        <input type="range" id="rngHeight" min="20" max="200" step="5" value="60">
+        <div class="slider-row"><label id="lblColorsName">多色列印分色數（AMS 槽位）</label><b id="lblColors">16 色</b></div>
+        <input type="range" id="rngColors" min="1" max="16" step="1" value="16">
+        <label class="switch" style="margin-top:4px" title="有混色功能的印表機可以用少數幾卷線（CMYKW）混出很多顏色：分色數可以超過 AMS 槽位，做好後用「🎨 3MF 混色」轉成混色專案">
+          <input type="checkbox" id="chkMix"><span></span>我的印表機有混色功能（例如 Bambu P3C）：最多分 16 色</label>
+        <div id="mixHint" class="hint hidden" style="margin-top:2px">轉好 3D 後按「🎨 用混色調色盤開啟」→「轉成混色…」，就會用 CMYKW 等少數線材混出這些顏色。</div>
+        <button type="button" id="btnReconvertColors" class="btn btn-ghost btn-block hidden" style="margin-top:6px;font-size:12.5px;padding:7px 10px"
+          title="已經轉好的 3D 模型裡，分色數跟目前設定不同的全部重轉。去背、形狀、AI 貼圖、TRELLIS 雲端模型都沿用，只重做封口、分色、輸出 STL / 3MF（不會再用雲端額度）"></button>
+
+        <div class="two" style="margin-top:6px">
+          <div class="field">
+            <label>加工底座</label>
+            <select id="selBaseShape">
+              <option value="round">圓形底座</option>
+              <option value="square">圓角方形底座</option>
+              <option value="none">不加底座</option>
+            </select>
+          </div>
+          <div class="field" style="display:flex;align-items:flex-end">
+            <button id="btnAddBase" class="btn btn-ghost btn-block" disabled title="對目前完成的 3D 模型加底座或鑰匙圈掛環">🧱 套用底座／掛環</button>
+          </div>
+        </div>
+        <label class="switch"><input type="checkbox" id="chkLoop"><span></span>頭頂加鑰匙圈掛環（適合吊飾尺寸）</label>
+      </section>
+
+    </div>
+
+    <!-- 底部一鍵執行按鈕列 (轉 3D 進行中時仍可隨時按生圖，停止鈕獨立顯示在下方不鎖死生圖鈕!) -->
+    <div class="go-bar">
+      <button id="btnOneClick" class="btn btn-go btn-block">🚀 一鍵：超精緻 3D 圖 ＋ 轉 3D 模型</button>
+      <div class="sub-btn-row">
+        <button id="btnImgOnly" class="btn btn-ghost btn-block" title="只畫平面圖，不自動轉 3D（張數看「② 同一描述產生張數」）">🖼 只產生 1 張平面圖，不轉 3D</button>
+      </div>
+      <div id="stopRow" class="row hidden" style="margin-top:7px;gap:6px">
+        <button type="button" id="btnStopCloud" class="btn btn-ghost hidden" style="flex:1;font-size:12px;padding:6px 8px;border-color:#f87171;color:#fca5a5">⏹ 停雲端生圖</button>
+        <button type="button" id="btnStop3d" class="btn btn-ghost hidden" style="flex:1;font-size:12px;padding:6px 8px;border-color:#f87171;color:#fca5a5">⏹ 停 3D 佇列</button>
+      </div>
+    </div>
+  </aside>
+
+  <!-- 底部狀態列 -->
+  <footer class="status">
+    <span id="stEnv">檢查環境中…</span>
+    <span class="sep">·</span>
+    <span id="stQueue">待命</span>
+    <span id="stStale" class="hidden" style="color:#fbbf24;margin-left:10px" title="程式檔案已經改過，但目前的背景服務還是舊版：按右上角「🔄 重啟」才會套用（只關掉視窗再開不會更新）">⚠ 程式已更新：按右上角「🔄 重啟」套用</span>
+    <span class="grow"></span>
+    <button id="btnLog" class="link">📋 執行日誌</button>
+  </footer>
+</div>
+
+<!-- 放大檢視圖片 Lightbox -->
+<div id="lightbox" class="lightbox hidden"><img id="lightboxImg" alt="">
+  <button class="lb-close" title="關閉（Esc）">✕ 關閉</button>
+  <div class="lb-hint">滾輪／兩指縮放 · 放大後拖曳移動 · 雙擊放大／還原 · ✕、點背景或 Esc 關閉</div></div>
+
+<!-- 執行日誌視窗 -->
+<div id="dlgLog" class="modal hidden">
+  <div class="modal-box wide">
+    <div class="modal-head"><b>執行日誌</b><span class="grow"></span><button id="btnCloseLog" class="btn btn-ghost">關閉</button></div>
+    <pre id="preLog" class="log"></pre>
+  </div>
+</div>
+
+<!-- 作品「內容」：產生方式與耗時（每個模型一個分頁） -->
+<div id="dlgInfo" class="modal hidden">
+  <div class="modal-box wide">
+    <div class="modal-head"><b id="infoTitle">作品內容</b><span class="grow"></span><button id="btnCloseInfo" class="btn btn-ghost">關閉</button></div>
+    <div id="infoTabs" class="info-tabs"></div>
+    <div id="infoBody" class="info-body"></div>
+  </div>
+</div>
+
+<div id="ctxMenu" class="ctx-menu hidden"></div>
+<div id="toast" class="toast hidden"></div>
+<script type="module" src="ultra.js"></script>
+</body>
+</html>
