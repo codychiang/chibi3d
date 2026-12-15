@@ -136,6 +136,14 @@ export const importInboxImage = (preset3d = null, then3d = true) =>
 /** 「下載」資料夾裡最近最新的 3D 模型檔 => { path: 路徑或 null, name, age_min, dir } */
 export const newestDownloadModel = (hours = 6) => call("newest_download_model", { hours });
 
+// ---------- 混色: 開不屬於作品的 3MF
+/** 最近用混色開過的檔案 => [{path, name, dir, size, time}] */
+export const mixerRecent = () => call("mixer_recent");
+/** 選一個 3MF / blend (path 空白 = 跳出選檔視窗) => {path, name, dir, …}; 取消 = null */
+export const openMixerFile = (path = "") => call("open_mixer_file", { path });
+/** 清除最近開啟清單 (不刪檔案) */
+export const clearMixerRecent = () => call("clear_mixer_recent");
+
 // ---------- 分頁
 /** 另外的分頁的網址 => { url: 網址或 null, why: 還不能用的原因 }
  *  name: "direct" = 直接捏塑 (direct/), "image" = 圖片 → 3D (imgto3d/) */

@@ -9,6 +9,7 @@ import {
   toggleFavorite, removeWork, exportWork, openFolder, openUrl, setWindowVisible, onJobDone,
   saveHfToken, saveGeminiKey, cloudGenerate, cloudGenerateBatch, convert2dImage, buildAntigravityPrompt, importInboxImage,
   checkTrellisStatus, getWorkDetails, cancelQueued, setView3d, reconvertColors, recolor3d, revert3d, reoutput3d,
+  mixerRecent, openMixerFile, clearMixerRecent,
 } from "./api.js";
 import { askChoice, askConfirm } from "./dialog.js";
 import { attachZoom } from "./zoompan.js";
@@ -618,9 +619,43 @@ $("btnReconvertColors").onclick = async () => {
 function openInMixer(w) {
   if (!w || !w.result) { toast("這個作品還沒有 3MF"); return; }
   selId = w.id;
+  mixExt = null;
   centerTab = "mix";
   renderWorks();
   renderCenter();
+}
+
+// 混色也可以開不屬於作品的 3MF: 選檔 / 最近開啟 / 直接拖進混色檢視。在左邊點作品就回到那個作品的 3MF
+let mixExt = null;  // { path, name, dir, workId: "" }；null = 跟著選中的作品
+async function openExternal(path) {
+  try {
+    const f = await openMixerFile(path);
+    if (!f) return;
+    mixExt = { path: f.path, name: f.name, dir: f.dir, workId: "" };
+    centerTab = "mix";
+    renderCenter();
+  } catch (e) { toast(e.message || String(e), 5000); }
+}
+async function openMixFileMenu(x, y) {
+  let list = [];
+  try { list = await mixerRecent(); } catch (e) { toast("要先按右上角「🔄 重啟」才能用這個功能", 5000); return; }
+  if (!list.length) { openExternal(""); return; }
+  ctxMenu.innerHTML = "";
+  const add = (label, fn, title = "") => {
+    const b = document.createElement("button");
+    b.type = "button"; b.textContent = label; b.title = title;
+    b.onclick = () => { hideCtxMenu(); fn(); };
+    ctxMenu.appendChild(b);
+  };
+  add("📂 選擇檔案…", () => openExternal(""));
+  ctxMenu.appendChild(document.createElement("hr"));
+  for (const f of list) {
+    const nm = f.name.length > 34 ? f.name.slice(0, 20) + "…" + f.name.slice(-12) : f.name;
+    add(`🕘 ${nm}（${(f.size / 1048576).toFixed(1)} MB）`, () => openExternal(f.path), f.path);
+  }
+  ctxMenu.appendChild(document.createElement("hr"));
+  add("✕ 清除最近開啟清單（不會刪檔案）", () => act(clearMixerRecent(), "已清除最近開啟清單"));
+  placeCtxMenu(x, y);
 }
 
 // 混色檢視: 第一次才載入混色程式；換作品 (或本機 / 雲端那份) 時換檔，有沒匯出的修改先問
@@ -630,13 +665,14 @@ function mixTarget(w) {
   const p = r && (r["3mf"] || r["3mf_raw"]);
   return p ? { path: p, name: String(p).split(/[\\/]/).pop(), dir: w.dir, workId: w.id } : null;
 }
+const curMixTarget = (w) => mixExt || mixTarget(w);
 function syncMixer(w) {  // 每秒的狀態更新都會叫: 同時只跑一個
   if (mixSyncing) return mixSyncing;
   mixSyncing = syncMixerOnce(w).finally(() => { mixSyncing = null; });
   return mixSyncing;
 }
 async function syncMixerOnce(w) {
-  const t = mixTarget(w);
+  const t = curMixTarget(w);
   if (!t || t.path === mixLoaded || mixAsking) return;
   const host = $("mixView");
   if (!window.MXHost) { toast("混色調色盤沒有載入（找不到 mixer/mx_host.js）"); return; }
@@ -645,13 +681,19 @@ async function syncMixerOnce(w) {
     try { await MXHost.mount(host); } catch (e) { setEmpty("混色調色盤載入失敗", e.message || String(e)); return; }
     hideEmpty();
     host.addEventListener("mx-saved", () => poll());
+    host.addEventListener("mx-openfile", (e) => openMixFileMenu(e.detail.rect.left, e.detail.rect.bottom + 4));
+    host.addEventListener("mx-external", (e) => {  // 拖檔案進來: 已經載入好了，只要記住現在不是作品的檔案
+      mixExt = { path: "drop:" + e.detail.name + ":" + Date.now(), name: e.detail.name, dir: "", workId: "" };
+      mixLoaded = mixExt.path;
+      renderCenter();
+    });
   }
   if (mixLoaded && MX.dirty()) {
     mixAsking = true;
-    const v = await askChoice("混色調色盤裡有還沒匯出的修改。\n要先匯出再換到這個作品嗎？\n（不匯出也沒關係：下次開同一個 3MF 會問要不要套用這次的修改）", [
+    const v = await askChoice("混色調色盤裡有還沒匯出的修改。\n要先匯出再換檔案嗎？\n（不匯出也沒關係：下次開同一個 3MF 會問要不要套用這次的修改）", [
       { label: "直接換", value: "go" },
       { label: "💾 先匯出再換", value: "export", kind: "primary", focus: true },
-    ], { title: "換作品" });
+    ], { title: "換檔案" });
     mixAsking = false;
     if (v === "export") {
       await new Promise((ok) => {
@@ -661,8 +703,7 @@ async function syncMixerOnce(w) {
         setTimeout(done, 20000);
       });
     }
-    const now = curWork();
-    if (!now || mixTarget(now)?.path !== t.path) return;  // 問的時候又換了別的作品
+    if (curMixTarget(curWork())?.path !== t.path) return;  // 問的時候又換了別的作品
   }
   mixLoaded = t.path;
   const ok = await MX.open(t.path, t.name, t.dir, t.workId);
@@ -692,6 +733,7 @@ $("segLane").querySelectorAll("button").forEach((b) => {
     poll();
   };
 });
+$("btnMixOpen").onclick = (e) => { const r = e.currentTarget.getBoundingClientRect(); openMixFileMenu(r.left, r.bottom + 4); };
 $("btnFit").onclick = () => fitView(true);
 // 浮動工具列的高度 → ✏ 編輯列放在它正下方 (CSS 變數 --tbH)
 // 混色檢視: 混色工具列左邊讓出縮圖、右邊讓出動作按鈕、高度至少跟工具列一樣 (--mxL / --mxR / --mxH，會傳進 Shadow DOM)
@@ -700,6 +742,7 @@ function mixInsets() {
   if (!tb) return;
   cp.style.setProperty("--tbH", tb.offsetHeight + "px");
   host.classList.toggle("mx-inline", cp.classList.contains("ovmix"));
+  host.classList.toggle("mx-topfold", cp.classList.contains("mixfold"));
   if (!cp.classList.contains("ovmix")) {  // 非全螢幕: 混色工具列用原本的位置與寬度
     for (const v of ["--mxL", "--mxR", "--mxH"]) host.style.removeProperty(v);
     return;
@@ -712,6 +755,15 @@ function mixInsets() {
 }
 new ResizeObserver(mixInsets).observe(document.querySelector("#centerPane > .toolbar"));
 new ResizeObserver(mixInsets).observe($("centerPane"));
+// 混色檢視上方整排 (縮圖 + 混色工具列) 折疊，記住狀態
+const MIX_FOLD_KEY = "ultra.mixTopFold";
+let mixFold = false;
+try { mixFold = localStorage.getItem(MIX_FOLD_KEY) === "1"; } catch (e) { /* 無痕模式 */ }
+$("btnMixFold").onclick = () => {
+  mixFold = !mixFold;
+  try { localStorage.setItem(MIX_FOLD_KEY, mixFold ? "1" : "0"); } catch (e) { /* 無痕模式 */ }
+  renderCenter();
+};
 // ⛶ 3D 全螢幕: 整個中間區塊進全螢幕 (編輯工具列、本機/雲端切換都還在)；Esc 離開
 async function toggleCenterFullscreen() {  // 平面圖 / 3D / 混色共用: 整個中間區塊全螢幕
   try {
@@ -832,10 +884,13 @@ function openWorkCtxMenu(e, w) {
     }
   }, { disabled: running, danger: true });
 
+  placeCtxMenu(e.clientX, e.clientY);
+}
+function placeCtxMenu(px, py) {
   ctxMenu.classList.remove("hidden");
   const mw = ctxMenu.offsetWidth || 195, mh = ctxMenu.offsetHeight || 220;
-  const x = Math.min(e.clientX, window.innerWidth - mw - 8);
-  const y = Math.min(e.clientY, window.innerHeight - mh - 8);
+  const x = Math.min(px, window.innerWidth - mw - 8);
+  const y = Math.min(py, window.innerHeight - mh - 8);
   ctxMenu.style.left = Math.max(6, x) + "px";
   ctxMenu.style.top = Math.max(6, y) + "px";
 }
@@ -1230,6 +1285,7 @@ function renderWorks() {
         return;
       }
       selId = w.id;
+      mixExt = null;
       if (w.result && !w.images.length && centerTab === "img") centerTab = "3d";  // 沒有平面圖: 2D 檢視沒東西看 (混色檢視不動)
       renderWorks();
       renderCenter();
@@ -1313,12 +1369,14 @@ function renderCenter() {
     const t = `AMS 分色（${nPal}色）`;
     if ($("btnViewAms").textContent !== t) $("btnViewAms").textContent = t;
   }
+  const mixOn = centerTab === "mix" && !!(mixExt || (w && w.result));  // 混色檢視有檔案可以看 (作品的，或自己開的)
+  $("btnMixOpen").classList.toggle("hidden", centerTab !== "mix" || mixOn);  // 有檔案時用混色裡的「載入 3mf / blend」
   $("btnFit").classList.toggle("hidden", centerTab !== "3d" || !(w && w.result));
-  $("btnFull3d").classList.toggle("hidden", !(((centerTab === "3d" || centerTab === "mix") && w && w.result)
+  $("btnFull3d").classList.toggle("hidden", !((centerTab === "3d" && w && w.result) || mixOn
     || (centerTab === "img" && w && w.images && w.images.length) || document.fullscreenElement));
   // 有 3D 模型就一定顯示（就算只有一份，另一份也灰著提示怎麼產生）；舊版服務沒回傳 lanes3d 時用 src3d 推
   const lanes3d = (w && w.lanes3d && w.lanes3d.length) ? w.lanes3d : (w && w.result ? [w.src3d || "local"] : []);
-  $("segLane").classList.toggle("hidden", !(w && w.result));
+  $("segLane").classList.toggle("hidden", !(w && w.result) || (centerTab === "mix" && !!mixExt));
   $("segLane").querySelectorAll("button").forEach((b) => {
     const has = lanes3d.includes(b.dataset.l);
     b.classList.toggle("on", !!w && w.src3d === b.dataset.l);
@@ -1328,8 +1386,9 @@ function renderCenter() {
   });
   $("btnBaseView").classList.toggle("hidden", centerTab !== "3d" || !(w && w.base));
   $("btnBaseView").classList.toggle("btn-primary", showBase && !!(w && w.base));
-  $("btnOpenDir").classList.toggle("hidden", !w);
-  $("btnExportZip").classList.toggle("hidden", !(w && w.result));
+  const extMix = centerTab === "mix" && !!mixExt;  // 看的不是作品: 作品的按鈕先收起來
+  $("btnOpenDir").classList.toggle("hidden", !w || extMix);
+  $("btnExportZip").classList.toggle("hidden", !(w && w.result) || extMix);
   $("btnEdit3d").classList.toggle("hidden", !(w && w.result && w.result.glb_ams) || centerTab !== "3d" || ed.active);
   $("btnEdit3d").disabled = !!(w && (w.status === "running" || w.status === "queued"));
   if (ed.active && (!w || w.id !== ed.workId || centerTab !== "3d")) edExit(true);  // 換作品 / 換檢視: 結束編輯
@@ -1341,13 +1400,17 @@ function renderCenter() {
 
   $("centerPane").classList.toggle("ov3d", centerTab === "3d");  // 3D 檢視: 工具列浮在 3D 畫面上
   // 混色: 只有全螢幕時才把混色工具列填進上方中間 (一般視窗太窄，維持原本的排法: 工具列在縮圖列下面)
-  const ovmix = centerTab === "mix" && !!(w && w.result) && !!document.fullscreenElement;
+  const ovmix = mixOn && !!document.fullscreenElement;
   $("centerPane").classList.toggle("ovimg", centerTab === "img" && !!document.fullscreenElement);  // 平面圖全螢幕: 圖撐滿、按鈕浮著
   $("centerPane").classList.toggle("ovmix", ovmix);
+  $("centerPane").classList.toggle("mixfold", mixOn && mixFold);
+  $("btnMixFold").classList.toggle("hidden", !mixOn);
+  $("btnMixFold").title = mixFold ? "展開上方工具列" : "收起上方工具列（3D 預覽更大）";
+  $("btnMixFold").setAttribute("aria-expanded", String(!mixFold));
   mixInsets();
   $("gallery").classList.toggle("hidden", centerTab !== "img");
   $("viewer").classList.toggle("hidden", centerTab !== "3d");
-  $("mixView").classList.toggle("hidden", centerTab !== "mix" || !(w && w.result));
+  $("mixView").classList.toggle("hidden", !mixOn);
   {  // 混色縮圖: 用分色後 (AMS) 的預覽圖
     const tm = $("tabThumbMix"), tmPh = $("tabThumbMixPh");
     const p = r3 && (r3.preview || r3.mid);
@@ -1396,7 +1459,7 @@ function renderCenter() {
     $("busy").classList.add("hidden");
   }
 
-  if (!w) {
+  if (!w && centerTab !== "mix") {
     hideEmpty();
     setEmpty("✨ 準備好製作超精緻 3D 作品", "在右欄輸入角色描述（或點招牌範本／拖入平面圖片），按「🚀 一鍵」即可完成！");
     $("meta").classList.add("hidden");
@@ -1481,8 +1544,8 @@ function renderCenter() {
     // 🎨 混色檢視: 3MF 混色調色盤 (Shadow DOM)，選中的作品 / 本機雲端那份換了就載入它的 3MF
     showModel(null);
     $("meta").classList.add("hidden");
-    if (!w.result) {
-      setEmpty("尚未轉成 3D 模型", "轉好 3D 之後，這裡可以改耗材顏色、調混色比例，或轉成 CMYKW 混色專案", false);
+    if (!mixOn) {
+      setEmpty("尚未轉成 3D 模型", "轉好 3D 之後，這裡可以改耗材顏色、調混色比例，或轉成 CMYKW 混色專案。\n也可以直接開電腦裡的 3MF", false);
     } else {
       hideEmpty();
       syncMixer(w);

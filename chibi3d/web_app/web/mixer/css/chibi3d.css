@@ -39,3 +39,8 @@
 .mx-dots button { width: 20px; height: 20px; border-radius: 6px; border: 1px solid #fff4; cursor: pointer; padding: 0; }
 .mx-dots button[aria-pressed="true"] { outline: 2px solid #fff; outline-offset: 1px; }
 .strip.mx-collapsed { display: none; }
+/* 上方整排收起 (ultra.js 給宿主加 .mx-topfold): 一般視窗整條工具列不見；全螢幕留檔名那一行，和外面的細列同高 */
+:host(.mx-topfold) .band.top { display: none; }
+:host(.mx-topfold.mx-inline) .band.top { display: flex; padding-top: 6px; padding-bottom: 4px; align-items: center; }
+:host(.mx-topfold.mx-inline) .top .acts { display: none; }
+:host(.mx-topfold.mx-inline) .top .sub .seg button { padding-top: 3px; padding-bottom: 3px; }

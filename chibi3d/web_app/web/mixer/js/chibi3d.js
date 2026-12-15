@@ -3,7 +3,8 @@
      MX.open(path, name, dir, workId)  開作品的 3MF (匯出就存回那個作品資料夾)
      MX.dirty()                        有沒有還沒匯出的修改
      MX.cmd("export" | "tomix" | "undo" | "redo" | "reset")
-   事件 (在 MX.host 上): "mx-saved" {path, kind: "edited" | "converted"}、"mx-loaded" {name} */
+   事件 (在 MX.host 上): "mx-saved" {path, kind: "edited" | "converted"}、"mx-loaded" {name}、
+     "mx-external" {name} (直接拖檔案進來開的，不屬於作品)、"mx-openfile" (按了「載入 3mf」，由外面跳選單) */
 (function () {
   "use strict";
   let cur = { path: "", name: "", dir: "", workId: "" };
@@ -29,7 +30,7 @@
       const path = await rpc("save_mixer_file", { name: filename, data: await b64(blob), dir: cur.dir, work_id: cur.workId });
       busy(false);
       const short = String(path).split(/[\\/]/).pop();
-      toast("已存成 " + short + (cur.dir ? "（存在作品資料夾，已在檔案總管選取）" : "（下載資料夾）"));
+      toast("已存成 " + short + (cur.workId ? "（存在作品資料夾，已在檔案總管選取）" : cur.dir ? "（存在原檔旁邊，已在檔案總管選取）" : "（下載資料夾）"));
       if (/\.3mf$/i.test(short)) emit("mx-saved", { path, kind: /-edited(\(\d+\))?\.3mf$/i.test(short) ? "edited" : "converted" });
       return true;
     } catch (err) {
@@ -106,7 +107,24 @@
   }
 
   const note = $("#expNote");
-  if (note) note.textContent = "匯出的 3mf 會存進這個作品的資料夾，可以直接用 Bambu Studio 打開。";
+  if (note) note.textContent = "匯出的 3mf 會存進作品的資料夾（自己開的檔案存在原檔旁邊），可以直接用 Bambu Studio 打開。";
+
+  // 「載入 3mf / blend」: 交給外面的選單 (選檔視窗 + 最近開啟)，這樣才知道檔案路徑、匯出存回原檔旁邊
+  $("#open").onclick = (e) => MX.host.dispatchEvent(new CustomEvent("mx-openfile", { detail: { rect: e.currentTarget.getBoundingClientRect() } }));
+  // 直接拖檔案進來: 跟目前的作品脫鉤，不然匯出會存進不相干的作品
+  let opening = false, dropped = null;
+  const load0 = load;
+  load = async function (file, opts) {
+    const before = doc, conv = opts && opts.convertedFrom;
+    if (!conv) dropped = opening ? null : file;
+    const r = await load0.apply(this, arguments);
+    if (dropped && doc !== before && (!conv || conv === dropped.name)) {
+      cur = { path: "", name: dropped.name, dir: "", workId: "" };
+      dropped = null;
+      emit("mx-external", { name: cur.name });
+    }
+    return r;
+  };
 
   MX.open = async function (path, name, dir, workId) {
     cur = { path, name: name || String(path).split(/[\\/]/).pop(), dir: dir || "", workId: workId || "" };
@@ -116,7 +134,8 @@
       if (!r.ok) throw new Error("讀不到檔案（" + r.status + "）");
       const blob = await r.blob();
       busy(false);
-      await load(new File([blob], cur.name, { type: "model/3mf" }));
+      opening = true;
+      try { await load(new File([blob], cur.name, { type: "model/3mf" })); } finally { opening = false; }
       emit("mx-loaded", { name: cur.name, path });
       return true;
     } catch (err) {

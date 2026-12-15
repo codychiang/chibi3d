@@ -159,6 +159,19 @@
   .ed-replace button:hover { background: var(--pink-bg); }
   .ed-replace i { width: 16px; height: 16px; border-radius: 4px; display: inline-block; border: 1px solid #fff5; }
   .mix-view.hidden { display: none; }
+  /* 混色檢視上方整排 (縮圖 + 混色工具列) 可折疊: 收起後剩一條細列 (2D / 3D / 混色、檔名、全螢幕) */
+  .mix-fold { flex: none; width: 26px; height: 34px; padding: 0; border-radius: 9px; border: 1px solid var(--line-2); background: var(--panel-2); color: var(--text); cursor: pointer; }
+  .mix-fold:hover { border-color: var(--pink); }
+  .mix-fold.hidden { display: none; }
+  .mix-fold span { display: inline-block; transition: transform .15s; }
+  .center.mixfold .mix-fold span { transform: rotate(-90deg); }
+  .center.mixfold .toolbar { padding-top: 6px; padding-bottom: 6px; align-items: center; }
+  .center.mixfold .view-switch { padding: 3px; border-radius: 10px; align-items: center; }
+  .center.mixfold .view-switch .thumb-btn { width: auto; height: 26px; padding: 0 10px; border-radius: 7px; }
+  .center.mixfold .view-switch .thumb-btn img, .center.mixfold .view-switch .thumb-ph, .center.mixfold .lane-sw { display: none; }
+  .center.mixfold .view-switch .thumb-col { width: auto; }
+  .center.mixfold .view-switch .thumb-tag { position: static; background: none; font-size: 12.5px; padding: 0; }
+  .center.mixfold #btnOpenDir, .center.mixfold #btnExportZip { display: none; }
   #viewer canvas { width: 100% !important; height: 100% !important; display: block; }
   .right { position: relative; z-index: 5; }
   .right-scroll { overscroll-behavior: contain; }
@@ -248,6 +261,7 @@
   <!-- ============ 中間: 超精緻 3D 渲染圖 / 360° 3D 模型 ============ -->
   <main class="center" id="centerPane">
     <div class="toolbar">
+      <button type="button" id="btnMixFold" class="mix-fold hidden" aria-expanded="true"><span>▾</span></button>
       <div class="view-switch" id="segTab">
         <button type="button" data-t="img" class="thumb-btn on" title="檢視平面圖片">
           <img id="tabThumbImg" class="hidden" alt="">
@@ -322,6 +336,7 @@
       <div class="spinner"></div>
       <div class="empty-title">連線中…</div>
       <div class="empty-sub">正在同步作品與環境狀態</div>
+      <button id="btnMixOpen" class="btn btn-primary hidden" style="margin-top:14px;pointer-events:auto" title="不用先有作品：選一個 3MF / blend，或重開最近的檔案">📂 開啟 3MF 來混色</button>
     </div>
 
     <div id="errBox" class="err-box hidden"><b id="errMsg"></b><div id="errFix"></div></div>

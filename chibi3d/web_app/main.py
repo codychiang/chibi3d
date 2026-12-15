@@ -1457,9 +1457,35 @@ def choose_dir(initial=""):
         return ""
 
 
+def choose_file(title, types, initial=""):
+    """選一個檔案; types = [(說明, "*.a *.b"), …]; 取消回傳空字串"""
+    script = ("import json, tkinter as tk\nfrom tkinter import filedialog\n"
+              "r = tk.Tk(); r.withdraw(); r.attributes('-topmost', True)\n"
+              f"p = filedialog.askopenfilename(initialdir={initial!r} or None, title={title!r}, filetypes={types!r})\n"
+              "print(json.dumps(p or ''))\n")
+    try:
+        out = subprocess.run([cc.base_python(), "-c", script], capture_output=True, text=True, encoding="utf-8",
+                             creationflags=NO_WINDOW, timeout=600)
+        return json.loads(out.stdout.strip() or '""')
+    except Exception:
+        return ""
+
+
+# ---------------------------------------------------------------- 混色: 不屬於任何作品的 3MF (使用者自己選的)
+def mixer_recent_paths():
+    """最近用混色開過的檔案 (新的在前面, 只留還在的)"""
+    return [p for p in S.cfg.get("mixer_recent") or [] if os.path.isfile(p)]
+
+
+def _same_path(a, b):
+    return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
+
+
 # ---------------------------------------------------------------- HTTP
 def allowed_file(path):
-    """/file 只給看: 作品資料夾、imgTo3d 的預覽資料夾 (不讓網頁讀任意檔案)"""
+    """/file 只給看: 作品資料夾、imgTo3d 的預覽資料夾、使用者自己選來混色的檔案 (不讓網頁讀任意檔案)"""
+    if any(_same_path(path, p) for p in S.cfg.get("mixer_recent") or []):
+        return True
     path = os.path.normcase(os.path.abspath(path))
     roots = [cc.PREVIEW_DIR_3D] + [w["dir"] for w in S.works]
     return any(path.startswith(os.path.normcase(os.path.abspath(r)) + os.sep) for r in roots if r)
@@ -1475,7 +1501,7 @@ app.on_request = lambda path="": None if path in MINI_CALLS else setattr(S, "las
 app.file_route("/file", allowed_file)
 
 
-# 3MF 混色調色盤已移植進 web/mixer/ (獨立版在 tools/3mf-color-mixer/): 一般靜態檔,
+# 3MF 混色調色盤已移植進 web/mixer/ (原本是獨立專案 3mf-color-mixer): 一般靜態檔,
 # 由「超精緻 3D」頁面中間的「🎨 混色」檢視載入 (web/mixer/mx_host.js, 放在 Shadow DOM 裡)
 S.emit = app.emit  # Studio 做完工作時通知網頁 (job_done 事件)
 
@@ -1826,14 +1852,54 @@ def ui_store_set(items: dict = None, remove: list = None) -> bool:
     return True
 
 
+def _mixer_file(path):
+    return {"path": path, "name": os.path.basename(path), "dir": os.path.dirname(path),
+            "size": os.path.getsize(path), "time": os.path.getmtime(path)}
+
+
+@app.expose
+def mixer_recent() -> list:
+    """最近用混色開過的檔案 => [{path, name, dir, size, time}] (新的在前面)"""
+    return [_mixer_file(p) for p in mixer_recent_paths()]
+
+
+@app.expose
+def open_mixer_file(path: str = "") -> dict:
+    """選一個 3MF / blend 來混色 (path 空白 = 跳出選檔視窗; 有給 = 重開最近的檔案) => {path, name, dir, …}; 取消 = None"""
+    recent = mixer_recent_paths()
+    if path:
+        if not any(_same_path(path, p) for p in S.cfg.get("mixer_recent") or []):
+            raise RpcError("這個檔案不在最近開啟的清單裡")
+        if not os.path.isfile(path):
+            raise RpcError("檔案已經不在了：" + path)
+    else:
+        path = choose_file("選擇要混色的 3MF", [("3MF / Blender", "*.3mf *.blend")], os.path.dirname(recent[0]) if recent else "")
+        if not path:
+            return None
+    path = os.path.abspath(path)
+    if not path.lower().endswith((".3mf", ".blend")):
+        raise RpcError("只能開 .3mf 或 .blend")
+    S.cfg["mixer_recent"] = ([path] + [p for p in recent if not _same_path(p, path)])[:10]
+    cc.save_cfg(S.cfg)
+    return _mixer_file(path)
+
+
+@app.expose
+def clear_mixer_recent() -> None:
+    """清除混色的最近開啟清單 (不會刪檔案)"""
+    S.cfg["mixer_recent"] = []
+    cc.save_cfg(S.cfg)
+
+
 @app.expose
 def save_mixer_file(name: str, data: str, dir: str = "", work_id: str = "") -> str:
-    """混色調色盤匯出的 3MF (base64) 存到作品資料夾 (不是作品資料夾就存到「下載」), 在檔案總管選取它; 回傳路徑"""
+    """混色調色盤匯出的 3MF (base64) 存到作品資料夾 (自己選的檔案存在原檔旁邊, 其他存到「下載」), 在檔案總管選取它; 回傳路徑"""
     name = re.sub(r'[\\/:*?"<>|]', "_", os.path.basename(name or "mixed.3mf")).strip() or "mixed.3mf"
     if not name.lower().endswith((".3mf", ".png", ".json", ".zip")):
         name += ".3mf"
     d = os.path.abspath(dir) if dir else ""
-    if not (d and os.path.isdir(d) and any(os.path.normcase(d) == os.path.normcase(os.path.abspath(w["dir"])) for w in S.works)):
+    ok_dirs = [w["dir"] for w in S.works] + [os.path.dirname(p) for p in S.cfg.get("mixer_recent") or []]
+    if not (d and os.path.isdir(d) and any(_same_path(d, x) for x in ok_dirs)):
         d = downloads_dir()
     os.makedirs(d, exist_ok=True)
     base, ext = os.path.splitext(name)
