@@ -171,7 +171,7 @@ const IN_FRAME=(()=>{try{return window.self!==window.top}catch(e){return true}})
 let dlP=null;try{if(window.claude&&claude.use)dlP=claude.use('downloads').catch(()=>null)}catch(e){}
 const DL_MSG={declined:'已取消下載',rate_limited:'已有下載確認視窗開著，請稍後再試',
  host_unavailable:'這個 App 無法存檔，請改用瀏覽器或電腦開啟這個頁面',too_large:'檔案太大，無法在這裡下載'};
-async function saveBlob(blob,base){
+async function saveBlob(blob,base,more){/* more：後面還有一個檔案要存 (Chibi3D 用：先不跳檔案總管) */
  // 框架內 claude.use 可能要等比較久才回應；本機直接開啟則不必等。
  const wait=IN_FRAME?20000:4000;
  if(dlP&&IN_FRAME)busy('準備下載…',.5);
@@ -186,6 +186,34 @@ async function saveBlob(blob,base){
   const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=base+'.3mf';MX.layer.append(a);a.click();a.remove();
   setTimeout(()=>URL.revokeObjectURL(a.href),60000);toast('已匯出 '+base+'.3mf');return true
  }
+}
+/* 匯出時兩種格式都存：開的檔案是其中一種 (一般 / Bambu 專案)，另一種用畫面上的模型 (含塗色) 重新寫一份。
+   一般 → 專案：套 P3C 範本，顏色都當實體線材；專案 → 一般：混色槽改成預測的混色結果顏色 */
+const outName=s=>doc.name.replace(/\.3mf$/i,'').replace(/-edited(\(\d+\))?$/,'').replace(/-(Bambu專案|一般3MF)(\(\d+\))?$/,'')+s;
+async function exportOther(fmt){
+ const cols=await ToMix.collections(Uint8Array.from({length:256},(_,i)=>i)),base=outName(fmt==='bambu'?'-Bambu專案':'-一般3MF');
+ if(fmt==='bambu')return {base,blob:await Blend2MF.build3mf({collections:cols},
+  {slots:doc.slots.map(s=>({...s,fil:s.fil||'basic'})),matches:[],printOpts:ExpOpts.opts()},base,p=>busy('產生 3mf…',p))};
+ const hx8=(h,a)=>h.toUpperCase()+(a||'FF'),esc1=s=>String(s).replace(/[&<>"]/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[m]));
+ const mats=doc.slots.map((s,i)=>`<base name="${esc1('印材 '+(i+1))}" displaycolor="${hx8(mixOf(doc.slots,s),s.alpha)}"/>`).join('');
+ const out=['<?xml version="1.0" encoding="UTF-8"?>\n<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:slic3rpe="http://schemas.slic3r.org/3mf/2017/06">'
+  +`<metadata name="Title">${esc1(base)}</metadata><metadata name="Application">Chibi3D</metadata><resources><basematerials id="1">${mats}</basematerials>`];
+ const code=doc.slots.map((_,i)=>PaintCore.code(i));
+ for(let k=0;k<cols.length;k++){const pt=cols[k].objects[0].parts[0],v=pt.verts,f=pt.tris,s=pt.slots;let b=[];
+  const flush=()=>{out.push(b.join(''));b=[]};
+  out.push(`<object id="${k+2}" type="model" name="${esc1(cols[k].name)}" pid="1" pindex="${pt.ext-1}"><mesh><vertices>`);
+  for(let i=0;i<v.length;i+=3){b.push(`<vertex x="${v[i].toFixed(4)}" y="${v[i+1].toFixed(4)}" z="${v[i+2].toFixed(4)}"/>`);if(b.length>50000)flush()}
+  flush();out.push('</vertices><triangles>');
+  for(let i=0;i<s.length;i++){const q=s[i],u=pt.sup?pt.sup[i]:0;
+   b.push(`<triangle v1="${f[i*3]}" v2="${f[i*3+1]}" v3="${f[i*3+2]}" pid="1" p1="${q}" paint_color="${code[q]}" slic3rpe:mmu_segmentation="${code[q]}"${u===1?' paint_supports="4"':u===2?' paint_supports="8"':''}/>`);
+   if(b.length>50000){flush();busy('產生 3mf…',.2+.4*(k+i/s.length)/cols.length);await tick()}}
+  flush();out.push('</triangles></mesh></object>')}
+ out.push(`</resources><build>${cols.map((_,k)=>`<item objectid="${k+2}"/>`).join('')}</build></model>`);
+ const z=new JSZip(),H='<?xml version="1.0" encoding="UTF-8"?>\n';
+ z.file('[Content_Types].xml',H+'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>');
+ z.file('_rels/.rels',H+'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>',{createFolders:false});
+ z.file('3D/3dmodel.model',new Blob(out),{createFolders:false});
+ return {base,blob:await z.generateAsync({type:'blob',compression:'DEFLATE',compressionOptions:{level:6},mimeType:'application/vnd.ms-package.3dmanufacturing-3dmodel+xml'},m=>busy('產生 3mf…',.6+.4*m.percent/100))};
 }
 $('#export').onclick=async()=>{
  if(!zip)return;
@@ -205,9 +233,13 @@ $('#export').onclick=async()=>{
    zip.file(cfgPath,txt,{createFolders:false});
   }
   const blob=await zip.generateAsync({type:'blob',compression:'DEFLATE',compressionOptions:{level:6},mimeType:'application/vnd.ms-package.3dmanufacturing-3dmodel+xml'},m=>busy('產生 3mf…',m.percent/100));
-  const base=doc.name.replace(/\.3mf$/i,'').replace(/-edited(\(\d+\))?$/,'')+'-edited';  /* 再匯出一次不會變成 -edited-edited */
+  /* 兩種格式都存，用途不同：專案檔會帶入印表機、耗材、列印設定；一般 3MF 沿用 Bambu Studio 目前的設定。專案檔最後存 (檔案總管會選取它) */
+  const own=doc.gen?'general':'bambu',ownBase=outName(doc.gen?'-一般3MF':'-Bambu專案');let other=null,why='';
+  if(doc.mesh&&doc.mesh.count)try{other=await exportOther(doc.gen?'bambu':'general')}catch(e){why=e.message||String(e)}
   busy(false);
-  const saved=await saveBlob(blob,base);
+  const list=[{base:ownBase,blob}];if(other)list[own==='general'?'push':'unshift'](other);
+  let saved=true;for(let i=0;i<list.length&&saved;i++)saved=await saveBlob(list[i].blob,list[i].base,i<list.length-1);
+  if(saved)toast(other?'已存兩個檔案：Bambu 專案檔（帶列印設定）和一般 3MF（只有模型和顏色）':`已存成 ${ownBase}.3mf${why?'；另一種格式沒有做成：'+why:''}`);
   if(saved&&typeof pexported==='function')pexported(painted);/* 匯出成功：清掉暫存的塗色、告訴使用者寫了多少 */
  }catch(err){busy(false);toast('匯出失敗：'+(err.message||err))}
 };

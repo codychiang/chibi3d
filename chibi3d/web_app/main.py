@@ -1996,8 +1996,8 @@ def clear_mixer_recent() -> None:
 
 
 @app.expose
-def save_mixer_file(name: str, data: str, dir: str = "", work_id: str = "") -> str:
-    """混色調色盤匯出的 3MF (base64) 存到作品資料夾 (自己選的檔案存在原檔旁邊, 其他存到「下載」), 在檔案總管選取它; 回傳路徑"""
+def save_mixer_file(name: str, data: str, dir: str = "", work_id: str = "", reveal: bool = True) -> str:
+    """混色調色盤匯出的 3MF (base64) 存到作品資料夾 (自己選的檔案存在原檔旁邊, 其他存到「下載」), 在檔案總管選取它 (reveal); 回傳路徑"""
     name = re.sub(r'[\\/:*?"<>|]', "_", os.path.basename(name or "mixed.3mf")).strip() or "mixed.3mf"
     if not name.lower().endswith((".3mf", ".png", ".json", ".zip")):
         name += ".3mf"
@@ -2016,7 +2016,7 @@ def save_mixer_file(name: str, data: str, dir: str = "", work_id: str = "") -> s
     S.log(f"混色調色盤已存檔：{dst}")
     w = S.work(work_id) if work_id else None
     if w and dst.lower().endswith(".3mf"):  # 記進作品: 清單小圖示、右鍵「內容」、匯出作品包
-        kind = "edited" if re.search(r"-edited(\(\d+\))?\.3mf$", dst, re.I) else "converted"
+        kind = "edited" if re.search(r"-(edited|Bambu專案|一般3MF)(\(\d+\))?\.3mf$", dst, re.I) else "converted"
         now = time.time()
         # 沒存過的作品從清單讀回來是 None (不是沒有這個欄位): setdefault 會拿到 None
         w["mixes"] = ((w.get("mixes") or []) + [{"path": dst, "kind": kind, "t": now, "lane": w.get("view3d")}])[-30:]
@@ -2025,7 +2025,8 @@ def save_mixer_file(name: str, data: str, dir: str = "", work_id: str = "") -> s
         run.update(status="done", t_start=now, t_end=now, sec=0, result={"3mf": dst}, steps=[])
         S._add_run(w, run)
         S.save()
-    cc.open_folder_focused(dst, select_file=True)
+    if reveal:
+        cc.open_folder_focused(dst, select_file=True)
     return dst
 
 

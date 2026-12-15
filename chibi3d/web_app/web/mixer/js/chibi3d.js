@@ -24,14 +24,14 @@
   const emit = (type, detail) => MX.host.dispatchEvent(new CustomEvent(type, { detail }));
 
   // 匯出 / 存圖 / 轉成混色後匯出: 存進作品資料夾 (不是從作品開的就存到「下載」)，在檔案總管選取它
-  async function saveToDisk(blob, filename) {
+  async function saveToDisk(blob, filename, more = false) {  // more = 後面還有一個檔案: 先不跳檔案總管、不通知
     busy("存檔中…", 0.5);
     try {
-      const path = await rpc("save_mixer_file", { name: filename, data: await b64(blob), dir: cur.dir, work_id: cur.workId });
+      const path = await rpc("save_mixer_file", { name: filename, data: await b64(blob), dir: cur.dir, work_id: cur.workId, reveal: !more });
       busy(false);
       const short = String(path).split(/[\\/]/).pop();
       toast("已存成 " + short + (cur.workId ? "（存在作品資料夾，已在檔案總管選取）" : cur.dir ? "（存在原檔旁邊，已在檔案總管選取）" : "（下載資料夾）"));
-      if (/\.3mf$/i.test(short)) emit("mx-saved", { path, kind: /-edited(\(\d+\))?\.3mf$/i.test(short) ? "edited" : "converted" });
+      if (!more && /\.3mf$/i.test(short)) emit("mx-saved", { path, kind: /-(edited|Bambu專案|一般3MF)(\(\d+\))?\.3mf$/i.test(short) ? "edited" : "converted" });
       return true;
     } catch (err) {
       busy(false);
@@ -39,7 +39,7 @@
       return false;
     }
   }
-  saveBlob = (blob, base) => saveToDisk(blob, base + ".3mf");  // file3mf.js 的「匯出 3mf」
+  saveBlob = (blob, base, more) => saveToDisk(blob, base + ".3mf", more);  // file3mf.js 的「匯出 3mf」
   saveFile = (blob, name) => saveToDisk(blob, name);             // 存圖、塗色 JSON
 
   // 混色的「全螢幕」: 改成整個中間區塊 (Chibi3D 工具列 + 混色工具列 + 3D 預覽) 一起全螢幕，所有按鈕都還在

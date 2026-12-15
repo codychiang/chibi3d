@@ -44,3 +44,6 @@
 :host(.mx-topfold.mx-inline) .band.top { display: flex; padding-top: 6px; padding-bottom: 4px; align-items: center; }
 :host(.mx-topfold.mx-inline) .top .acts { display: none; }
 :host(.mx-topfold.mx-inline) .top .sub .seg button { padding-top: 3px; padding-bottom: 3px; }
+/* 匯出選單 */
+.expmenu{max-width:340px}
+.expmenu .eofmt{margin:0;line-height:1.5}
