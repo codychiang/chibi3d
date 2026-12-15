@@ -18,8 +18,11 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
+import urllib.parse
+import urllib.request
 import uuid
 import zipfile
 
@@ -1445,10 +1448,10 @@ S = Studio()
 
 
 # ---------------------------------------------------------------- 對話框 (另開行程, 不卡住服務)
-def choose_dir(initial=""):
+def choose_dir(initial="", title="選擇資料夾"):
     script = ("import json, tkinter as tk\nfrom tkinter import filedialog\n"
               "r = tk.Tk(); r.withdraw(); r.attributes('-topmost', True)\n"
-              f"p = filedialog.askdirectory(initialdir={initial!r} or None, title='選擇資料夾')\n"
+              f"p = filedialog.askdirectory(initialdir={initial!r} or None, title={title!r})\n"
               "print(json.dumps(p or ''))\n")
     try:
         out = subprocess.run([cc.base_python(), "-c", script], capture_output=True, text=True, encoding="utf-8",
@@ -2647,6 +2650,97 @@ def get_side_tab(tab: str) -> dict:
     if not t:
         raise RpcError(f"沒有這個分頁：{tab}")
     return t.info()
+
+
+# ---------------------------------------------------------------- 儲存位置: 三個工具各自的輸出資料夾, 集中在一個視窗設定
+# 另外兩個工具的設定檔只讀不寫: 它們的服務把設定放在記憶體, 要透過它們的 /api/settings 改才不會被蓋回去
+STORAGE = (  # key, 名稱, 說明, 預設, 「全部放在同一個地方」時的子資料夾名, 設定檔
+    ("ai", "超精緻 3D／AI 生圖", "每個作品一個子資料夾", cc.DEFAULT_OUT, "AI生圖", cc.CFG_FILE),
+    ("direct", "直接捏塑", "每個作品一個子資料夾", os.path.join(os.path.dirname(cc.DEFAULT_OUT), "Chibi3D_direct"), "直接捏塑",
+     os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "chibi3d_direct", "config.json")),
+    ("image", "圖片 → 3D", "", "", "圖片轉3D",
+     os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "img2print", "config.json")),
+)
+
+
+def _storage_path(key, cfg_file) -> str:
+    """目前設定的資料夾; 沒設定過 = "" """
+    if key == "ai":
+        return S.cfg.get("out") or ""
+    try:
+        with open(cfg_file, encoding="utf-8-sig") as f:
+            return json.load(f).get("out") or ""
+    except (OSError, ValueError, AttributeError):
+        return ""
+
+
+def _set_side_out(key, path) -> None:
+    """改另一個工具的輸出資料夾 (剛啟動時它的服務可能還沒好, 等一下)"""
+    tab = TABS[key]
+    for _ in range(50):
+        if tab.url:
+            break
+        time.sleep(0.2)
+    else:
+        raise RpcError(f"{tab.label}還沒啟動好，等幾秒再按一次確定")
+    req = urllib.request.Request(urllib.parse.urljoin(tab.url, "/api/settings"), json.dumps({"out": path}).encode("utf-8"),
+                                 {"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            r.read()
+    except OSError as e:
+        raise RpcError(f"{tab.label}的儲存位置沒有存成功：{e}") from None
+
+
+@app.expose
+def get_storage_folders() -> dict:
+    """三個工具的儲存資料夾 => {items: [{key, name, hint, path, default, sub, set, exists, recent}]}; set = 使用者設定過"""
+    asked, recent, items = S.cfg.get("storage_asked") or [], S.cfg.get("storage_recent") or {}, []
+    for key, name, hint, default, sub, cfg_file in STORAGE:
+        cur = _storage_path(key, cfg_file)
+        items.append({"key": key, "name": name, "hint": hint, "path": cur or default, "default": default, "sub": sub,
+                      "set": bool(cur) or key in asked, "exists": os.path.isdir(cur or default), "recent": recent.get(key) or []})
+    return {"items": items}
+
+
+@app.expose
+def set_storage_folders(folders: dict) -> None:
+    """設定三個工具的儲存資料夾 {ai, direct, image}; image 空字串 = 跟原圖放一起。全部都能寫入才會套用"""
+    new = {}
+    for key, name, _, default, _, _ in STORAGE:
+        p = str(folders.get(key) or default).strip()
+        if p:
+            p = os.path.normpath(p)
+            try:
+                if not os.path.isabs(p):
+                    raise OSError("不是完整路徑")
+                os.makedirs(p, exist_ok=True)
+                with tempfile.TemporaryFile(dir=p):
+                    pass
+            except OSError as e:
+                raise RpcError(f"「{name}」不能存到這個資料夾，請換一個：\n{p}（{e.strerror or e}）") from None
+        new[key] = p
+    for key, _, _, _, _, cfg_file in STORAGE:
+        old = _storage_path(key, cfg_file)
+        if new[key] != old:
+            if key == "ai":
+                S.set_settings({"out": new[key]})
+            else:
+                _set_side_out(key, new[key])
+        with S.lock:
+            rec = S.cfg.setdefault("storage_recent", {})
+            rec[key] = list(dict.fromkeys(p for p in [new[key], old, *(rec.get(key) or [])] if p))[:8]
+            S.cfg["storage_asked"] = sorted({*(S.cfg.get("storage_asked") or []), key})
+            cc.save_cfg(S.cfg)
+
+
+@app.expose
+def pick_folder(initial: str = "") -> str:
+    """跳出選資料夾視窗 => 路徑 (取消 = "")"""
+    while initial and not os.path.isdir(initial) and os.path.dirname(initial) != initial:
+        initial = os.path.dirname(initial)  # 還沒建立的資料夾: 從最近的上一層開始選
+    d = choose_dir(initial, "選擇儲存 3MF 的資料夾")
+    return os.path.normpath(d) if d else ""
 
 
 @app.expose
