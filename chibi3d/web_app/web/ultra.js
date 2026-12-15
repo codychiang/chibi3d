@@ -84,14 +84,16 @@ controls.dampingFactor = 0.08;
 controls.target.set(0, 30, 0);
 
 // 中性平衡棚光 (正面總亮度 ≈ 1.0，不沖淡原圖飽和度，背面保留立體輪廓)
-scene.add(new THREE.HemisphereLight(0xffffff, 0x8a95ad, 0.58));
-const keyL = new THREE.DirectionalLight(0xffffff, 0.58);
+// three.js r155 起燈光是物理單位 (漫射會除以 π): 乘回 π, 正面受光處才會等於模型存的顏色
+const LIGHT = Math.PI;
+scene.add(new THREE.HemisphereLight(0xffffff, 0x8a95ad, 0.58 * LIGHT));
+const keyL = new THREE.DirectionalLight(0xffffff, 0.58 * LIGHT);
 keyL.position.set(150, 240, 220);
 scene.add(keyL);
-const fillL = new THREE.DirectionalLight(0xffffff, 0.24);
+const fillL = new THREE.DirectionalLight(0xffffff, 0.24 * LIGHT);
 fillL.position.set(-200, 120, -150);
 scene.add(fillL);
-const rimL = new THREE.DirectionalLight(0xf8fafc, 0.20);
+const rimL = new THREE.DirectionalLight(0xf8fafc, 0.20 * LIGHT);
 rimL.position.set(0, 160, -240);
 scene.add(rimL);
 const grid = new THREE.GridHelper(180, 18, 0x9d4b79, 0x232c47);

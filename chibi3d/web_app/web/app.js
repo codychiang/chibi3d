@@ -54,9 +54,11 @@ const camera = new THREE.PerspectiveCamera(32, 1, 1, 5000);
 camera.position.set(160, 120, 200);
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true; controls.dampingFactor = 0.08; controls.target.set(0, 30, 0);
-scene.add(new THREE.HemisphereLight(0xffffff, 0x8a95ad, 0.58));
-const keyL = new THREE.DirectionalLight(0xffffff, 0.58); keyL.position.set(150, 240, 220); scene.add(keyL);
-const fillL = new THREE.DirectionalLight(0xffffff, 0.24); fillL.position.set(-200, 120, -150); scene.add(fillL);
+// three.js r155 起燈光是物理單位 (漫射會除以 π): 乘回 π, 正面受光處才會等於模型存的顏色
+const LIGHT = Math.PI;
+scene.add(new THREE.HemisphereLight(0xffffff, 0x8a95ad, 0.58 * LIGHT));
+const keyL = new THREE.DirectionalLight(0xffffff, 0.58 * LIGHT); keyL.position.set(150, 240, 220); scene.add(keyL);
+const fillL = new THREE.DirectionalLight(0xffffff, 0.24 * LIGHT); fillL.position.set(-200, 120, -150); scene.add(fillL);
 const grid = new THREE.GridHelper(180, 18, 0x9d4b79, 0x232c47); scene.add(grid);
 
 let model = null, modelBox = null;

@@ -37,9 +37,11 @@ const camera = new THREE.PerspectiveCamera(32, 1, 1, 5000);
 camera.position.set(0, 60, 260);
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true; controls.dampingFactor = 0.08; controls.target.set(0, 40, 0);
-scene.add(new THREE.HemisphereLight(0xffffff, 0x8a95ad, 0.58));
-const key = new THREE.DirectionalLight(0xffffff, 0.58); key.position.set(150, 240, 220); scene.add(key);
-const fill = new THREE.DirectionalLight(0xffffff, 0.24); fill.position.set(-200, 120, -150); scene.add(fill);
+// three.js r155 起燈光是物理單位 (漫射會除以 π): 乘回 π, 正面受光處才會等於模型存的顏色
+const LIGHT = Math.PI;
+scene.add(new THREE.HemisphereLight(0xffffff, 0x8a95ad, 0.58 * LIGHT));
+const key = new THREE.DirectionalLight(0xffffff, 0.58 * LIGHT); key.position.set(150, 240, 220); scene.add(key);
+const fill = new THREE.DirectionalLight(0xffffff, 0.24 * LIGHT); fill.position.set(-200, 120, -150); scene.add(fill);
 
 let bed = null;
 function buildBed(size) {
@@ -94,7 +96,7 @@ function placeShadow(box) {
   const s = box.getSize(new THREE.Vector3()), c = box.getCenter(new THREE.Vector3());
   shadow.scale.set(s.x * 1.5, s.z * 1.5, 1); shadow.position.set(c.x, 0.05, c.z); shadow.visible = true;
 }
-const rim = new THREE.DirectionalLight(0xffe0f0, 0.8); rim.position.set(-120, 160, -220); scene.add(rim);
+const rim = new THREE.DirectionalLight(0xffe0f0, 0.8 * LIGHT); rim.position.set(-120, 160, -220); scene.add(rim);
 
 const srgbToLinear = (c) => (c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
 function convertGeoColorsToLinear(geo) {

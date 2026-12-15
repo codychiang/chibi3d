@@ -11,7 +11,8 @@ function init3D(){
   try{r=new T.WebGLRenderer({antialias:true,preserveDrawingBuffer:true})}catch(e){throw new Error('這個瀏覽器無法顯示 3D（WebGL 無法使用），其他功能照常')}
   r.setPixelRatio(Math.min(2,devicePixelRatio||1));fig.prepend(r.domElement);
   const scene=new T.Scene(),cam=new T.PerspectiveCamera(35,1,.1,1e5);scene.add(cam);
-  scene.add(new T.HemisphereLight(0xffffff,0x5a5a5a,.75));const d=new T.DirectionalLight(0xffffff,.7);d.position.set(1.2,2,3);cam.add(d);
+  /* 兩盞燈加起來約 1：正面受光處等於耗材的顏色 (超過 1 會過亮、變色) */
+  scene.add(new T.HemisphereLight(0xffffff,0x969696,.68));const d=new T.DirectionalLight(0xffffff,.38);d.position.set(1.2,2,3);cam.add(d);
   const ctl=new T.OrbitControls(cam,r.domElement);ctl.enablePan=true;ctl.addEventListener('change',req);
   Object.assign(V,{r,scene,cam,ctl});
   const size=()=>{const w=fig.clientWidth,h=fig.clientHeight;if(!w||!h)return;r.setSize(w,h,false);cam.aspect=w/h;cam.updateProjectionMatrix();req()};
