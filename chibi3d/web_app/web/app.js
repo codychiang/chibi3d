@@ -19,6 +19,8 @@ function act(promise, okMsg) {
     poll(); return r;
   }).catch((e) => { toast(e.message, 4500); poll(); });
 }
+/** 引擎卡片右上角的 ☁ 雲端 / 💻 本機圖示 */
+const laneIco = (cloud) => `<span class="lane-ico${cloud ? " cloud" : ""}" title="${cloud ? "在雲端跑：要網路，不佔用這台電腦的顯示卡" : "在這台電腦跑：免費、不限次數"}">${cloud ? "☁" : "💻"}</span>`;
 const fileUrl = (p) => "/file?path=" + encodeURIComponent(p);
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
@@ -412,7 +414,7 @@ function renderSettings() {
   $("selCount").value = String(s.count);
   if (changed("presets", S.presets3d, s.preset3d))
     $("presets").innerHTML = S.presets3d.map((p) => `<button class="card ${p.key === s.preset3d ? "on" : ""} ${p.lic.ok ? "" : "blocked"}" data-k="${p.key}" data-why="${esc(p.lic.why)}">
-      <div class="n">${esc(p.name)}${licTag(p.lic)}<span class="tag sec">約 ${fmtTime(p.sec)}</span></div><div class="d">${esc(p.desc)}${p.lic.ok ? "" : `　⛔ ${esc(p.lic.why)}`}</div></button>`).join("");
+      <div class="n">${esc(p.name)}${licTag(p.lic)}<span class="tag sec">約 ${fmtTime(p.sec)}</span>${laneIco(p.key === "trellis")}</div><div class="d">${esc(p.desc)}${p.lic.ok ? "" : `　⛔ ${esc(p.lic.why)}`}</div></button>`).join("");
   $("chkPick").checked = !!s.auto_pick;
   if (document.activeElement !== $("rngStrength")) { $("rngStrength").value = s.strength; $("strVal").textContent = (+s.strength).toFixed(2); }
   $("selBaseShape").value = s.base_shape; $("selBaseH").value = String(s.base_height); $("chkLoop").checked = !!s.loop; $("chkPrintable").checked = s.printable !== false; $("chkClean3d").checked = s.clean3d !== false;

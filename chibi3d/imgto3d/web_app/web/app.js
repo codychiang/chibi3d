@@ -546,10 +546,12 @@ function setRange(el, v) {
   el.value = v; el.style.setProperty("--p", ((v - el.min) / (el.max - el.min)) * 100 + "%");
 }
 
+// 引擎卡片右上角: 在雲端還是本機跑
+const laneIco = (cloud) => `<span class="lane-ico${cloud ? " cloud" : ""}" title="${cloud ? "在雲端跑：要網路，圖片會上傳" : "在這台電腦跑：免費、不限次數"}">${cloud ? "☁" : "💻"}</span>`;
 function renderSettings() {
   const s = S.settings;
   $("presets").innerHTML = S.presets.map((p) => `<button class="preset ${s.preset === p.key ? "on" : ""}" data-p="${p.key}">
-      <div class="pn">${esc(p.name)}</div><div class="pd">${esc(p.desc)}</div>
+      <div class="pn"><span>${esc(p.name)}</span>${laneIco(p.key === "trellis" || (p.key === "custom" && s.preset === "custom" && s.mode === "trellis"))}</div><div class="pd">${esc(p.desc)}</div>
       ${p.sec ? `<div class="pt">約 ${fmtMin(p.sec)} / 張</div>` : `<div class="pt">依設定</div>`}</button>`).join("");
   if (s.preset === "custom") $("adv").open = true;
   [...$("segMode").children].forEach((b) => b.classList.toggle("on", b.dataset.m === s.mode));

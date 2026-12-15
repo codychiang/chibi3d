@@ -15,6 +15,8 @@ import { askChoice, askConfirm } from "./dialog.js";
 import { attachZoom } from "./zoompan.js";
 
 const $ = (id) => document.getElementById(id);
+/** 引擎卡片右上角的 ☁ 雲端 / 💻 本機圖示 */
+const laneIco = (cloud) => `<span class="lane-ico${cloud ? " cloud" : ""}" title="${cloud ? "在雲端跑：要網路，不佔用這台電腦的顯示卡" : "在這台電腦跑：免費、不限次數"}">${cloud ? "☁" : "💻"}</span>`;
 const fileUrl = (p) => "/file?path=" + encodeURIComponent(p);
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const fmtClock = (s) => { s = Math.max(0, s | 0); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
@@ -1197,8 +1199,8 @@ function renderRightOptions() {
           : (okKey ? "金鑰就緒" : "待填金鑰");
       const div = document.createElement("div");
       div.className = "card" + (e.key === cloudEngine ? " sel" : "") + (disabled ? " off" : "");
-      div.innerHTML = `<div class="card-top"><b>${esc(e.name)}</b>`
-        + `<span class="tag ${okKey ? "ok" : noAg ? "no" : ""}">${tagText}</span></div>`
+      div.innerHTML = `<div class="card-top"><b>${esc(e.name.replace(/^💻\s*/, ""))}</b>`
+        + `<span class="tag ${okKey ? "ok" : noAg ? "no" : ""}">${tagText}</span>${laneIco(e.provider !== "local")}</div>`
         + `<div class="card-desc">${esc(e.desc)}</div>`
         + (noAg ? `<div class="card-desc" style="color:#fca5a5">⚠ 目前不是由 Antigravity 啟動，不能直接用這個引擎精繪。`
           + `請在 Antigravity 說「幫我開 Chibi3D」重新啟動，或用下方「📋 複製 Prompt 給 Antigravity」橋接。</div>` : "");
@@ -1237,7 +1239,7 @@ function renderRightOptions() {
       const div = document.createElement("div");
       div.className = "card" + (p.key === preset3d ? " sel" : "") + (off ? " off" : "");
       div.innerHTML = `<div class="card-top"><b>${esc(p.name)}</b>`
-        + `<span class="tag">${p.key === "trellis" ? "雲端" : "約 " + fmtTime(p.sec)}</span></div>`
+        + `<span class="tag">約 ${fmtTime(p.sec)}</span>${laneIco(p.key === "trellis")}</div>`
         + `<div class="card-desc">${esc(off ? p.lic.why : p.desc)}</div>`
         + (p.key === "trellis" && preset3d === "trellis"
             ? `<div id="trellisInlineStatus" style="margin-top:7px;padding:6px 8px;border-radius:7px;font-size:11.5px;line-height:1.45"></div>`
