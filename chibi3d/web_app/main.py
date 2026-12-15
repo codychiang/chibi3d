@@ -2350,6 +2350,41 @@ def create_report() -> str:
     return dst
 
 
+def _main_windows():
+    """目前開著的主視窗 (標題開頭是 Chibi3D Studio 的 Edge 視窗) 的 handle"""
+    if os.name != "nt":
+        return set()
+    import ctypes
+    from ctypes import wintypes
+    u32, found = ctypes.windll.user32, set()
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def each(h, _):
+        if u32.IsWindowVisible(h):
+            cls, title = ctypes.create_unicode_buffer(64), ctypes.create_unicode_buffer(200)
+            u32.GetClassNameW(h, cls, 64)
+            u32.GetWindowTextW(h, title, 200)
+            if cls.value == "Chrome_WidgetWin_1" and title.value.startswith("Chibi3D Studio"):
+                found.add(h)
+        return True
+
+    u32.EnumWindows(each, 0)
+    return found
+
+
+def _maximize_new_window(before, timeout=20):
+    """Edge 有 --window-size 時不一定理會 --start-maximized: 等新視窗出現再直接最大化 (只做一次, 之後隨使用者調整)"""
+    import ctypes
+    from ctypes import wintypes
+    u32, end = ctypes.windll.user32, time.time() + timeout
+    while time.time() < end:
+        for h in _main_windows() - before:
+            if not u32.IsZoomed(wintypes.HWND(h)):
+                u32.ShowWindow(wintypes.HWND(h), 3)  # SW_MAXIMIZE
+            return
+        time.sleep(0.1)
+
+
 def launch_window(url: str):
     """開啟（或重新開啟）Chibi3D Studio 主視窗，連線到目前已啟動的本機服務 url"""
     base = url.rstrip("/") + "/"
@@ -2358,11 +2393,15 @@ def launch_window(url: str):
         prof = os.path.join(cc.LOCAL_DIR, "edge-profile")
         g = cc.restored_geometry(0.8)
         size = [f"--window-position={g[0]},{g[1]}", f"--window-size={g[2]},{g[3]}"] if g else []
-        return subprocess.Popen([edge, f"--app={base}shell.html", f"--user-data-dir={prof}", "--inprivate", *size,
-                                 "--start-maximized", "--no-first-run", "--no-default-browser-check",
-                                 "--disable-background-timer-throttling", "--disable-renderer-backgrounding",
-                                 "--disable-backgrounding-occluded-windows",
-                                 "--disable-sync", "--disable-features=Translate,msImplicitSignin"])
+        before = _main_windows()
+        proc = subprocess.Popen([edge, f"--app={base}shell.html", f"--user-data-dir={prof}", "--inprivate", *size,
+                                "--start-maximized", "--no-first-run", "--no-default-browser-check",
+                                "--disable-background-timer-throttling", "--disable-renderer-backgrounding",
+                                "--disable-backgrounding-occluded-windows",
+                                "--disable-sync", "--disable-features=Translate,msImplicitSignin"])
+        if os.name == "nt":
+            threading.Thread(target=_maximize_new_window, args=(before,), daemon=True).start()
+        return proc
     import webbrowser
     webbrowser.open(base + "shell.html")
     return None
