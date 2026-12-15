@@ -66,6 +66,7 @@
   <button class="tab" data-tab="direct" title="描述 → 可拆件公仔">直接捏塑<small>可拆件公仔</small></button>
   <button class="tab" data-tab="image" title="自己的圖 → 3D、浮雕、塗色">圖片 → 3D<small>轉 3D、浮雕、塗色</small></button>
   <button class="tab" data-tab="cloud" title="TRELLIS、混元、Tripo 等線上服務">雲端轉 3D<small>TRELLIS、混元…</small></button>
+  <button class="tab" data-tab="hello" title="學習筆記：把網頁上傳到 claude.ai、手動認證">👋 Hello<small>上傳網頁筆記</small></button>
   <a class="ext" href="#" id="lnkTrellis" title="用瀏覽器開啟 TRELLIS 線上版">TRELLIS 線上版 ↗</a>
   <button class="ext" id="btnRestartApp" style="border:0;background:none;cursor:pointer;margin-left:4px" title="重新啟動 Chibi3D Studio（保留 Antigravity 連線）">🔄 重啟</button>
 </nav>
@@ -74,6 +75,7 @@
   <iframe id="page-ai" title="AI 生圖 → 3D" allow="fullscreen" allowfullscreen></iframe>
   <div id="page-direct" class="wait">直接捏塑啟動中…</div>
   <div id="page-image" class="wait">圖片 → 3D 啟動中…</div>
+  <iframe id="page-hello" title="Hello：上傳網頁到 claude.ai" allow="clipboard-write"></iframe>
   <div id="page-cloud">
     <div class="svc-list" id="svcList">
       <div class="hd">雲端服務都<b>不是完全免費</b>：都有額度限制，數字是參考值，以各官網為準。
@@ -93,10 +95,10 @@ import { askConfirm } from "./dialog.js";
 const tabs = [...document.querySelectorAll(".tab")];
 // 原本 index.html 的網址參數 (#3d&sel=…、#about) 照樣傳給「AI 生圖」分頁; #direct / #image 直接開那個分頁
 const SIDE = ["direct", "image"];
-const TABS = ["ultra", "ai", ...SIDE, "cloud"];
+const TABS = ["ultra", "ai", ...SIDE, "cloud", "hello"];
 const hash = location.hash.replace(/^#/, "").replace(/^trellis$/, "cloud");
 document.getElementById("page-ultra").src = "ultra.html";
-document.getElementById("page-ai").src = "index.html" + (hash && !["ultra", "direct", "image", "cloud"].includes(hash) ? "#" + hash : "");
+document.getElementById("page-ai").src = "index.html" + (hash && !["ultra", "direct", "image", "cloud", "hello"].includes(hash) ? "#" + hash : "");
 
 // ---------------------------------------------------------------- 雲端轉 3D 分頁
 // embed: 可以內嵌的網址 (網站沒有禁止被內嵌); 沒有 embed 的只能用瀏覽器開 (Tripo、Meshy 禁止內嵌)
@@ -203,6 +205,8 @@ imp.addEventListener("drop", async (e) => {
 });
 
 function show(name) {
+  const hello = document.getElementById("page-hello");
+  if (name === "hello" && !hello.src) hello.src = "hello/index.html";  // 第一次打開才載入
   if (name === "cloud" && !curSvc) showSvc("trellis");  // 只顯示說明 + 按鈕 (現在全部都是用瀏覽器開)
   tabs.forEach((b) => b.classList.toggle("on", b.dataset.tab === name));
   document.querySelectorAll(".pages > *").forEach((p) => p.classList.toggle("on", p.id === "page-" + name));
