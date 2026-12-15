@@ -1303,6 +1303,37 @@ function renderRightOptions() {
   }
 }
 
+let shownWorks = [];  // 清單目前顯示的作品（套用搜尋 / 只看收藏之後），上下鍵照這個順序走
+
+function pickWork(w) {
+  selId = w.id;
+  mixExt = null;
+  if (w.result && !w.images.length && centerTab === "img") centerTab = "3d";  // 沒有平面圖: 2D 檢視沒東西看 (混色檢視不動)
+  renderWorks();
+}
+
+// ↑ / ↓ 切換作品。打字、調選單、開著對話框、3D 編輯中不搶按鍵；
+// 混色檢視裡要先點過作品清單才算，免得塗到一半誤按就換掉作品
+let lastDownInList = false, keyPickTimer = 0;
+document.addEventListener("pointerdown", (e) => { lastDownInList = !!e.target.closest?.("#works"); }, true);
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+  if (e.defaultPrevented || e.isComposing || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
+  const t = e.target;
+  if (t !== $("txtFind") && t.closest?.("input:not([type=checkbox]), textarea, select, [contenteditable]")) return;
+  if (ed.active || (centerTab === "mix" && !lastDownInList)) return;
+  if (document.querySelector(".modal:not(.hidden), .lightbox:not(.hidden), .ctx-menu:not(.hidden), .cdlg-mask")) return;
+  if (!shownWorks.length) return;
+  e.preventDefault();
+  const i = shownWorks.findIndex((w) => w.id === selId);
+  const n = i < 0 ? 0 : Math.max(0, Math.min(shownWorks.length - 1, i + (e.key === "ArrowDown" ? 1 : -1)));
+  if (n === i) return;
+  pickWork(shownWorks[n]);
+  document.querySelector("#works .work.sel")?.scrollIntoView({ block: "nearest" });
+  clearTimeout(keyPickTimer);
+  keyPickTimer = setTimeout(renderCenter, 150);  // 按住連跳時，停下來才載入 3D
+});
+
 function renderWorks() {
   if (!S) return;
   const q = $("txtFind").value.trim().toLowerCase();
@@ -1312,6 +1343,7 @@ function renderWorks() {
     if (!q) return true;
     return `${w.desc} ${w.subject} ${w.name}`.toLowerCase().includes(q);
   });
+  shownWorks = list;
   $("workCount").textContent = list.length;
 
   // 統計目前列表裡「已有圖片但尚未完成 3D」的作品數，以及正在佇列中/轉換中的作品數
@@ -1393,10 +1425,7 @@ function renderWorks() {
         });
         return;
       }
-      selId = w.id;
-      mixExt = null;
-      if (w.result && !w.images.length && centerTab === "img") centerTab = "3d";  // 沒有平面圖: 2D 檢視沒東西看 (混色檢視不動)
-      renderWorks();
+      pickWork(w);
       renderCenter();
     };
     div.oncontextmenu = (e) => {
