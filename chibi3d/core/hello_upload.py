@@ -128,8 +128,16 @@ def check(hello_dir):
     ok, text, sha = _check_page(page)
     add(ok, "網頁檔", text, "修好檔案後按「重新檢查」")
     return {"ready": all(i["ok"] for i in items), "items": items, "changed": sha != state.get("sha256"),
-            "url": state.get("url") or "", "version": state.get("version") or "", "time": state.get("time"),
+            "url": state.get("url") or "", "version": state.get("version") or "", "read": state.get("read") or "", "time": state.get("time"),
             "job": dict(_job), "prompt": build_prompt(page, state), "_exe": exe, "_projects": projects, "_sha": sha}
+
+
+def _tool_json(text):
+    """工具回傳的文字 => 開頭的 JSON (後面可能還接著說明文字); 不是 JSON = None"""
+    try:
+        return json.JSONDecoder().raw_decode(text.lstrip())[0]
+    except ValueError:
+        return None
 
 
 def parse_transcript(lines, seen):
@@ -150,10 +158,7 @@ def parse_transcript(lines, seen):
                 body = c.get("content")
                 parts = [x.get("text", "") for x in body if isinstance(x, dict)] if isinstance(body, list) else [str(body or "")]
                 for p in parts:
-                    try:
-                        d = json.loads(p)
-                    except ValueError:
-                        continue
+                    d = _tool_json(p)
                     if not c.get("is_error") and isinstance(d, dict) and d.get("slug") and d.get("version"):
                         seen["result"] = d
                 if not seen["result"]:
@@ -183,7 +188,7 @@ def _watch(proc, session_id, projects, sha):
     def record():
         r = seen["result"]
         save_state({"slug": r["slug"], "url": r.get("url") or "https://claude.ai/artifact/" + r["slug"],
-                    "version": r["version"], "sha256": sha, "time": time.time()})
+                    "version": r["version"], "sha256": sha, "read": r.get("read") or "", "time": time.time()})
 
     try:
         while True:
@@ -240,6 +245,71 @@ def upload(hello_dir):
         projects = c["_projects"] or os.path.join(os.path.expanduser("~"), ".claude", "projects")
         threading.Thread(target=_watch, args=(proc, sid, projects, c["_sha"]), daemon=True).start()
         return ""
+
+
+def online_read(hello_dir, timeout=90):
+    """查線上網頁現在誰看得到 (只讀) => "owner" 只有自己 / "users" 指定的人 / "org" 組織 / "public" 所有人
+    分享設定只能由使用者在 claude.ai 上改, 發佈工具改不了, 所以這裡只查不改。
+    背景的 claude -p 拿不到 claude.ai 的發佈工具 (2026-12-15 實測), 所以開一個最小化的互動視窗, 查到就關"""
+    state, exe = load_state(), shutil.which("claude")
+    if not state.get("slug"):
+        raise ValueError("還沒上傳過")
+    if not exe:
+        raise ValueError("找不到 claude 指令")
+    try:
+        projects = json.loads(_run([exe, "auth", "status"]) or "{}").get("projectsDirectory")
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        projects = ""
+    projects = projects or os.path.join(os.path.expanduser("~"), ".claude", "projects")
+    tool, sid = "mcp__claude-artifacts__get_artifact", str(uuid.uuid4())
+    prompt = (f"只讀取，不要修改任何東西。工具看不到就先用 ToolSearch 載入 select:{tool} 。"
+              f"呼叫 {tool}，slug = {state['slug']}，然後回答「好了」就結束。")
+    si = subprocess.STARTUPINFO()
+    si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    si.wShowWindow = 7  # SW_SHOWMINNOACTIVE: 最小化, 不搶焦點
+    proc = subprocess.Popen([exe, "--model", MODEL, "--permission-mode", "default", "--session-id", sid,
+                             "--allowedTools", "ToolSearch," + tool, "--", prompt],
+                            cwd=hello_dir, env=_env(), startupinfo=si, creationflags=subprocess.CREATE_NEW_CONSOLE)
+    why, t0 = "", time.time()
+    try:
+        while time.time() - t0 < timeout:
+            time.sleep(1)
+            alive = proc.poll() is None
+            for path in glob.glob(os.path.join(glob.escape(projects), "*", sid + ".jsonl")):
+                with open(path, encoding="utf-8", errors="replace") as f:
+                    got, why = _find_read(f, state["slug"])
+                if got:
+                    state["read"] = got
+                    save_state(state)
+                    return got
+            if why or not alive:
+                break
+    finally:
+        if proc.poll() is None:
+            subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True, creationflags=NO_WINDOW)
+    raise ValueError(why[:200] or "查不到線上狀態，等一下再試，或直接打開網頁看分享設定")
+
+
+def _find_read(lines, slug):
+    """從對話記錄找 get_artifact 的結果 => (read, 失敗原因)"""
+    ids, why = set(), ""
+    for line in lines:
+        try:
+            m = json.loads(line).get("message")
+        except (ValueError, AttributeError):
+            continue
+        for c in m.get("content") if isinstance(m, dict) and isinstance(m.get("content"), list) else []:
+            if c.get("type") == "tool_use" and c.get("name") == "mcp__claude-artifacts__get_artifact":
+                ids.add(c.get("id"))
+            elif c.get("type") == "tool_result" and c.get("tool_use_id") in ids:
+                body = c.get("content")
+                for p in [x.get("text", "") for x in body if isinstance(x, dict)] if isinstance(body, list) else [str(body or "")]:
+                    d = _tool_json(p)
+                    if isinstance(d, dict) and d.get("slug") == slug and d.get("read"):
+                        return d["read"], ""
+                    if c.get("is_error"):
+                        why = p
+    return "", why
 
 
 def forget():

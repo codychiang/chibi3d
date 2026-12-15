@@ -145,12 +145,14 @@ export const openMixerFile = (path = "") => call("open_mixer_file", { path });
 export const clearMixerRecent = () => call("clear_mixer_recent");
 
 // ---------- 👋 Hello 分頁: 上傳網頁到 claude.ai
-/** 檢查必要條件 => {ready, items: [{ok, name, text, fix}], changed, url, version, time, job, prompt} */
+/** 檢查必要條件 => {ready, items: [{ok, name, text, fix}], changed, url, version, read, time, job, prompt} */
 export const helloCheck = () => call("hello_check");
 /** 上傳進度 => {running, msg, ok} */
 export const helloJob = () => call("hello_job");
 /** 開 Claude Code 視窗上傳 (條件不符會失敗) */
 export const helloStartUpload = () => call("hello_start_upload");
+/** 查線上網頁現在誰看得到 (約 10~20 秒) => "owner" / "users" / "org" / "public" */
+export const helloVisibility = () => call("hello_visibility");
 /** 忘記記住的網頁連結 (不刪線上的網頁) */
 export const helloForget = () => call("hello_forget");
 

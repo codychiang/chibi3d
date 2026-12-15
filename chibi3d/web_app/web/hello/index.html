@@ -34,6 +34,10 @@
   .up li .fix { display: block; color: #fbbf24; padding-left: 18px; }
   .up button { border: 1px solid #2d3a58; background: #172036; color: var(--text); border-radius: 8px; padding: 5px 12px; font: inherit; cursor: pointer; }
   .up button.pri { background: var(--pink); border-color: var(--pink); color: #3b0a24; font-weight: 600; padding: 9px 20px; }
+  .who { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin: 8px 0; }
+  .who label { cursor: pointer; }
+  #whoHelp { border-left: 3px solid #fbbf24; padding: 4px 0 4px 12px; margin: 8px 0 12px; }
+  #whoHelp button { margin-left: 6px; }
   .up-btns { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
   .up .up-btns button { padding: 9px 16px; }
   .up button:disabled { opacity: .5; cursor: not-allowed; }
@@ -54,6 +58,17 @@
     <div class="up-head"><b>上傳左邊的 Hello</b><button type="button" id="btnCheck">重新檢查</button></div>
     <ul id="checks"><li class="muted">檢查必要條件中…</li></ul>
     <p id="link"></p>
+    <div class="who" role="radiogroup" aria-label="誰可以看">
+      <b>誰可以看</b>
+      <label><input type="radio" name="who" value="owner" checked> 🔒 只有自己</label>
+      <label><input type="radio" name="who" value="public"> 🌍 給大家看</label>
+      <span id="nowRead" class="muted"></span>
+      <button type="button" id="btnRead" hidden>查詢線上狀態</button>
+    </div>
+    <div id="whoHelp" hidden>
+      <span id="whoText"></span>
+      <button type="button" id="btnShare">🌐 去 claude.ai 設定</button>
+    </div>
     <div class="up-btns">
       <button type="button" id="btnUp" class="pri" disabled>檢查中…</button>
       <button type="button" id="btnOnline" disabled>🌐 開啟 claude.ai 網頁</button>
@@ -88,7 +103,7 @@
     <li>問你要不要執行 <code>publish_files</code> 時，在那個視窗按允許。</li>
     <li>成功後自動記住連結並關閉視窗。下次上傳會更新同一個網頁。</li>
   </ol>
-  <p>新網頁一開始只有自己看得到。要給別人看，到 claude.ai 打開那個網頁，自己設定分享。</p>
+  <p><b>誰可以看</b>要另外設定：新網頁一開始只有自己看得到，上傳工具改不了分享設定，只能自己到 claude.ai 上改。改成公開之後，每次上傳新版本，所有拿到連結的人都會看到。</p>
   <p>有一項沒辦法事先檢查：這個帳號能不能使用 claude.ai 的發佈功能。要到上傳時才知道，不行的話那個視窗會說明原因。</p>
   <details><summary>看這次會交給 Claude 的步驟</summary><div class="cmd"><pre id="prompt"></pre></div></details>
 
@@ -104,7 +119,7 @@
 
   <h2>踩過的坑</h2>
   <ul>
-    <li><b>背景執行不能發佈</b>：用 <code>claude -p</code> 沒有人可以按允許。只拿它來查線上版本。</li>
+    <li><b>背景執行不能發佈</b>：用 <code>claude -p</code> 沒有人可以按允許。2026-12-15 再測，從一般程式呼叫時連查詢線上版本的工具都拿不到，所以查詢也改成開視窗。</li>
     <li><b>檔案要讓 Claude 讀得完</b>：壓縮檔、base64、一行好幾萬字的檔案，可能會被拒絕發佈。</li>
     <li><b>先查版本再更新</b>：更新時要附上目前的線上版本（<code>base_version</code>）。線上已被改過就會擋下來，要先合併。</li>
     <li><b>成功與否看線上</b>：用 <code>list_files</code> 比對線上和本機檔案的 SHA-256，比看視窗說「完成」可靠。</li>
@@ -128,12 +143,39 @@
   }
 </script>
 <script type="module">
-import { helloCheck, helloJob, helloStartUpload, helloForget, openUrl } from "../api.js";
+import { helloCheck, helloJob, helloStartUpload, helloForget, helloVisibility, openUrl } from "../api.js";
 import { askConfirm } from "../dialog.js";
 const $ = (id) => document.getElementById(id);
-let timer = 0, onlineUrl = "";
+let timer = 0, onlineUrl = "", nowRead = "", uploading = false;
+const READ = { owner: "🔒 只有自己", users: "👥 指定的人", org: "🏢 組織內的人", public: "🌍 所有人" };
+const want = () => document.querySelector("input[name=who]:checked").value;
+try { if (localStorage.getItem("hello.who") === "public") document.querySelector("input[value=public]").checked = true; } catch (e) { /* 無痕模式 */ }
+// 分享設定只能在 claude.ai 上手動改: 想要的跟線上不同時，帶使用者去設定
+function showWho() {
+  $("nowRead").textContent = onlineUrl ? "目前線上：" + (READ[nowRead] || "還不知道") : "";
+  $("btnRead").hidden = !onlineUrl;
+  const pub = want() === "public";
+  $("whoHelp").hidden = nowRead === want() || (!onlineUrl && !pub);
+  $("btnShare").hidden = !onlineUrl;
+  $("whoText").textContent = !onlineUrl ? "新網頁一開始只有自己看得到。上傳成功後會打開網頁，讓你手動開放。"
+    : `這一步要自己做：打開網頁，在分享設定改成${pub ? "任何人都能看" : "只有自己"}，再回來按「查詢線上狀態」確認。`;
+}
+document.querySelectorAll("input[name=who]").forEach((r) => { r.onchange = () => {
+  try { localStorage.setItem("hello.who", want()); } catch (e) { /* 無痕模式 */ }
+  showWho();
+}; });
+$("btnRead").onclick = async () => {
+  const b = $("btnRead");
+  b.disabled = true; b.textContent = "查詢中（會開一個最小化視窗）…";
+  let err = "";
+  try { await helloVisibility(); } catch (e) { err = "查詢失敗：" + e.message; }
+  b.disabled = false; b.textContent = "查詢線上狀態";
+  await check();
+  if (err) $("msg").textContent = err;  // check() 會重寫訊息，最後才顯示
+};
 const openIt = (url) => openUrl(url).catch((e) => { $("msg").textContent = "開啟失敗：" + e.message; });
 $("btnOnline").onclick = () => openIt(onlineUrl);
+$("btnShare").onclick = () => openIt(onlineUrl);
 $("btnLocal").onclick = () => openIt(new URL("site/index.html", location.href).href);
 
 function showJob(j) {
@@ -158,7 +200,8 @@ async function check() {
     if (i.fix) { const f = document.createElement("span"); f.className = "fix"; f.textContent = "→ " + i.fix; li.append(f); }
     return li;
   }));
-  onlineUrl = c.url;
+  onlineUrl = c.url; nowRead = c.read || "";
+  showWho();
   $("btnOnline").disabled = !c.url;
   $("btnOnline").title = c.url || "還沒上傳，上傳成功後才能開";
   $("link").replaceChildren();
@@ -174,7 +217,7 @@ async function check() {
     $("link").append("已上傳：", a, b);
   }
   $("prompt").textContent = c.prompt;
-  $("btnUp").textContent = !c.ready ? "條件還沒準備好" : !c.changed ? "內容沒變，不用上傳" : c.url ? "上傳新版本" : "上傳到 claude.ai";
+  $("btnUp").textContent = !c.ready ? "條件還沒準備好" : !c.changed ? "內容沒變，不用上傳" : c.url ? (nowRead === "public" ? "上傳新版本（所有人都看得到）" : "上傳新版本") : "上傳到 claude.ai";
   $("btnUp").disabled = !c.ready || !c.changed;
   $("btnCheck").disabled = false;
   showJob(c.job);
@@ -186,7 +229,12 @@ function watch() {
     try {
       const j = await helloJob();
       showJob(j);
-      if (!j.running) { check(); return; }
+      if (!j.running) {
+        await check();
+        if (uploading && j.ok && want() === "public" && nowRead !== "public") openIt(onlineUrl);  // 選了公開: 帶去設定分享
+        uploading = false;
+        return;
+      }
     } catch (e) { /* 服務重啟中，等下一次 */ }
     watch();
   }, 1000);
@@ -195,6 +243,7 @@ $("btnCheck").onclick = check;
 $("btnUp").onclick = async () => {
   $("btnUp").disabled = true; $("btnUp").textContent = "檢查中…";
   try { await helloStartUpload(); } catch (e) { await check(); $("msg").textContent = e.message; return; }
+  uploading = true;
   showJob({ running: true, msg: "已開啟 Claude Code 視窗…" });
   watch();
 };

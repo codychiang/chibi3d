@@ -2537,6 +2537,17 @@ def hello_start_upload() -> None:
 
 
 @app.expose
+def hello_visibility() -> str:
+    """查線上的 Hello 網頁現在誰看得到 (開最小化的 Claude Code 視窗查, 約 10~30 秒) => "owner" / "users" / "org" / "public" """
+    if hello_upload._job["running"]:
+        raise RpcError("正在上傳，等它結束再查")
+    try:
+        return hello_upload.online_read(HELLO_DIR)
+    except (ValueError, OSError) as e:
+        raise RpcError(str(e)) from None
+
+
+@app.expose
 def hello_forget() -> None:
     """忘記記住的 Hello 網頁連結 (線上的網頁不會刪), 下次上傳會建立新的"""
     if hello_upload._job["running"]:
