@@ -815,7 +815,9 @@ document.addEventListener("keydown", (e) => {
 });
 $("chkFavOnly").onchange = () => renderWorks();
 $("txtFind").oninput = () => renderWorks();
+$("btnPickClear").onclick = () => { picked.clear(); lastPick = null; renderWorks(); };
 $("btnBatchUnconverted").onclick = () => {
+  if (picked.size) { convertPicked(); return; }
   const favOnly = $("chkFavOnly").checked;
   const pInfo = (S && S.presets3d || []).find((x) => x.key === preset3d);
   const pLabel = pInfo ? pInfo.name : preset3d;
@@ -1312,6 +1314,68 @@ function pickWork(w) {
   renderWorks();
 }
 
+// ---- 多選轉 3D: 勾選框 / Ctrl＋點 = 勾一個，Shift＋點 = 從上次勾的連續勾到這張。轉換中也能再勾別的排進佇列
+const picked = new Set();
+let lastPick = null, pickSending = false;
+const canPick = (w) => !!(w.images && w.images.length) && w.status !== "running" && w.status !== "queued";
+
+function togglePick(w, range) {
+  const a = range ? shownWorks.findIndex((x) => x.id === lastPick) : -1;
+  if (a >= 0) {
+    const b = shownWorks.findIndex((x) => x.id === w.id);
+    for (const x of shownWorks.slice(Math.min(a, b), Math.max(a, b) + 1)) if (canPick(x)) picked.add(x.id);
+  } else if (!canPick(w)) {
+    toast(w.images && w.images.length ? "這個作品已經在佇列裡" : "這個作品還沒有圖片，不能轉 3D");
+    return;
+  } else if (!picked.delete(w.id)) picked.add(w.id);
+  lastPick = w.id;
+  renderWorks();
+}
+
+async function convertPicked() {
+  if (pickSending) return;
+  const preset = preset3d, pInfo = (S.presets3d || []).find((x) => x.key === preset);
+  const pLabel = pInfo ? pInfo.name : preset;
+  let todo = (S.works || []).filter((w) => picked.has(w.id) && canPick(w));
+  pickSending = true;  // 擋連按
+  renderWorks();
+  try {
+    const done = todo.filter((w) => w.result);
+    if (done.length) {
+      const edited = done.filter((w) => w.edited3d).length, fresh = todo.length - done.length;
+      const v = await askChoice(`選取的 ${todo.length} 個作品中，有 ${done.length} 個已經有 3D 模型，要重新轉換嗎？\n引擎：${pLabel}`
+        + (edited ? `\n⚠ 其中 ${edited} 個有換色 / 塗色，用同一種引擎重轉會被新的結果蓋掉。` : ""), [
+        { label: "取消", value: null },
+        { label: `全部轉（${todo.length} 個）`, value: "all", kind: fresh ? "" : "primary" },
+        ...(fresh ? [{ label: `只轉還沒轉的（${fresh} 個）`, value: "new", kind: "primary", focus: true }] : []),
+      ]);
+      if (!v) return;
+      if (v === "new") todo = todo.filter((w) => !w.result);
+    }
+    if (isCloud3dPreset(preset)) {
+      const st = await checkTrellisStatus();
+      if (!st.ok) { toast(`TRELLIS 雲端目前無法使用：${st.msg}${st.fix ? `（${st.fix}）` : ""}`, 6000); return; }
+    }
+    let ok = 0, fail = 0, why = "";
+    for (const w of todo) {  // 照清單由上往下排
+      try {
+        if (w.chosen == null || !w.images[w.chosen]) await chooseImage(w.id, 0);
+        await makeModel(w.id, false, preset);
+        ok++;
+        picked.delete(w.id);
+      } catch (e) { fail++; why = e.message || String(e); }
+    }
+    if (!fail) picked.clear();
+    toast((ok ? `📦 已排入 ${ok} 個作品（${pLabel}）` : "") + (fail ? `${ok ? "；" : ""}⚠ ${fail} 個沒排入：${why}` : ""), fail ? 6000 : 3500);
+  } catch (e) {
+    toast(e.message || String(e), 5000);
+  } finally {
+    pickSending = false;
+    renderWorks();
+    poll();
+  }
+}
+
 // ↑ / ↓ 切換作品。打字、調選單、開著對話框、3D 編輯中不搶按鍵；
 // 混色檢視裡要先點過作品清單才算，免得塗到一半誤按就換掉作品
 let lastDownInList = false, keyPickTimer = 0;
@@ -1352,11 +1416,26 @@ function renderWorks() {
   const bar = $("batch3dBar"), btnB = $("btnBatchUnconverted"), noteB = $("batch3dNote");
   const pInfo = (S.presets3d || []).find((x) => x.key === preset3d);
   const pShort = pInfo ? pInfo.name.replace(/（.*）/, "") : preset3d;
-  if (unconv.length > 0 || active3d.length > 0) {
+  const eng = `${isCloud3dPreset() ? "☁ 雲端" : "💻 本機"} ${pShort}`;
+  const pickable = new Set((S.works || []).filter(canPick).map((w) => w.id));
+  if (!pickSending) for (const id of picked) if (!pickable.has(id)) picked.delete(id);  // 已移除或已排入的不再算
+  $("btnPickClear").classList.toggle("hidden", !picked.size || pickSending);
+  if (pickSending) {
+    bar.classList.remove("hidden");
+    btnB.disabled = true;
+    btnB.textContent = "⏳ 正在排入選取的作品…";
+  } else if (picked.size) {
+    bar.classList.remove("hidden");
+    btnB.disabled = !(S.env && S.env.ok);
+    btnB.textContent = `🧊 轉換選取的 ${picked.size} 個（${eng}）`;
+    const away = [...picked].filter((id) => !list.some((w) => w.id === id)).length;
+    noteB.textContent = (active3d.length ? `佇列還有 ${active3d.length} 個，選取的會接在後面` : "Ctrl＋點加選，Shift＋點連續選")
+      + (away ? ` · 有 ${away} 個不在目前的篩選結果裡` : "");
+  } else if (unconv.length > 0 || active3d.length > 0) {
     bar.classList.remove("hidden");
     if (unconv.length > 0) {
       btnB.disabled = !(S.env && S.env.ok);
-      btnB.textContent = `🧊 一次轉換未轉列表圖（共 ${unconv.length} 個 · ${isCloud3dPreset() ? "☁ 雲端" : "💻 本機"} ${pShort}）`;
+      btnB.textContent = `🧊 一次轉換未轉列表圖（共 ${unconv.length} 個 · ${eng}）`;
     } else {
       btnB.disabled = true;
       btnB.textContent = `⏳ 列表佇列轉換中（剩餘 ${active3d.length} 個）`;
@@ -1371,13 +1450,14 @@ function renderWorks() {
   if (!selId && list.length) selId = list[0].id;
   if (selId && !(S.works || []).some((w) => w.id === selId)) selId = list[0] ? list[0].id : null;
 
-  if (!changed("works", list.map((w) => [w.id, w.desc, w.status, w.progress, w.msg, w.fav, w.images[0], !!w.result, w.chosen, (w.src2d || []).join(), w.src3d, (w.lanes3d || []).join(), w.mixes_n]), selId)) return;
+  if (!changed("works", list.map((w) => [w.id, w.desc, w.status, w.progress, w.msg, w.fav, w.images[0], !!w.result, w.chosen, (w.src2d || []).join(), w.src3d, (w.lanes3d || []).join(), w.mixes_n]), selId, [...picked])) return;
 
   const box = $("works");
   box.innerHTML = "";
+  box.classList.toggle("picking", picked.size > 0);
   for (const w of list) {
     const div = document.createElement("div");
-    div.className = "work" + (w.id === selId ? " sel" : "");
+    div.className = "work" + (w.id === selId ? " sel" : "") + (picked.has(w.id) ? " picked" : "");
     const thumbImg = w.images && w.images.length
       ? `<img src="${fileUrl(w.images[w.chosen ?? 0] || w.images[0])}" alt="">`
       : `<div class="ph">✨</div>`;
@@ -1391,7 +1471,7 @@ function renderWorks() {
       badges.push(`<span class="src-badge ${lanes.length === 1 ? lanes[0] : ""}" title="3D 模型：${lanes.map((l) => SRC_TIP[l] || l).join(" ＋ ")}`
         + `${both ? `（目前檢視：${SRC_TIP[w.src3d] || ""}）` : ""}">🧊${lanes.map((l) => SRC_ICON[l] || "").join("")}</span>`);
     }
-    const thumb = `<div class="thumb">${thumbImg}</div>`;
+    const thumb = `<div class="thumb">${thumbImg}${canPick(w) ? `<span class="pick" title="勾選後一起轉 3D（Ctrl＋點也可以，Shift＋點連續選）">${picked.has(w.id) ? "✓" : ""}</span>` : ""}</div>`;
     const stClass = w.status === "running" ? "running" : w.status === "error" && !w.result ? "error" : w.result ? "done" : "";
     const stText = w.status === "running" ? `${w.phase} · ${w.progress}%`
       : w.status === "queued" ? w.msg
@@ -1405,7 +1485,12 @@ function renderWorks() {
       + `</div><div class="side">${badges.length ? `<div class="src-badges">${badges.join("")}</div>` : ""}`
       + `<button class="link open-dir" title="在檔案總管開啟這個作品的資料夾">📂</button></div>`
       + `<button class="link x" title="移除作品">✕</button>`;
+    div.onmousedown = (e) => { if (e.shiftKey) e.preventDefault(); };  // Shift＋點不要反白文字
     div.onclick = (e) => {
+      if (e.target.closest(".pick") || ((e.ctrlKey || e.metaKey || e.shiftKey) && !e.target.closest("button"))) {
+        togglePick(w, e.shiftKey);
+        return;
+      }
       if (e.target.closest(".open-dir")) {
         e.stopPropagation();
         openFolder(w.dir);

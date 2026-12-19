@@ -188,6 +188,12 @@
   .work:hover .open-dir, .work.sel .open-dir { opacity: 1; }
   .work .thumb { position: relative; flex: none; width: 52px; height: 52px; }
   .work .thumb img, .work .thumb .ph { width: 52px; height: 52px; }
+  /* 多選轉 3D 的勾選框: 滑過才出現，有勾任何一個就全部顯示 */
+  .work .pick { position: absolute; left: -4px; top: -4px; width: 20px; height: 20px; box-sizing: border-box; border-radius: 6px; border: 2px solid #fff;
+    background: rgba(15, 23, 42, .75); box-shadow: 0 1px 4px #000a; color: #fff; font-size: 13px; font-weight: 700; line-height: 16px; text-align: center; opacity: 0; }
+  .work:hover .pick, .works.picking .pick { opacity: 1; }
+  .work.picked .pick { background: var(--pink); }
+  .work.picked { background: var(--pink-bg); }
   .work .src-badges { display: flex; gap: 3px; }
   .work .src-badge { min-width: 17px; height: 17px; padding: 0 2px; border-radius: 6px; font-size: 10.5px; line-height: 17px; text-align: center;
     background: #0f172a; border: 1px solid var(--line-2); box-shadow: 0 1px 3px #0008; }
@@ -273,6 +279,7 @@
     <div id="batch3dBar" class="batch-3d-bar hidden">
       <button type="button" id="btnBatchUnconverted" class="batch-3d-btn" title="把列表裡所有已有圖片但還沒轉成 3D 的作品一次排入佇列轉換（關閉視窗也會在背景繼續完成，下次開啟自動重連）"></button>
       <div id="batch3dNote" class="batch-3d-note"></div>
+      <button type="button" id="btnPickClear" class="link hidden">✕ 取消選取</button>
     </div>
     <div id="works" class="works"></div>
   </aside>
