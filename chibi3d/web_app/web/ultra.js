@@ -1447,6 +1447,13 @@ function renderWorks() {
     bar.classList.add("hidden");
   }
 
+  // 環境還沒就緒時按鈕是灰的: 寫出原因 (剛啟動要檢查套件，可能要一分多鐘)
+  if (!pickSending && (picked.size || unconv.length) && !(S.env && S.env.ok)) {
+    noteB.textContent = !S.env || S.env.busy || S.env.label === "尚未檢查"
+      ? "⏳ 剛啟動，正在檢查 3D 環境（約 1～2 分鐘），好了就能按；可以先勾選"
+      : `⚠ 3D 環境還不能用：${S.env.label || ""}`;
+  }
+
   if (!selId && list.length) selId = list[0].id;
   if (selId && !(S.works || []).some((w) => w.id === selId)) selId = list[0] ? list[0].id : null;
 
