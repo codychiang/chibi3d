@@ -1356,7 +1356,7 @@ function renderWorks() {
     bar.classList.remove("hidden");
     if (unconv.length > 0) {
       btnB.disabled = !(S.env && S.env.ok);
-      btnB.textContent = `🧊 一次轉換未轉列表圖（共 ${unconv.length} 個 · ${pShort}）`;
+      btnB.textContent = `🧊 一次轉換未轉列表圖（共 ${unconv.length} 個 · ${isCloud3dPreset() ? "☁ 雲端" : "💻 本機"} ${pShort}）`;
     } else {
       btnB.disabled = true;
       btnB.textContent = `⏳ 列表佇列轉換中（剩餘 ${active3d.length} 個）`;
