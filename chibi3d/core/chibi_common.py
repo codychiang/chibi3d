@@ -62,8 +62,8 @@ CFG_DIR = os.environ.get("CHIBI3D_HOME") or os.path.join(os.environ.get("APPDATA
 CFG_FILE = os.path.join(CFG_DIR, "config.json")
 LOCAL_DIR = (os.path.join(os.environ["CHIBI3D_HOME"], "local") if os.environ.get("CHIBI3D_HOME")
              else os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "chibi3d"))
-GEMINI_KEY_FILE = os.path.join(LOCAL_DIR, "gemini_key")
-META_KEY_FILE = os.path.join(LOCAL_DIR, "meta_key")  # Meta Model API 金鑰 (Muse Image 2 生圖; LLM_ 開頭, 本機存放, 不進日誌)  # Google AI Studio 金鑰 (本機存放, 不進日誌)
+GEMINI_KEY_FILE = os.path.join(LOCAL_DIR, "gemini_key")  # Google AI Studio 金鑰 (本機存放, 不進日誌)
+META_KEY_FILE = os.path.join(LOCAL_DIR, "meta_key")  # Meta Model API 金鑰 (Muse Image 2 生圖; LLM_ 開頭, 本機存放, 不進日誌)
 SERVER_FILE = os.path.join(LOCAL_DIR, "server.json")  # 目前執行中的後端服務網址與 PID (關視窗背景續跑、下次啟動自動重連用)
 DEFAULT_OUT = os.path.join(os.path.expanduser("~"), "Documents", "Chibi3D")
 
