@@ -6,7 +6,7 @@ import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 
 import {
   getState, saveSettings, randomCharacter, chooseImage, makeModel, convertUnconvertedWorks, addBase, stopAll,
-  toggleFavorite, removeWork, exportWork, openFolder, openUrl, setWindowVisible, onJobDone,
+  toggleFavorite, removeWork, exportWork, exportBlend, openBlend, chooseBlender, openFolder, openUrl, setWindowVisible, onJobDone,
   saveHfToken, saveGeminiKey, cloudGenerate, cloudGenerateBatch, convert2dImage, buildAntigravityPrompt, importInboxImage,
   checkTrellisStatus, getWorkDetails, cancelQueued, queueToFront, dismissError, setView3d, reconvertColors, recolor3d, revert3d, reoutput3d,
   mixerRecent, openMixerFile, clearMixerRecent,
@@ -805,7 +805,12 @@ document.addEventListener("fullscreenchange", () => {
   renderCenter();
 });
 $("btnOpenDir").onclick = () => { const w = curWork(); if (w) openFolder(w.dir); };
-$("btnExportZip").onclick = () => { const w = curWork(); if (w) act(exportWork(w.id), "已打包作品包 ZIP"); };
+// 作品包 ZIP 也含 Blender 專案: 還沒轉過的會先轉一份 (十幾秒), 先告訴使用者在等什麼
+function exportZip(w) {
+  if (S.blender && !w.blend) toast("正在打包作品包，順便轉成 Blender 專案（約十幾秒）…", 15000);
+  return act(exportWork(w.id), S.blender ? "已打包作品包 ZIP（含 Blender 專案）" : "已打包作品包 ZIP");
+}
+$("btnExportZip").onclick = () => { const w = curWork(); if (w) exportZip(w); };
 
 // 放大看原圖: 滾輪 / 兩指縮放、拖曳移動、雙擊放大還原；點背景關閉 (點圖不關，不然雙擊的第一下就關掉了)
 const lbZoom = attachZoom($("lightboxImg"), { wheelAlways: true });
@@ -947,7 +952,17 @@ function openWorkCtxMenu(e, w) {
     }
   }
   addItem("🎨 用混色調色盤開啟 3MF", () => openInMixer(w), { disabled: !w.result });
-  addItem("📦 匯出作品包 ZIP", () => act(exportWork(w.id), "已打包作品包 ZIP"), { disabled: !w.result });
+  addItem("📦 匯出作品包 ZIP（含 Blender 專案）", () => exportZip(w), { disabled: !w.result });
+  if (!S.blender) {  // 找不到 Blender: 讓使用者自己指定 blender.exe
+    addItem("🟠 轉成 Blender 專案（找不到 Blender，按這裡指定 blender.exe）",
+      () => act(chooseBlender(), (p) => p ? "已設定 Blender：" + p : "還是沒有指定 Blender"));
+  } else {
+    addItem(w.blending ? "🟠 正在轉成 Blender 專案…" : "🟠 轉成 Blender 專案並開啟", () => {
+      toast("正在轉成 Blender 專案（約十幾秒），好了會自動開啟 Blender…", 15000);
+      act(exportBlend(w.id), "已存成 Blender 專案，正在開啟 Blender");
+    }, { disabled: !w.result || !!w.blending });
+    if (w.blend) addItem("🟠 用 Blender 開啟上次的專案", () => act(openBlend(w.id), "正在開啟 Blender"));
+  }
   if (queued) addItem("⏸ 取消排隊（保留作品）", () => act(cancelQueued(w.id), "已取消排隊"));
   addSep();
   const qNote = queued ? "\n（還沒開始執行的排隊工作會一併取消）" : "";

@@ -45,9 +45,9 @@ from webrpc import RpcError  # noqa: E402
 
 NO_WINDOW = cc.NO_WINDOW
 WORK_KEYS = ("id", "name", "dir", "desc", "subject", "style", "created", "images", "chosen", "gen", "preset3d", "base", "fav",
-             "src3d", "runs", "view3d", "bases", "mixes", "edits3d")
+             "src3d", "runs", "view3d", "bases", "mixes", "edits3d", "blend")
 RUN_KIND_NAME = {"gen2d": "生圖", "prep": "整理概念圖", "3d": "轉 3D", "base": "底座 / 掛環", "import": "匯入圖片",
-                 "mix": "混色調色盤", "recolor": "3D 編輯（換色 / 塗色）"}
+                 "mix": "混色調色盤", "recolor": "3D 編輯（換色 / 塗色）", "blend": "轉成 Blender 專案"}
 WORK_DIR_RE = re.compile(r"^\d{8}-\d{6}_[a-z0-9_]+$")  # 本程式建立的作品資料夾 (刪除檔案前檢查)
 LOG_DIR = os.path.join(cc.LOCAL_DIR, "logs")  # 每天一個日誌檔, 留 14 天
 REPORT_DIR = os.path.join(cc.LOCAL_DIR, "reports")
@@ -120,6 +120,8 @@ class Studio:
         self.job = None  # None / "run" (本機 GPU 佇列在跑) / "install"
         self.proc = None
         self.current = None
+        self._blending = set()  # 正在轉成 Blender 專案的作品 id
+        self._blender_cache = None  # (時間, blender.exe 路徑): 介面每秒問狀態, 不要每次都掃資料夾
         self.queue = []  # 本機 GPU/3D 工作佇列: {"kind": "gen"/"3d"/"base", "wid", ...}
         self.worker = None
         # 獨立雲端精繪通道: 不佔本機顯示卡，轉 3D 時可同時在雲端畫新圖！畫完若勾了 then3d 再自動排入 3D 佇列
@@ -473,6 +475,8 @@ class Studio:
         img = self.chosen_image(w)
         files = [img, r.get("stl"), r.get("3mf"), r.get("3mf_raw"), os.path.join(w["dir"], "CREDITS.txt")]
         files += glob.glob(os.path.join(w["dir"], "*_prompt_*.json"))
+        if w.get("blend"):
+            files.append(w["blend"])
         if w.get("base"):
             files += [w["base"].get("stl"), w["base"].get("3mf")]
         mixes = [m for m in w.get("mixes") or [] if os.path.isfile(m.get("path", ""))]
@@ -1446,6 +1450,70 @@ class Studio:
             _dict_field(w, "bases")[w.get("view3d") or "local"] = r
         self.save()
 
+    def _blender_path(self):
+        c = self._blender_cache
+        if not c or time.time() - c[0] > 30:
+            c = self._blender_cache = (time.time(), cc.detect_blender(self.cfg))
+        return c[1]
+
+    def make_blend(self, w):
+        """把目前檢視中的 3D 結果存成 Blender 專案 (core/to_blend.py 在 Blender 裡跑, 十幾秒);
+        不進 3D 佇列 (不用等前面的轉換, 也不需要 venv), 一個作品同時只轉一次。回傳 .blend 路徑"""
+        blender = cc.detect_blender(self.cfg)
+        if not blender:
+            raise RpcError("找不到 Blender：請先安裝 Blender，或在設定裡指定 blender.exe 的位置")
+        img = self.image_3d(w)
+        if not img or not w.get("result"):
+            raise RpcError("要先轉成 3D 才能轉成 Blender 專案")
+        prev, key = progress_state.preview_dir(), progress_state.name_key(img)
+        npz = os.path.join(prev, f"{key}_mesh.npz")
+        if not os.path.isfile(npz):
+            raise RpcError("找不到這個模型的轉換快取，請先重新轉一次 3D")
+        with self.lock:
+            if w["id"] in self._blending:
+                raise RpcError("這個作品正在轉成 Blender 專案，等一下就好")
+            self._blending.add(w["id"])
+        try:
+            # 不覆蓋已經有的 .blend (使用者可能在 Blender 裡改過): 作品.blend、作品_2.blend …
+            out, n = os.path.join(w["dir"], f"{w['name']}.blend"), 2
+            while os.path.exists(out):
+                out, n = os.path.join(w["dir"], f"{w['name']}_{n}.blend"), n + 1
+            full = os.path.join(prev, f"{key}_full.glb")
+            base = (w.get("base") or {}).get("glb_ams") or ""
+            cmd = [blender, "--background", "--factory-startup", "--python-exit-code", "1",
+                   "--python", cc.BLEND_WORKER, "--", "--npz", npz, "--out", out,
+                   "--name", w.get("desc") or w["name"]]
+            if os.path.isfile(full):
+                cmd += ["--full", full]
+            if os.path.isfile(base):
+                cmd += ["--base", base]
+            self.log(f"\n===== 轉成 Blender 專案：{os.path.basename(img)} =====")
+            self.log("> " + " ".join(f'"{c}"' if " " in c else c for c in cmd))
+            run = self._new_run("blend", "blender", "轉成 Blender 專案（Blender）", "local", blender=blender)
+            t0 = time.time()
+            try:
+                r = worker.run_worker(cmd, env=dict(os.environ, PYTHONIOENCODING="utf-8"),
+                                      on_step=lambda i, total, msg: self.log(f"[Blender {i}/{total}] {msg}"),
+                                      on_detail=lambda msg: self.log("  · " + msg), on_output=self.log)
+            except worker.WorkerError as e:
+                run.update(status="error", msg=e.last or str(e), t_start=t0, t_end=time.time(),
+                           sec=round(time.time() - t0, 1), steps=[])
+                self._add_run(w, run)
+                self.save()
+                self.log(f"!! 轉成 Blender 專案失敗：{e}")
+                raise RpcError(f"轉成 Blender 專案失敗：{e.why or e.last or e}")
+            if not (r and os.path.isfile(out)):
+                raise RpcError("Blender 沒有產生專案檔，按右下角「執行日誌」看詳細訊息")
+            run.update(status="done", msg="", t_start=t0, t_end=time.time(), sec=round(time.time() - t0, 1), steps=[])
+            self._add_run(w, run)
+            w["blend"] = out
+            self.log(f"已存成 Blender 專案：{out}")
+            self.save()
+            return out
+        finally:
+            with self.lock:
+                self._blending.discard(w["id"])
+
     # ---------- 給介面的狀態
     _sel = None  # 介面目前選中的作品 (只替它算列印估算)
 
@@ -1472,6 +1540,8 @@ class Studio:
                     "lanes3d": [k for k in ("local", "cloud") if k in (w.get("res_paths") or {})],
                     "colors3d": {k: v["colors"] for k, v in self.lane_info(w).items()},
                     "mixes_n": len(w.get("mixes") or []),
+                    "blend": w.get("blend") if os.path.isfile(w.get("blend") or "") else None,
+                    "blending": w["id"] in self._blending,
                     "edited3d": bool((w.get("edits3d") or {}).get(w.get("view3d") or "local")),
                     "phase": w.get("phase", ""), "progress": w.get("progress", 0), "msg": w.get("msg", ""),
                     "fix": w.get("fix", "") if w.get("status") == "error" else "",
@@ -1508,6 +1578,7 @@ class Studio:
                                "finished": self.batch_log[::-1]},
                 "local_phase": (self.work(self.current) or {}).get("phase", "") if self.current else "",
                 "cloud_job": self.cloud_job, "cloud_current": self.cloud_current, "cloud_queue": len(self.cloud_queue),
+                "blender": self._blender_path(),
                 "cloud_phase": (self.work(self.cloud_current) or {}).get("phase", "") if self.cloud_current else "",
                 "trellis_block": trellis_block(),
                 "hf_token_set": bool(venv) and os.path.isfile(hf_token_path(venv)),
@@ -2067,12 +2138,60 @@ def cancel_queued(work_id: str) -> None:
 
 @app.expose
 def export_work(work_id: str) -> str:
-    """匯出作品包 zip, 在檔案總管選取它並切換焦點; 回傳 zip 路徑"""
+    """匯出作品包 zip, 在檔案總管選取它並切換焦點; 回傳 zip 路徑。
+    還沒轉過 Blender 專案就先轉一份放進去 (找不到 Blender 或轉失敗: 照樣打包, 只是沒有 .blend)"""
+    w = _work(work_id)
+    if w.get("result") and not os.path.isfile(w.get("blend") or "") and cc.detect_blender(S.cfg):
+        try:
+            S.make_blend(w)
+        except RpcError as e:
+            S.log(f"作品包不含 Blender 專案：{e}")
     dst = S.export(work_id)
     if not dst:
         raise RpcError("這個作品還沒有 3D 模型")
     cc.open_folder_focused(dst, select_file=True)
     return dst
+
+
+def _open_blender(path):
+    blender = cc.detect_blender(S.cfg)
+    if not blender:
+        raise RpcError("找不到 Blender：請先安裝 Blender，或在設定裡指定 blender.exe 的位置")
+    subprocess.Popen([blender, path], cwd=os.path.dirname(path))
+
+
+@app.expose
+def export_blend(work_id: str) -> str:
+    """把作品存成 Blender 專案 (.blend, 分色 + 全彩兩個物件), 存好直接用 Blender 開啟; 回傳 .blend 路徑"""
+    w = _work(work_id)
+    out = S.make_blend(w)
+    _open_blender(out)
+    return out
+
+
+@app.expose
+def open_blend(work_id: str) -> str:
+    """用 Blender 開啟作品上次轉出的 .blend"""
+    w = _work(work_id)
+    p = w.get("blend") or ""
+    if not os.path.isfile(p):
+        raise RpcError("找不到上次轉出的 Blender 專案，請重新轉一次")
+    _open_blender(p)
+    return p
+
+
+@app.expose
+def choose_blender() -> str:
+    """選 blender.exe 的位置 (自動找不到時用); 取消 = 目前的設定不變, 回傳現在用的路徑"""
+    cur = cc.detect_blender(S.cfg) or ""
+    p = choose_file("選擇 blender.exe", [("Blender", "blender.exe")], os.path.dirname(cur))
+    if p:
+        if os.path.basename(p).lower() != "blender.exe":
+            raise RpcError("請選 blender.exe")
+        S.cfg["blender"] = os.path.abspath(p)
+        cc.save_cfg(S.cfg)
+        S._blender_cache = None
+    return cc.detect_blender(S.cfg) or ""
 
 
 @app.expose

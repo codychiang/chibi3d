@@ -31,6 +31,7 @@ GEN_WORKER = os.path.join(CORE_DIR, "chibi_gen.py")  # 文字 -> Q 版概念圖 
 CLOUD_GEN_WORKER = os.path.join(CORE_DIR, "cloud_gen.py")  # 雲端 Nano Banana / FLUX -> 超精緻 3D 渲染圖
 WORKER_3D = os.path.join(IMG_CORE, "img2print.py")  # 圖 -> 3D 列印模型 (venv, imgTo3d)
 BASE_WORKER = os.path.join(CORE_DIR, "addbase.py")  # 3D 後處理: 加底座 (venv)
+BLEND_WORKER = os.path.join(CORE_DIR, "to_blend.py")  # 3D 作品 -> Blender 專案 (在 Blender 裡執行, 不是 venv)
 PREP_WORKER = os.path.join(CORE_DIR, "prep3d.py")  # 轉 3D 前整理概念圖: 只留主角、置中 (venv)
 
 sys.path.insert(0, IMG_CORE)
@@ -221,6 +222,22 @@ def _save_json(path, data):
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=1)
     os.replace(tmp, path)
+
+
+def detect_blender(cfg=None):
+    """blender.exe 的位置: 設定裡指定的優先, 否則找 Program Files 裡版本最新的; 找不到回傳 None"""
+    import glob
+    p = (cfg or {}).get("blender") or ""
+    if p and os.path.isfile(p):
+        return p
+    found = []
+    for root in {os.environ.get("ProgramFiles", r"C:\Program Files"), os.environ.get("ProgramW6432", ""),
+                 os.path.join(os.environ.get("LOCALAPPDATA", ""), "Programs")}:
+        if root:
+            found += glob.glob(os.path.join(root, "Blender Foundation", "*", "blender.exe"))
+    found += [p for p in glob.glob(os.path.join(os.environ.get("ProgramFiles(x86)", ""), "Steam", "steamapps",
+                                                "common", "Blender", "blender.exe")) if os.environ.get("ProgramFiles(x86)")]
+    return max(found, key=lambda f: version_tuple(os.path.basename(os.path.dirname(f)))) if found else None
 
 
 def load_cfg():

@@ -63,6 +63,12 @@ export const queueToFront = (workId) => call("queue_to_front", { work_id: workId
 export const dismissError = (workId) => call("dismiss_error", { work_id: workId });
 /** 匯出作品包 zip → zip 路徑 (同時在檔案總管選取) */
 export const exportWork = (workId) => call("export_work", { work_id: workId });
+/** 存成 Blender 專案 (.blend) 並用 Blender 開啟 → .blend 路徑 (十幾秒) */
+export const exportBlend = (workId) => call("export_blend", { work_id: workId });
+/** 用 Blender 開啟上次轉出的 .blend */
+export const openBlend = (workId) => call("open_blend", { work_id: workId });
+/** 選 blender.exe 的位置 → 現在用的路徑 (取消 = 不變) */
+export const chooseBlender = () => call("choose_blender");
 /** 在檔案總管開啟檔案所在的資料夾 */
 export const openFolder = (path) => call("open_folder", { path });
 /** 用瀏覽器開網址 (只允許 http / https) */
