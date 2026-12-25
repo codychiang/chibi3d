@@ -46,6 +46,8 @@ OPTIONS = {
     "build": [("standard", "標準"), ("chubby", "圓胖"), ("slim", "瘦長"), ("tall", "高挑"), ("tiny", "迷你"),
               ("buff", "壯碩")],
     "head_shape": [("round", "圓頭"), ("egg", "蛋形頭"), ("wide", "寬扁頭")],
+    "base_shape": [("round", "圓形"), ("square", "方形"), ("heart", "愛心"), ("star", "星星")],
+    "base_text_mode": [("emboss", "浮雕（凸字）"), ("engrave", "凹刻")],
 }
 # 各身形可以戴的配件 (其他身形沒有手、沒有背)
 FORM_EXTRAS = {
@@ -300,6 +302,12 @@ KEYWORDS = [
     (("大頭",), "head", 1.1),
     (("小頭",), "head", 0.92),
     (("不要底座", "沒有底座", "無底座", "不用底座"), "base", False),
+    (("愛心底座", "心形底座", "愛心形底座"), "base_shape", "heart"),
+    (("星星底座", "星形底座", "星型底座"), "base_shape", "star"),
+    (("方形底座", "方底座", "正方形底座", "方型底座"), "base_shape", "square"),
+    (("圓形底座", "圓底座"), "base_shape", "round"),
+    (("鑰匙圈", "吊飾", "掛環", "鑰匙環"), "keyring", True),
+    (("磁鐵", "冰箱貼", "磁吸"), "magnet", True),
     (("底座", "有底座"), "base", True),
 ]
 # 帶顏色的部位: 顏色字緊接在這些字前面 (例如「金色頭髮」「藍眼睛」)
@@ -428,6 +436,18 @@ def _apply_preset(spec, fixed, preset, r):
         fixed.add(path)
 
 
+SHAPE_TYPES = {"sphere": "球", "box": "方塊", "cylinder": "圓柱", "cone": "圓錐", "capsule": "膠囊", "torus": "甜甜圈",
+               "star": "星星", "heart": "愛心", "hemisphere": "半球", "pyramid": "金字塔", "wedge": "三角柱", "diamond": "菱形",
+               "drop": "水滴", "moon": "月亮", "text": "文字", "cloud": "雲朵", "flower": "花", "bone": "骨頭", "bow": "蝴蝶結"}
+
+
+def base_text_from(text):
+    """描述裡的底座刻字: 「刻上小美」「底座寫 Happy」「刻字：生日快樂」「刻著『小咪』」 -> 文字 (沒有就空字串)"""
+    import re
+    m = re.search(r"(?:刻字|刻上|刻著|刻|寫上|寫著|印上|印著)[：:\s]*[「『\"“']?([^」』\"”'，,。；;\n]{1,12})", text or "")
+    return m.group(1).strip() if m else ""
+
+
 def normalize(spec, seed=None, sparse=None):
     """補齊缺少的欄位 (用 seed 隨機), 修正不合法的值。回傳新的 spec。"""
     spec = _deep_copy(spec or {})
@@ -466,6 +486,40 @@ def normalize(spec, seed=None, sparse=None):
     except (TypeError, ValueError):
         spec["head"] = 1.0
     spec["base"] = bool(spec.get("base", True))
+    # 底座加工: 形狀、刻字 (最多 12 個字)、磁鐵孔; 頭頂鑰匙圈掛環
+    if spec.get("base_shape") not in [k for k, _ in OPTIONS["base_shape"]]:
+        spec["base_shape"] = "round"
+    if spec.get("base_text_mode") not in ("emboss", "engrave"):
+        spec["base_text_mode"] = "emboss"
+    spec["base_text"] = str(spec.get("base_text") or "").replace("\n", " ").strip()[:12]
+    spec["magnet"] = bool(spec.get("magnet", False))
+    # 造型編輯: 部位大小 (0.5~1.8 倍) 與自己加的形狀 (最多 40 個)
+    tw = {}
+    for k, v in (spec.get("tweak") or {}).items():
+        if k in ("ears", "tail", "horn", "hat", "hold", "extras"):
+            try:
+                tw[k] = round(max(0.5, min(1.8, float(v))), 3)
+            except (TypeError, ValueError):
+                pass
+    spec["tweak"] = tw
+    shapes = []
+    for sh in (spec.get("shapes") or [])[:40]:
+        try:
+            if sh.get("type") not in SHAPE_TYPES:
+                continue
+            pos = [max(-3.0, min(3.0, float(x))) for x in sh["pos"]][:3]
+            st = [max(0.2, min(5.0, float(x))) for x in (sh.get("stretch") or (1, 1, 1))][:3]
+            rot = [max(-360.0, min(360.0, float(x))) for x in (sh.get("rot") or (0, 0, 0))][:3]
+            if len(pos) != 3 or len(st) != 3 or len(rot) != 3:
+                continue
+            shapes.append({"type": sh["type"], "text": str(sh.get("text") or "Hi")[:12] if sh["type"] == "text" else "",
+                           "pos": pos, "size": max(0.01, min(1.0, float(sh.get("size", 0.08)))),
+                           "stretch": st, "rot": rot, "color": sh.get("color") if hex_ok(sh.get("color")) else "#F48FB1",
+                           "op": "cut" if sh.get("op") == "cut" else "add", "blend": bool(sh.get("blend"))})
+        except (TypeError, ValueError, KeyError):
+            continue
+    spec["shapes"] = shapes
+    spec["keyring"] = bool(spec.get("keyring", False))
     spec["belly"] = bool(spec.get("belly", False))
     spec["shell"] = bool(spec.get("shell", False))
     # 身形的限制: 人一定站著; 沒有手的身形不拿東西、不擺姿勢、不穿衣服
@@ -542,8 +596,17 @@ def parse_detail(text):
        found     辨識到的詞 (給介面顯示)"""
     t = (text or "").replace("Ｑ", "Q")
     t = re.sub(r"[Qq]\s*版(的)?", "  ", t)
+    engraved = base_text_from(t)  # 底座刻字: 先抽出來並遮掉, 免得「刻上小貓」被當成貓
+    if engraved:
+        m = re.search(r"(?:刻字|刻上|刻著|刻|寫上|寫著|印上|印著)[：:\s]*[「『\"“']?" + re.escape(engraved) + r"[」』\"”']?", t)
+        if m:
+            t = t[:m.start()] + " " * (m.end() - m.start()) + t[m.end():]
     buf = list(t)
     explicit, found, extras, colors = {}, [], [], {}
+    if engraved:
+        explicit["base_text"] = engraved
+        explicit["base"] = True
+        found.append(f"刻字「{engraved}」")
     subj, subj_color = None, None
     all_subj = []
 
@@ -777,6 +840,14 @@ def describe(spec):
                       "sparkle": "眼睛亮晶晶"}[ex])
     if form == "biped":
         parts.append(LABEL["pose"][s["pose"]])
+    if s.get("base") and s.get("base_shape", "round") != "round":
+        parts.append(f"{LABEL['base_shape'][s['base_shape']]}底座")
+    if s.get("base") and s.get("base_text"):
+        parts.append(f"底座{'凹刻' if s.get('base_text_mode') == 'engrave' else '浮雕'}「{s['base_text']}」")
+    if s.get("keyring"):
+        parts.append("鑰匙圈掛環")
+    if s.get("base") and s.get("magnet"):
+        parts.append("底座有磁鐵孔")
     return "，".join(parts)
 
 

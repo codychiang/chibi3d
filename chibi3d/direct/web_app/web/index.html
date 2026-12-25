@@ -22,13 +22,20 @@
         <div class="brand-sub">一句話，直接捏出 3D 公仔</div>
       </div>
     </div>
-    <div class="section-head"><span>作品 <b id="workCount">0</b></span></div>
+    <div class="section-head"><span>作品 <b id="workCount">0</b></span>
+      <label class="chk"><input type="checkbox" id="favOnly"> 只看收藏 ★</label></div>
+    <div class="list-tools">
+      <input id="find" type="search" placeholder="🔍 搜尋作品（Ctrl+F）">
+      <select id="sortBy" title="排序"><option value="new">最新</option><option value="old">最舊</option><option value="name">名稱</option><option value="fav">收藏優先</option></select>
+    </div>
     <div id="works" class="works"></div>
   </aside>
 
   <!-- ============ 中間: 3D 預覽 ============ -->
   <main class="center">
     <div class="toolbar">
+      <button class="btn btn-primary" id="btnEdit" title="造型編輯：調整耳朵、尾巴、帽子…的大小，在模型上加形狀或挖洞（E）">✏ 造型編輯</button>
+      <button class="btn btn-primary" id="btnSculptMode" title="自由捏塑：像 Nomad 一樣用筆刷直接在模型上拉高、抹平、抓取、膨脹、塗色（S）">🖐 自由捏塑</button>
       <div class="seg small" id="segView">
         <button data-v="full" class="on">全彩</button>
         <button data-v="ams">分色（印材）</button>
@@ -44,6 +51,12 @@
         <button data-c="back">背面</button>
       </div>
       <div class="grow"></div>
+      <div class="seg small" id="segTools">
+        <button data-t="spin" title="自動旋轉">⟳</button>
+        <button data-t="dims" title="顯示尺寸">📏</button>
+        <button data-t="bg" title="背景：深色／淺灰／白">🌗</button>
+        <button data-t="shot" title="截圖：存進作品資料夾，也複製到剪貼簿（Ctrl+Shift+S）">📷</button>
+      </div>
       <span class="chip" id="bedChip"></span>
     </div>
     <div id="viewer" class="viewer">
@@ -52,6 +65,10 @@
         <div class="empty-title">還沒有作品</div>
         <div class="empty-sub">在右邊用一句話描述你的公仔，按「✨ 生成」</div>
       </div>
+      <div id="dims" class="dims hidden"></div>
+      <div id="editPanel" class="edit-panel hidden"></div>
+      <div id="sculptPanel" class="edit-panel hidden"></div>
+      <div id="placeHint" class="place-hint hidden"></div>
       <div id="progress" class="progress hidden">
         <div class="pg-msg" id="pgMsg"></div>
         <div class="bar"><div id="pgBar"></div></div>
@@ -67,6 +84,7 @@
         <span id="resInfo" class="muted"></span>
         <button class="btn btn-ghost" id="btnOpenDir">開啟資料夾</button>
         <button class="btn btn-ghost" id="btnLoadSpec">載入這個規格</button>
+        <button class="btn btn-ghost" id="btnMore" title="更多：匯出、健檢、Blender…（作品上按右鍵也可以）">⋯ 更多</button>
       </div>
     </div>
   </main>
@@ -77,10 +95,16 @@
       <div class="card">
         <div class="card-title">描述你的公仔 <span class="muted" id="llmState"></span></div>
         <textarea id="desc" rows="3" placeholder="用一句話描述就好，例如：一個愛睡覺的小女巫，抱著她的黑貓；穿雨衣撐傘的柴犬"></textarea>
+        <div class="samples" id="samples"></div>
+        <select id="history" class="history" title="最近輸入過的描述"><option value="">🕘 最近輸入過的描述…</option></select>
         <button class="btn btn-go btn-block" id="btnGenerate">✨ 生成</button>
         <div class="row">
           <button class="btn btn-ghost grow" id="btnParse">只理解描述</button>
           <button class="btn btn-ghost grow" id="btnRandom">🎲 隨機角色</button>
+        </div>
+        <div class="row">
+          <button class="btn btn-ghost grow" id="btnBatchRandom" title="一次隨機捏好幾個不同的角色，排進佇列依序做">🎲 一次隨機 <input type="number" id="batchN" class="num mini" value="4" min="2" max="20"> 個</button>
+          <button class="btn btn-ghost grow" id="btnVariants" title="用目前的規格做 4 個變化版：換配色、表情、姿勢">🔀 做 4 個變化版</button>
         </div>
         <div id="found" class="found"></div>
         <div class="hint" id="understood"></div>
@@ -88,6 +112,13 @@
 
       <details class="card" id="advCard">
         <summary class="card-title">進階調整（角色規格） <span class="muted" id="specDesc"></span></summary>
+        <div class="row spec-tools">
+          <button class="link" id="btnUndo" title="復原（Ctrl+Z）">↶ 復原</button>
+          <button class="link" id="btnRedo" title="重做（Ctrl+Y）">↷ 重做</button>
+          <button class="link" id="btnResetSpec" title="回到剛剛理解描述／隨機時的規格">⟲ 還原</button>
+          <div class="grow"></div>
+          <button class="link" id="btnPresets" title="我的範本：把喜歡的角色規格存起來，之後一鍵帶入">⭐ 我的範本</button>
+        </div>
         <div id="specForm"></div>
         <div class="row small-row">
           <span class="muted">隨機種子</span>
@@ -99,6 +130,12 @@
       <div class="card">
         <div class="card-title">輸出</div>
         <div class="field"><label>高度</label><div class="ctl"><input type="range" id="height" min="30" max="200" step="5"><span id="heightV" class="val"></span></div></div>
+        <div class="field"><label></label><div class="ctl"><div class="seg small" id="sizePresets">
+          <button data-h="45" data-k="1" title="45 mm，加頭頂掛環">🔑 鑰匙圈</button>
+          <button data-h="80" title="80 mm">🧸 桌上擺飾</button>
+          <button data-h="120" title="120 mm">🎁 送禮</button>
+          <button data-h="160" title="160 mm，細節最清楚，印比較久">🏆 大型</button>
+        </div></div></div>
         <div class="field"><label>印材顏色數</label><div class="ctl"><input type="range" id="colors" min="1" max="16" step="1"><span id="colorsV" class="val"></span></div></div>
         <div class="field"><label>細緻度</label><div class="ctl"><div class="seg small" id="segQuality"></div></div></div>
         <div class="field"><label>可拆件</label><div class="ctl"><div class="multi" id="splitBox"></div></div></div>
@@ -120,12 +157,18 @@
     <button class="link" id="btnInstall">建立 / 修復</button>
     <button class="link" id="btnVenv">選擇 venv</button>
     <div class="grow"></div>
+    <span id="queueInfo" class="muted"></span>
+    <button class="link hidden" id="btnCancelQueue">取消排隊</button>
+    <button class="link" id="btnSound" title="音效">🔊</button>
+    <button class="link" id="btnKeys" title="快捷鍵一覽（?）">⌨</button>
+    <button class="link" id="btnHelp" title="使用說明（F1）">❓ 說明</button>
     <button class="link" id="btnLog">執行日誌</button>
   </footer>
 </div>
 
 <div id="logPanel" class="log-panel hidden"><pre id="log"></pre></div>
 <div id="toast" class="toast hidden"></div>
+<div id="ctxMenu" class="ctx-menu hidden"></div>
 <datalist id="palette"></datalist>
 <script type="module" src="app.js"></script>
 </body>

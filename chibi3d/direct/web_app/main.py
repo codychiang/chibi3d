@@ -7,6 +7,8 @@ Chibi3D Direct — 不經過 2D 圖, 用程式直接捏出 Q 版 3D 公仔 (可�
   - 介面: web/ (HTML + CSS + JS, 3D 預覽用 Three.js), 用 Edge 的 App 模式開成獨立視窗。
   - 捏塑程式 ../core/sculpt.py 在 venv 裡執行 (stdout 逐行回報進度), 只用 CPU, 幾秒到十幾秒。
 """
+import base64
+import glob
 import json
 import mimetypes
 import os
@@ -17,6 +19,7 @@ import tempfile
 import threading
 import time
 import uuid
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
@@ -26,9 +29,53 @@ CORE_DIR = os.path.normpath(os.path.join(HERE, "..", "core"))
 sys.path.insert(0, CORE_DIR)
 import direct_common as dc  # noqa: E402
 import spec as SP  # noqa: E402
+CHIBI_CORE = os.path.normpath(os.path.join(HERE, "..", "..", "core"))  # Chibi3D Studio 主程式的 core (Blender、健檢共用)
+sys.path.insert(0, CHIBI_CORE)
+import chibi_common as cc  # noqa: E402  只用 detect_blender (和主程式共用 blender.exe 設定)
 
 NO_WINDOW = dc.NO_WINDOW
-WORK_KEYS = ("id", "name", "dir", "desc", "spec", "created", "result")
+WORK_KEYS = ("id", "name", "dir", "desc", "spec", "created", "result", "fav", "title", "blender_files", "check")
+TO_BLEND = os.path.join(CHIBI_CORE, "to_blend.py")
+APPLY_SCULPT = os.path.join(HERE, "..", "core", "apply_sculpt.py")
+PRINTCHECK = os.path.join(CHIBI_CORE, "printcheck.py")
+BLENDER_TASKS = {"blend": ("轉成 Blender 專案", "--out"), "render": ("拍 3D 模型照", "--render"),
+                 "video": ("拍 3D 模型 360° 影片", "--video"), "share": ("做 3D 分享網頁", "--share"),
+                 "export": ("匯出模型", "--export")}
+EXPORT_FMTS = ("usdz", "glb", "fbx", "obj")
+SAMPLES = ["一個愛睡覺的小女巫，抱著她的黑貓", "穿雨衣撐傘的柴犬", "戴皇冠的小公主，穿粉紅色圓點洋裝",
+           "拿著魚的胖橘貓", "太空人小男孩，比耶", "坐著的熊貓，戴紅色圍巾", "藍色的小恐龍，背著書包",
+           "穿和服的狐狸妹妹", "戴廚師帽拿湯匙的小熊", "粉紅色的獨角獸小馬"]
+
+
+def make_variant(base, i):
+    """同一個角色的變化版: 換衣服配色、表情、姿勢 (角色、身形、帽子、道具不變), 每個都不一樣"""
+    import random
+    rnd = random.Random((int(base.get("seed") or 1) * 7919 + i * 104729 + 13) % 999983)
+    sp = json.loads(json.dumps(base))
+    sp["seed"] = rnd.randint(1, 999999)
+    cols = [h for _, h in SP.COLORS]
+    o = sp.setdefault("outfit", {})
+    if o.get("type") not in (None, "none"):
+        o["color"] = rnd.choice([c for c in cols if c.lower() != str(o.get("color", "")).lower()] or cols)
+        o["accent"] = rnd.choice([c for c in cols if c != o["color"]] or cols)
+    if (sp.get("hat") or {}).get("type") not in (None, "none"):
+        sp["hat"]["color"] = rnd.choice(cols)
+    f = sp.setdefault("face", {})
+    eyes = [k for k, _ in SP.OPTIONS.get("face.eyes", []) if k not in ("cry", "angry")]
+    mouths = [k for k, _ in SP.OPTIONS.get("face.mouth", [])]
+    f["eyes"] = rnd.choice([e for e in eyes if e != f.get("eyes")] or eyes)
+    f["mouth"] = rnd.choice([m for m in mouths if m != f.get("mouth")] or mouths)
+    if sp.get("form", "biped") == "biped" and (sp.get("hold") or {}).get("type") in (None, "none"):
+        poses = [k for k, _ in SP.OPTIONS.get("pose", []) if k != "hug"]
+        sp["pose"] = rnd.choice([q for q in poses if q != sp.get("pose")] or poses)
+    return SP.normalize(sp)
+
+
+def blender_path():
+    try:
+        return cc.detect_blender(cc.load_cfg())
+    except Exception:
+        return None
 
 
 class LLMProc:
@@ -144,6 +191,10 @@ class Studio:
         self.stopped = False
         self.current = None
         self.last_ping = time.time()
+        self.queue = []  # 排隊中的 (作品 id, 細緻度)
+        self._trash = {}  # 剛從清單移除的作品: id -> (位置, 作品, 時間), 10 分鐘內可以復原
+        self._blending = {}  # 正在用 Blender 處理的作品: id -> {label, msg, t0}
+        self.events = []  # 給介面的通知 (Blender 做完 / 失敗、捏塑做完): {t, kind, msg}
         self.works = []
         for w in dc.load_works():
             if isinstance(w, dict) and w.get("id"):
@@ -267,13 +318,44 @@ class Studio:
         return w
 
     def start(self, w, quality):
+        """開始捏; 正在忙就排進佇列 (做完自動接著做)"""
         with self.lock:
-            if self.job or not self.env["ok"]:
+            if not self.env["ok"]:
                 return False
+            if self.job:
+                if not any(q[0] == w["id"] for q in self.queue) and self.current != w["id"]:
+                    self.queue.append((w["id"], quality))
+                    w.update(status="queued", progress=0, msg=f"排隊中（第 {len(self.queue)} 個）", detail="")
+                return True
             self.job = "run"
             self.stopped = False
         threading.Thread(target=self._guard, args=(w, quality), daemon=True).start()
         return True
+
+    def _next(self):
+        with self.lock:
+            while self.queue:
+                wid, q = self.queue.pop(0)
+                w = self.work(wid)
+                for i, (qid, _) in enumerate(self.queue):
+                    qw = self.work(qid)
+                    if qw:
+                        qw["msg"] = f"排隊中（第 {i + 1} 個）"
+                if w:
+                    self.job = "run"
+                    self.stopped = False
+                    threading.Thread(target=self._guard, args=(w, q), daemon=True).start()
+                    return
+
+    def cancel_queue(self):
+        with self.lock:
+            for wid, _ in self.queue:
+                w = self.work(wid)
+                if w:
+                    w.update(status="done" if w.get("result") else "idle", msg="已取消排隊")
+            n = len(self.queue)
+            self.queue.clear()
+        return n
 
     def _guard(self, w, quality):
         try:
@@ -285,6 +367,8 @@ class Studio:
             self.current = None
             self.job = None
             self.save()
+            if not self.stopped:
+                self._next()
 
     def run(self, w, quality):
         s = self.settings()
@@ -295,6 +379,11 @@ class Studio:
         w["desc"] = SP.describe(w["spec"])
         self.log(f"\n===== 捏塑：{w['desc']}（{q[0]}）=====")
         os.makedirs(w["dir"], exist_ok=True)
+        for f in glob.glob(os.path.join(w["dir"], "*.orig")) + glob.glob(os.path.join(w["dir"], ".preview", "*.orig")):
+            try:  # 照規格重新捏: 自由捏塑的舊備份不再對應
+                os.remove(f)
+            except OSError:
+                pass
         fd, spec_path = tempfile.mkstemp(suffix=".json", prefix="chibi_spec_")
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(w["spec"], f, ensure_ascii=False)
@@ -302,7 +391,12 @@ class Studio:
                "--height", str(s["height"]), "--colors", str(s["colors"]), "--res", str(q[1]), "--faces", str(q[2]),
                "--split", ",".join(s["split"])]
 
+        tail = []
+
         def on_line(line):
+            if not line.startswith(("PROGRESS ", "DETAIL ", "RESULT ")):
+                tail.append(line)
+                del tail[:-20]
             if line.startswith("PROGRESS "):
                 _, i, tot, msg = line.split(" ", 3)
                 w.update(progress=max(2, int(int(i) / int(tot) * 100) - 10), msg=msg, detail="")
@@ -326,10 +420,67 @@ class Studio:
                 pass
         if code == 0 and w.get("result"):
             w.update(status="done", progress=100, msg=f"完成（{w['result'].get('sec')} 秒）")
+            self.events.append({"t": time.time(), "kind": "sculpt", "msg": f"✓「{self.title(w)}」捏好了"})
         elif self.stopped:
             w.update(status="idle", progress=0, msg="已停止")
         else:
-            w.update(status="error", msg=f"失敗 (exit {code})，看執行日誌")
+            last = next((t.strip() for t in reversed(tail) if t.strip() and not t.startswith(" ")), "")
+            why = ("記憶體不足：改用「快速預覽」細緻度，或關掉其他程式再試" if "MemoryError" in "".join(tail)
+                   else f"{last[:120]}" if last else f"exit {code}")
+            w.update(status="error", msg=f"捏塑失敗：{why}（詳細看執行日誌）")
+
+    def sculpt_apply(self, w, verts=None, vlabels=None, painted=None, revert=False):
+        """自由捏塑存檔 / 還原 (core/apply_sculpt.py, venv, 幾秒); 和捏塑共用「一次一個工作」"""
+        with self.lock:
+            if self.job or not self.env["ok"]:
+                return False, "正在忙，等目前的工作做完" if self.job else "環境還沒準備好"
+            self.job = "run"
+            self.current = w["id"]
+        tmp = []
+        try:
+            w.update(status="running", progress=5, msg="還原中…" if revert else "存捏塑結果…", detail="", t0=time.time())
+            cmd = [dc.venv_python(self.cfg["venv"]), "-u", os.path.normpath(APPLY_SCULPT), "--dir", w["dir"], "--name", w["name"]]
+            if revert:
+                cmd.append("--revert")
+            else:  # 系統 Python 沒有 numpy: 照 .npy 的標準格式自己寫檔頭
+
+                for key, raw, dtype, shape in (("--verts", verts, "<f4", 3), ("--vlabels", vlabels, "|u1", 1), ("--painted", painted, "|u1", 1)):
+                    fd, path = tempfile.mkstemp(suffix=".npy", prefix="chibi_sculpt_")
+                    n = len(raw) // (4 * shape if dtype == "<f4" else 1)
+                    hdr = "{'descr': '%s', 'fortran_order': False, 'shape': (%d,%s), }" % (dtype, n, " 3" if shape == 3 else "")
+                    hdr = hdr.ljust(117) + "\n"
+                    with os.fdopen(fd, "wb") as f:
+                        f.write(b"\x93NUMPY\x01\x00" + len(hdr).to_bytes(2, "little") + hdr.encode("latin1") + raw)
+                    tmp.append(path)
+                    cmd += [key, path]
+            res = {}
+
+            def on_line(line):
+                if line.startswith("RESULT "):
+                    res.update(json.loads(line[7:]))
+                    return True
+                if line.startswith("PROGRESS "):
+                    _, i, tot, msg = line.split(" ", 3)
+                    w.update(progress=int(int(i) / int(tot) * 90), msg=msg)
+                    return True
+                return False
+            code = self._run_stream(cmd, env=dc.worker_env(self.cfg["venv"]), on_line=on_line)
+            if code != 0 or not res:
+                w.update(status="done" if w.get("result") else "error", msg="存檔失敗，看執行日誌")
+                return False, "存檔失敗（看執行日誌）"
+            w["result"] = res
+            w.update(status="done", progress=100, msg="已還原成捏塑前" if revert else "已存自由捏塑的結果")
+            self.events.append({"t": time.time(), "kind": "done", "msg": f"✓「{self.title(w)}」" + ("已還原" if revert else "捏好的造型已存檔")})
+            return True, ""
+        finally:
+            for p in tmp:
+                try:
+                    os.remove(p)
+                except OSError:
+                    pass
+            self.job = None
+            self.current = None
+            self.save()
 
     def stop(self):
         self.stopped = True
@@ -338,29 +489,161 @@ class Studio:
             p.terminate()
             self.log("已要求停止…")
 
-    def remove(self, wid):
+    def remove(self, wid, files=False):
+        """從清單移除 (可復原 10 分鐘); files: 連作品資料夾一起刪 (只刪本程式建立的「日期-時間_名稱」資料夾)"""
+        import re
+        import shutil
+        w = self.work(wid)
+        if not w:
+            return False, "找不到這個作品"
+        if w.get("status") == "running" or wid in self._blending:
+            return False, "這個作品正在處理，等它做完再移除"
         with self.lock:
-            self.works = [w for w in self.works if not (w["id"] == wid and w.get("status") != "running")]
+            self.queue = [q for q in self.queue if q[0] != wid]
+            idx = self.works.index(w)
+            self.works.remove(w)
+            if not files:
+                self._trash[wid] = (idx, w, time.time())
+        if files:
+            d = w.get("dir") or ""
+            if os.path.isdir(d) and re.match(r"^\d{8}-\d{6}_", os.path.basename(d)):
+                shutil.rmtree(d, ignore_errors=True)
+                self.log(f"已刪除 {d}")
         self.save()
+        return True, ""
+
+    def undo_remove(self, wid):
+        with self.lock:
+            got = self._trash.pop(wid, None)
+            if not got or time.time() - got[2] > 600:
+                return False
+            idx, w, _ = got
+            w.update(status="done" if w.get("result") else "idle", progress=0, msg="", detail="")
+            self.works.insert(min(idx, len(self.works)), w)
+        self.save()
+        return True
+
+    # ---------- 作品包、Blender、健檢
+    def export_zip(self, w):
+        r = w.get("result") or {}
+        if not r:
+            raise ValueError("這個作品還沒捏好")
+        files = [r.get("stl"), r.get("3mf"), r.get("3mf_raw"), r.get("preview_big") or r.get("preview")]
+        files += glob.glob(os.path.join(w["dir"], "*_spec.json")) + glob.glob(os.path.join(w["dir"], "parts", "*.stl"))
+        files += [v for v in (w.get("blender_files") or {}).values()]
+        dst = os.path.join(w["dir"], f"{w['name']}_package.zip")
+        with zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as z:
+            for f in files:
+                if f and os.path.isfile(f) and f != dst:
+                    rel = os.path.relpath(f, w["dir"])
+                    z.write(f, rel if not rel.startswith("..") and not rel.startswith(".preview") else os.path.basename(f))
+            z.writestr("說明.txt", f"{self.title(w)}\n{w.get('desc', '')}\n\n用 Chibi3D 直接捏塑做的 Q 版公仔。\n"
+                                  f"STL：單色列印；_分色後.3mf：多色列印（Bambu Studio、OrcaSlicer 直接打開）；"
+                                  f"parts\\：可拆件，各自列印再用卡榫組裝。\n")
+        self.log(f"已匯出作品包：{dst}")
+        return dst
+
+    def npz(self, w):
+        r = w.get("result") or {}
+        p = os.path.join(w["dir"], ".preview", f"{w['name']}_mesh.npz")
+        return p if os.path.isfile(p) else None
+
+    def title(self, w):
+        return w.get("title") or w.get("desc") or w["name"]
+
+    def blender_run(self, w, task, fmt=""):
+        import worker as _wk  # chibi3d/core/worker.py (stdout 協定)
+        blender = blender_path()
+        if not blender:
+            raise ValueError("找不到 Blender：請先安裝 Blender（blender.org，免費）")
+        npz = self.npz(w)
+        if not npz:
+            raise ValueError("找不到這個作品的網格檔，請按「更新目前作品」重新捏一次")
+        label = f"匯出 {fmt.upper()}" if task == "export" else BLENDER_TASKS[task][0]
+        with self.lock:
+            if w["id"] in self._blending:
+                raise ValueError(f"這個作品的「{self._blending[w['id']]['label']}」還在跑")
+            self._blending[w["id"]] = {"label": label, "msg": "啟動 Blender…", "t0": time.time()}
+        try:
+            name = w["name"]
+            out = os.path.join(w["dir"], {"blend": f"{name}.blend", "render": f"{name}_3D模型照.png",
+                                          "video": f"{name}_3D模型360.mp4", "share": f"{name}_3D分享.html"}.get(task)
+                               or f"{name}.{fmt}")
+            if task == "blend":  # 不覆蓋改過的 .blend
+                n = 2
+                while os.path.exists(out):
+                    out, n = os.path.join(w["dir"], f"{name}_{n}.blend"), n + 1
+            r = w.get("result") or {}
+            cmd = [blender, "--background", "--factory-startup", "--python-exit-code", "1", "--python", TO_BLEND, "--",
+                   "--npz", npz, BLENDER_TASKS[task][1], out, "--name", self.title(w)]
+            if task == "blend" and r.get("glb_full") and os.path.isfile(r["glb_full"]):
+                cmd += ["--full", r["glb_full"]]
+            if task == "share":
+                size = r.get("size_mm") or []
+                cmd += ["--meta", " · ".join(x for x in [f"高 {size[2]:.0f} mm" if len(size) == 3 else "",
+                                                          f"{len(r.get('palette') or [])} 色" if r.get("palette") else ""] if x)]
+            self.log(f"\n===== {label}：{self.title(w)} =====")
+
+            def on_step(i, total, msg):
+                self._blending[w["id"]]["msg"] = f"{msg}（{i}/{total}）"
+                self.log(f"[Blender {i}/{total}] {msg}")
+            try:
+                res = _wk.run_worker(cmd, env=dict(os.environ, PYTHONIOENCODING="utf-8"), on_step=on_step,
+                                     on_detail=lambda m: self.log("  · " + m), on_output=self.log)
+            except _wk.WorkerError as e:
+                raise ValueError(f"{label}失敗：{e.why or e.last or e}")
+            if not (res and os.path.isfile(out)):
+                raise ValueError(f"Blender 沒有產生檔案（{label}）")
+            w.setdefault("blender_files", {})
+            w["blender_files"] = dict(w.get("blender_files") or {}, **{fmt or task: out})
+            self.save()
+            return out, blender
+        finally:
+            with self.lock:
+                self._blending.pop(w["id"], None)
+
+    def print_check(self, w):
+        npz = self.npz(w)
+        if not npz:
+            raise ValueError("找不到這個作品的網格檔，請重新捏一次")
+        venv = self.cfg.get("venv", "")
+        out = subprocess.run([dc.venv_python(venv), "-u", PRINTCHECK, "--npz", npz, "--bed", "256"], capture_output=True,
+                             text=True, encoding="utf-8", errors="replace", env=dc.worker_env(venv),
+                             creationflags=NO_WINDOW, timeout=300)
+        for line in out.stdout.splitlines():
+            if line.startswith("RESULT "):
+                r = json.loads(line[7:])
+                w["check"] = r
+                self.save()
+                return r
+        raise ValueError("健檢失敗：" + ((out.stderr or out.stdout).strip().splitlines() or ["沒有結果"])[-1][:200])
 
     # ---------- 給介面的狀態
     def state(self, since=0):
         now = time.time()
+        self.events = [e for e in self.events if e["t"] > now - 60]
         with self.lock:
             works = []
             for w in reversed(self.works):
                 run = w.get("status") == "running"
                 r = w.get("result") or {}
+                b = self._blending.get(w["id"])
                 works.append({
                     "id": w["id"], "name": w["name"], "dir": w["dir"], "desc": w.get("desc", ""), "spec": w.get("spec"),
+                    "title": w.get("title") or "", "fav": bool(w.get("fav")), "check": w.get("check"),
+                    "blending": {"label": b["label"], "msg": b["msg"], "sec": int(now - b["t0"])} if b else None,
+                    "blender_files": {k: v for k, v in (w.get("blender_files") or {}).items() if os.path.isfile(v)},
                     "created": w.get("created"), "status": w.get("status", "idle"), "progress": w.get("progress", 0),
                     "msg": w.get("msg", ""), "detail": w.get("detail", "") if run else "",
                     "elapsed": int(now - w["t0"]) if run and w.get("t0") else 0,
                     "result": {k: r.get(k) for k in ("stl", "3mf", "3mf_raw", "size_mm", "faces", "watertight", "palette",
                                                      "share", "glb_full", "glb_ams", "preview", "sec", "pieces", "split",
-                                                     "glb_exploded", "glb_exploded_ams")} if r else None,
+                                                     "glb_exploded", "glb_exploded_ams", "preview_big", "xform", "sculpted")} if r else None,
                 })
             return {"env": dict(self.env), "job": self.job, "current": self.current, "works": works,
+                    "queue": len(self.queue), "blender": bool(blender_path_cached()),
+                    "events": [e for e in self.events if e["t"] > now - 30],  # 舊的在下面清掉
+                    "history": self.cfg.get("history") or [], "presets": self.cfg.get("presets") or [],
                     "settings": self.settings(),
                     "quality": [{"key": k, "name": v[0]} for k, v in dc.QUALITY.items()],
                     "llm": LLM.info(),
@@ -369,11 +652,18 @@ class Studio:
 
 S = Studio()
 LLM = LLMProc(S)
+_bl_cache = [0, None]
+
+
+def blender_path_cached():
+    if time.time() - _bl_cache[0] > 30:
+        _bl_cache[:] = [time.time(), blender_path()]
+    return _bl_cache[1]
 
 
 def static_info():
     """不會變的資料: 規格的選項、顏色"""
-    return {"options": SP.OPTIONS, "colors": SP.COLORS, "splits": dc.SPLITS}
+    return {"options": SP.OPTIONS, "colors": SP.COLORS, "splits": dc.SPLITS, "samples": SAMPLES, "formats": list(EXPORT_FMTS)}
 
 
 # ---------------------------------------------------------------- 對話框 (另開行程, 不卡住服務)
@@ -388,6 +678,12 @@ def choose_dir(initial=""):
         return json.loads(out.stdout.strip() or '""')
     except Exception:
         return ""
+
+
+def _open_path(path):
+    """在檔案總管打開 (給檔案就選取它) 並切過去"""
+    if path and os.path.exists(path):
+        dc.img_common.open_folder_focused(path)
 
 
 # ---------------------------------------------------------------- HTTP
@@ -465,6 +761,10 @@ class Handler(BaseHTTPRequestHandler):
         if p == "/api/understand":  # 自然語言描述 -> 規格 (本地語言模型 + 關鍵字字典)
             text = (b.get("text") or "").strip()
             seed = b.get("seed") if isinstance(b.get("seed"), int) else None
+            if text:  # 最近輸入過的描述 (20 個)
+                with S.lock:
+                    S.cfg["history"] = ([text] + [h for h in S.cfg.get("history") or [] if h != text])[:20]
+                    dc.save_cfg(S.cfg)
             llm, why = (None, "已關閉語言模型") if not S.settings()["use_llm"] else LLM.ask(text)
             spec = SP.merge_llm(text, llm or {}, seed)
             det = SP.parse_detail(text)
@@ -477,11 +777,13 @@ class Handler(BaseHTTPRequestHandler):
             spec = SP.normalize(b.get("spec") or {})
             return self._json({"spec": spec, "desc": SP.describe(spec)})
         if p == "/api/sculpt":  # 新作品, 或更新既有作品 (id)
-            if S.job or not S.env["ok"]:
-                return self._json({"ok": False, "error": "環境還沒準備好" if not S.env["ok"] else "正在忙"})
+            if not S.env["ok"]:
+                return self._json({"ok": False, "error": "環境還沒準備好（看左下角）"})
             spec = SP.normalize(b.get("spec") or SP.random_spec())
             w = S.work(b.get("id")) if b.get("id") else None
             if w:
+                if w.get("status") in ("running", "queued"):
+                    return self._json({"ok": False, "error": "這個作品正在捏或排隊中"})
                 w["spec"] = spec
             else:
                 w = S.new_work(spec)
@@ -491,8 +793,131 @@ class Handler(BaseHTTPRequestHandler):
             S.stop()
             return self._json({"ok": True})
         if p == "/api/remove":
-            S.remove(b.get("id"))
+            ok, why = S.remove(b.get("id"), bool(b.get("files")))
+            return self._json({"ok": ok, "error": why})
+        if p == "/api/undo_remove":
+            ok = S.undo_remove(b.get("id"))
+            why = "" if ok else ("這個作品已經在清單裡了" if S.work(b.get("id")) else "超過 10 分鐘，已經不能復原（檔案還在資料夾裡）")
+            return self._json({"ok": ok, "error": why})
+        if p == "/api/batch":  # 一次排很多個: random = 隨機 N 個; variants = 這個規格換 N 組細節
+            if not S.env["ok"]:
+                return self._json({"ok": False, "error": "環境還沒準備好（看左下角）"})
+            n = max(1, min(20, int(b.get("n") or 4)))
+            base = b.get("spec") or {}
+            ids = []
+            for i in range(n):
+                if b.get("mode") == "variants" and base:
+                    sp = make_variant(base, i)
+                else:
+                    sp = SP.random_spec()
+                w = S.new_work(sp)
+                S.start(w, S.settings()["quality"])
+                ids.append(w["id"])
+            return self._json({"ok": True, "ids": ids})
+        if p == "/api/sculpt_save":  # 自由捏塑: {id, verts (base64 float32 xyz), vlabels (base64 uint8), painted (base64 uint8)}
+            w = S.work(b.get("id"))
+            if not w or not w.get("result"):
+                return self._json({"ok": False, "error": "找不到作品"})
+            try:
+                verts = base64.b64decode(b.get("verts") or "")
+                vl = base64.b64decode(b.get("vlabels") or "")
+                pt = base64.b64decode(b.get("painted") or "")
+            except ValueError:
+                return self._json({"ok": False, "error": "資料格式不對"})
+            if not verts or len(verts) % 12 or len(vl) * 12 != len(verts) or len(pt) != len(vl):
+                return self._json({"ok": False, "error": "資料長度對不上"})
+            threading.Thread(target=S.sculpt_apply, args=(w, verts, vl, pt), daemon=True).start()
             return self._json({"ok": True})
+        if p == "/api/sculpt_revert":
+            w = S.work(b.get("id"))
+            if not w:
+                return self._json({"ok": False, "error": "找不到作品"})
+            threading.Thread(target=S.sculpt_apply, args=(w,), kwargs={"revert": True}, daemon=True).start()
+            return self._json({"ok": True})
+        if p == "/api/cancel_queue":
+            return self._json({"ok": True, "n": S.cancel_queue()})
+        if p == "/api/rename":
+            w = S.work(b.get("id"))
+            t = (b.get("title") or "").strip()[:200]
+            if not w or not t:
+                return self._json({"ok": False, "error": "名稱不能是空的"})
+            w["title"] = t
+            S.save()
+            return self._json({"ok": True})
+        if p == "/api/fav":
+            w = S.work(b.get("id"))
+            if w:
+                w["fav"] = not w.get("fav")
+                S.save()
+            return self._json({"ok": bool(w), "fav": bool(w and w["fav"])})
+        if p == "/api/export":
+            w = S.work(b.get("id"))
+            try:
+                dst = S.export_zip(w) if w else None
+            except ValueError as e:
+                return self._json({"ok": False, "error": str(e)})
+            if dst:
+                _open_path(dst)
+            return self._json({"ok": bool(dst), "path": dst})
+        if p == "/api/check":
+            w = S.work(b.get("id"))
+            if not w or not S.env["ok"]:
+                return self._json({"ok": False, "error": "環境還沒準備好"})
+            try:
+                return self._json({"ok": True, "result": S.print_check(w)})
+            except Exception as e:
+                return self._json({"ok": False, "error": str(e)})
+        if p == "/api/blender":  # 背景: blend / render / video / share / export(fmt)
+            w = S.work(b.get("id"))
+            task, fmt = b.get("task"), b.get("fmt") or ""
+            if not w or task not in BLENDER_TASKS or (task == "export" and fmt not in EXPORT_FMTS):
+                return self._json({"ok": False, "error": "不認得的工作"})
+            if not w.get("result"):
+                return self._json({"ok": False, "error": "這個作品還沒捏好"})
+            if not blender_path_cached():
+                return self._json({"ok": False, "error": "找不到 Blender：請先安裝 Blender（blender.org，免費）"})
+            if w["id"] in S._blending:
+                return self._json({"ok": False, "error": "這個作品已經有 Blender 工作在跑"})
+
+            def job():
+                try:
+                    out, blender = S.blender_run(w, task, fmt)
+                    if task == "blend":
+                        subprocess.Popen([blender, out], cwd=os.path.dirname(out))
+                    elif task == "export":
+                        _open_path(out)
+                    else:
+                        os.startfile(out)
+                    S.events.append({"t": time.time(), "kind": "done", "msg": f"✓「{S.title(w)}」{BLENDER_TASKS[task][0] if task != 'export' else '匯出 ' + fmt.upper()}完成"})
+                except Exception as e:
+                    S.log(f"!! {e}")
+                    S.events.append({"t": time.time(), "kind": "error", "msg": str(e)})
+            threading.Thread(target=job, daemon=True).start()
+            return self._json({"ok": True})
+        if p == "/api/preset_save":
+            name = (b.get("name") or "").strip()[:30]
+            if not name or not b.get("spec"):
+                return self._json({"ok": False, "error": "範本要有名稱"})
+            with S.lock:
+                pr = [x for x in S.cfg.get("presets") or [] if x.get("name") != name]
+                S.cfg["presets"] = ([{"name": name, "spec": SP.normalize(b["spec"])}] + pr)[:30]
+                dc.save_cfg(S.cfg)
+            return self._json({"ok": True})
+        if p == "/api/preset_delete":
+            with S.lock:
+                S.cfg["presets"] = [x for x in S.cfg.get("presets") or [] if x.get("name") != b.get("name")]
+                dc.save_cfg(S.cfg)
+            return self._json({"ok": True})
+        if p == "/api/screenshot":
+            w = S.work(b.get("id"))
+            raw = base64.b64decode((b.get("data") or "").split(",")[-1] or b"")
+            if not w or not raw.startswith(b"\x89PNG"):
+                return self._json({"ok": False, "error": "截圖格式不對"})
+            os.makedirs(w["dir"], exist_ok=True)
+            dst = os.path.join(w["dir"], f"{w['name']}_截圖_{time.strftime('%Y%m%d-%H%M%S')}.png")
+            with open(dst, "wb") as f:
+                f.write(raw)
+            return self._json({"ok": True, "path": dst})
         if p == "/api/choose_out":
             d = choose_dir(S.settings()["out"])
             if d:
@@ -509,11 +934,7 @@ class Handler(BaseHTTPRequestHandler):
             threading.Thread(target=S.ensure_env, args=(True,), daemon=True).start()
             return self._json({"ok": True})
         if p == "/api/open":
-            path = b.get("path", "")
-            if path and os.path.exists(path):
-                sys.path.insert(0, os.path.normpath(os.path.join(HERE, "..", "..", "imgto3d", "core")))
-                import app_common as _ac
-                _ac.open_folder_focused(path)
+            _open_path(b.get("path", ""))
             return self._json({"ok": True})
         if p == "/api/quit":
             LLM.stop()

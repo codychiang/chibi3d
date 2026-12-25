@@ -32,6 +32,7 @@ CLOUD_GEN_WORKER = os.path.join(CORE_DIR, "cloud_gen.py")  # 雲端 Nano Banana 
 WORKER_3D = os.path.join(IMG_CORE, "img2print.py")  # 圖 -> 3D 列印模型 (venv, imgTo3d)
 BASE_WORKER = os.path.join(CORE_DIR, "addbase.py")  # 3D 後處理: 加底座 (venv)
 BLEND_WORKER = os.path.join(CORE_DIR, "to_blend.py")  # 3D 作品 -> Blender 專案 (在 Blender 裡執行, 不是 venv)
+CHECK_WORKER = os.path.join(CORE_DIR, "printcheck.py")  # 列印前健檢 (venv)
 PREP_WORKER = os.path.join(CORE_DIR, "prep3d.py")  # 轉 3D 前整理概念圖: 只留主角、置中 (venv)
 
 sys.path.insert(0, IMG_CORE)
@@ -61,7 +62,8 @@ CFG_DIR = os.environ.get("CHIBI3D_HOME") or os.path.join(os.environ.get("APPDATA
 CFG_FILE = os.path.join(CFG_DIR, "config.json")
 LOCAL_DIR = (os.path.join(os.environ["CHIBI3D_HOME"], "local") if os.environ.get("CHIBI3D_HOME")
              else os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "chibi3d"))
-GEMINI_KEY_FILE = os.path.join(LOCAL_DIR, "gemini_key")  # Google AI Studio 金鑰 (本機存放, 不進日誌)
+GEMINI_KEY_FILE = os.path.join(LOCAL_DIR, "gemini_key")
+META_KEY_FILE = os.path.join(LOCAL_DIR, "meta_key")  # Meta Model API 金鑰 (Muse Image 2 生圖; LLM_ 開頭, 本機存放, 不進日誌)  # Google AI Studio 金鑰 (本機存放, 不進日誌)
 SERVER_FILE = os.path.join(LOCAL_DIR, "server.json")  # 目前執行中的後端服務網址與 PID (關視窗背景續跑、下次啟動自動重連用)
 DEFAULT_OUT = os.path.join(os.path.expanduser("~"), "Documents", "Chibi3D")
 
@@ -106,6 +108,11 @@ CLOUD_ENGINES = {
         "name": "💻 本機超精緻 1024px（NVIDIA Sana Sprint 1.6B · 免費無限）",
         "desc": "100% 本機離線免費、不限次數！採用 NVIDIA 次世代線性注意力架構＋Gemma2 長文理解（原生 1024×1024、僅 2 步極速出圖，4GB 顯卡分流執行；首次使用自動下載約 9.7 GB）",
         "provider": "local", "model_id": "Efficient-Large-Model/Sana_Sprint_1.6B_1024px_diffusers", "supports_ref": False,
+    },
+    "muse-image-2": {
+        "name": "🆕 Muse Image 2（Meta · 每張約 US$0.01）",
+        "desc": "Meta 2026-12 推出的最新生圖模型：中文長描述、角色一致、支援參考圖立體重繪（最多 10 張）。用自己的 Meta Model API 金鑰，依張數計費",
+        "provider": "meta", "model_id": "muse-image-2.0", "supports_ref": True,
     },
     "flux-hf": {
         "name": "FLUX.1 Schnell（Hugging Face 雲端）",

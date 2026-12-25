@@ -65,10 +65,41 @@ export const dismissError = (workId) => call("dismiss_error", { work_id: workId 
 export const exportWork = (workId) => call("export_work", { work_id: workId });
 /** 存成 Blender 專案 (.blend) 並用 Blender 開啟 → .blend 路徑 (十幾秒) */
 export const exportBlend = (workId) => call("export_blend", { work_id: workId });
+/** 在背景用 Blender 處理作品: task = "blend" | "render" | "video" | "export"（export 要給 fmt: usdz / glb / fbx / obj）
+ *  → { label }；做完送 job_done 事件（失敗帶 msg），並自動開啟結果 */
+export const blenderTask = (workId, task, fmt = "") => call("blender_task", { work_id: workId, task, fmt });
+/** Blender 狀態 → { path, formats: { fmt: 說明 } } */
+export const blenderInfo = () => call("blender_info");
 /** 用 Blender 開啟上次轉出的 .blend */
 export const openBlend = (workId) => call("open_blend", { work_id: workId });
 /** 選 blender.exe 的位置 → 現在用的路徑 (取消 = 不變) */
 export const chooseBlender = () => call("choose_blender");
+/** 改作品名稱（清單上顯示的描述；資料夾、檔名不動） */
+export const renameWork = (workId, desc) => call("rename_work", { work_id: workId, desc });
+/** 復原剛剛「從清單移除」的作品（10 分鐘內） */
+export const undoRemove = (workId) => call("undo_remove", { work_id: workId });
+/** 列印前健檢 → { which, level, summary, items: [{ key, level, title, detail, fix }] } */
+export const printCheck = (workId) => call("print_check", { work_id: workId });
+/** 作品清單每日備份 → [{ name, date, count, bytes }] */
+export const listBackups = () => call("list_backups");
+/** 用備份還原作品清單 → 作品數 */
+export const restoreBackup = (name) => call("restore_backup", { name });
+/** 各項目佔用空間 → { works, previews, orphans, logs, reports: { count, bytes } } */
+export const storageUsage = () => call("storage_usage");
+/** 清理沒人用的快取、舊日誌、回報 zip（丟資源回收筒）→ { files, bytes } */
+export const cleanStorage = () => call("clean_storage");
+/** 佇列做完後：none / sleep / shutdown */
+export const setAfterQueue = (mode) => call("set_after_queue", { mode });
+/** 取消倒數中的睡眠／關機 */
+export const cancelAfterQueue = () => call("cancel_after_queue");
+/** 作品備註與標籤 */
+export const setNote = (workId, note, tags) => call("set_note", { work_id: workId, note, tags });
+/** 多選批次：fav / unfav / remove / check / export → { ok, fail, why, results } */
+export const batchWorks = (ids, action) => call("batch_works", { ids, action });
+/** 作品集網站（背景，做完用瀏覽器打開）；ids 空 = 收藏的作品 → { count } */
+export const makePortfolio = (ids = null, title = "") => call("make_portfolio", { ids, title });
+/** 3D 截圖（PNG dataURL）存進作品資料夾 → 路徑 */
+export const saveScreenshot = (workId, dataUrl) => call("save_screenshot", { work_id: workId, data_b64: dataUrl });
 /** 在檔案總管開啟檔案所在的資料夾 */
 export const openFolder = (path) => call("open_folder", { path });
 /** 用瀏覽器開網址 (只允許 http / https) */
@@ -118,6 +149,8 @@ export const checkTrellisStatus = () => call("check_trellis_status");
 
 /** 存 Google Gemini API Key (Nano Banana 雲端超精緻 3D 生圖); "" = 刪掉 => 現在有沒有設定 */
 export const saveGeminiKey = (apiKey) => call("save_gemini_key", { api_key: apiKey });
+/** 存 Meta Model API 金鑰 (Muse Image 2 雲端生圖); "" = 刪掉 => 現在有沒有設定 */
+export const saveMetaKey = (apiKey) => call("save_meta_key", { api_key: apiKey });
 
 /** 雲端超精緻 3D 生圖 (+ 一鍵轉 3D 模型) → 作品 id */
 export const cloudGenerate = (desc, {

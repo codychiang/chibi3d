@@ -249,7 +249,50 @@
   .num-step input { width: 52px; text-align: center; padding: 5px 4px; -moz-appearance: textfield; }
   .num-step input::-webkit-outer-spin-button, .num-step input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
   .num-step span { font-size: 12px; color: var(--muted); }
-  .ctx-menu { position: fixed; z-index: 120; min-width: 185px; background: #141c30; border: 1px solid var(--line-2);
+  .pick-actions { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
+  .pick-actions button { flex: 1 1 auto; font-size: 12px; padding: 4px 8px; border-radius: 8px; border: 1px solid var(--line-2);
+    background: var(--panel-2); color: var(--text); cursor: pointer; }
+  .pick-actions button:hover { border-color: var(--pink); }
+  .w-tags { margin-top: 3px; display: flex; flex-wrap: wrap; gap: 3px; }
+  .w-tags span { font-size: 10.5px; color: #fbcfe8; background: var(--pink-bg); border-radius: 999px; padding: 0 6px; }
+  .vtools { position: absolute; right: 10px; top: 50%; transform: translateY(-50%); display: flex; flex-direction: column; gap: 5px; z-index: 5; }
+  .vtools button { width: 34px; height: 30px; border-radius: 8px; border: 1px solid var(--line-2); background: var(--panel); color: var(--text);
+    cursor: pointer; font-size: 13px; padding: 0; box-shadow: 0 2px 8px rgba(0, 0, 0, .3); }
+  .vtools button.on { border-color: var(--pink); background: var(--pink-bg); }
+  .vtools hr { border: 0; border-top: 1px solid var(--line-2); margin: 2px 4px; }
+  .vdims { position: absolute; left: 12px; bottom: 12px; z-index: 5; background: var(--panel); border: 1px solid var(--line-2);
+    border-radius: 9px; padding: 5px 10px; font-size: 12.5px; pointer-events: none; }
+  .countdown { position: fixed; left: 50%; top: 14px; transform: translateX(-50%); z-index: 280; background: #7f1d1d; color: #fff;
+    border: 1px solid #f87171; border-radius: 12px; padding: 10px 16px; font-size: 14px; box-shadow: 0 10px 30px rgba(0, 0, 0, .5); }
+  .countdown button { margin-left: 12px; border-radius: 8px; border: 1px solid #fff; background: #fff; color: #7f1d1d; font-weight: 700; padding: 4px 12px; cursor: pointer; }
+  .note-ta { width: 100%; box-sizing: border-box; min-height: 110px; margin-top: 8px; padding: 8px 10px; border-radius: 9px; font: inherit; font-size: 13.5px;
+    border: 1px solid var(--line-2); background: var(--bg); color: var(--text); resize: vertical; }
+  .list-tools { display: flex; gap: 6px; margin: 0 0 8px; }
+  .list-tools select { flex: 1; min-width: 0; background: var(--panel-2); color: var(--text); border: 1px solid var(--line-2);
+    border-radius: 8px; padding: 4px 6px; font: inherit; font-size: 12px; }
+  .chk-list { margin: 10px 0 0; display: grid; gap: 8px; }
+  .chk-item { border: 1px solid var(--line-2); border-radius: 10px; padding: 8px 10px; background: var(--panel-2); }
+  .chk-item b { font-size: 13.5px; } .chk-item .d { font-size: 12.5px; color: var(--muted); margin-top: 2px; }
+  .chk-item .f { font-size: 12.5px; color: #fbcfe8; margin-top: 3px; }
+  .chk-item.bad { border-color: rgba(248, 113, 113, .6); } .chk-item.warn { border-color: rgba(250, 204, 21, .5); }
+  .space-tbl { width: 100%; border-collapse: collapse; font-size: 13px; margin: 8px 0; }
+  .space-tbl td { padding: 5px 6px; border-bottom: 1px solid var(--line); } .space-tbl td:last-child { text-align: right; white-space: nowrap; }
+  .space-tbl button { font-size: 12px; padding: 3px 9px; border-radius: 7px; border: 1px solid var(--line-2); background: var(--panel-2); color: var(--text); cursor: pointer; }
+  .keys-tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .keys-tbl td { padding: 4px 6px; border-bottom: 1px solid var(--line); }
+  .keys-tbl kbd { display: inline-block; min-width: 20px; padding: 0 6px; border: 1px solid var(--line-2); border-bottom-width: 2px;
+    border-radius: 6px; background: var(--bg); font: 12px/1.7 Consolas, monospace; text-align: center; }
+  #toast .t-act { margin-left: 10px; border: 1px solid var(--pink); background: var(--pink-bg); color: #fce7f3; border-radius: 7px;
+    padding: 2px 10px; font: inherit; font-size: 12.5px; cursor: pointer; pointer-events: auto; }
+  .tour-hi { position: relative; z-index: 260 !important; box-shadow: 0 0 0 3px var(--pink), 0 0 0 9999px rgba(0, 0, 0, .55) !important;
+    border-radius: 10px; }
+  .tour-tip { position: fixed; z-index: 270; width: min(320px, 90vw); background: var(--panel); border: 1px solid var(--pink);
+    border-radius: 12px; padding: 12px 14px; box-shadow: 0 14px 40px rgba(0, 0, 0, .6); font-size: 13.5px; line-height: 1.6; }
+  .tour-tip .row2 { display: flex; gap: 8px; justify-content: flex-end; margin-top: 10px; align-items: center; }
+  .tour-tip .row2 span { margin-right: auto; color: var(--muted); font-size: 12px; }
+  .tour-tip button { border-radius: 8px; padding: 5px 12px; border: 1px solid var(--line-2); background: var(--panel-2); color: var(--text); cursor: pointer; font: inherit; font-size: 12.5px; }
+  .tour-tip button.p { border-color: var(--pink); background: var(--pink-bg); color: #fce7f3; font-weight: 600; }
+  .ctx-menu { position: fixed; z-index: 120; max-height: calc(100vh - 12px); overflow-y: auto; min-width: 185px; background: #141c30; border: 1px solid var(--line-2);
     border-radius: 10px; padding: 5px; box-shadow: 0 12px 36px rgba(0, 0, 0, .55); display: flex; flex-direction: column; gap: 2px; }
   .ctx-menu button { text-align: left; border: 0; background: none; color: var(--text); border-radius: 7px;
     padding: 7px 10px; font-size: 13px; display: flex; align-items: center; gap: 8px; }
@@ -275,11 +318,28 @@
       <span>作品清單 <b id="workCount">0</b></span>
       <label class="fav-filter"><input type="checkbox" id="chkFavOnly">只看收藏 ★</label>
     </div>
-    <input id="txtFind" class="find" type="search" placeholder="🔍 搜尋作品描述或檔名">
+    <input id="txtFind" class="find" type="search" placeholder="🔍 搜尋作品描述或檔名（Ctrl+F）">
+    <div class="list-tools">
+      <select id="selFilter" title="只顯示某一類作品">
+        <option value="all">全部</option><option value="has3d">有 3D</option><option value="no3d">還沒 3D</option>
+        <option value="error">失敗的</option><option value="busy">處理中／排隊</option>
+      </select>
+      <select id="selSort" title="清單排序">
+        <option value="new">最新在上</option><option value="old">最舊在上</option><option value="name">名稱</option>
+        <option value="fav">收藏優先</option><option value="todo">還沒 3D 的優先</option>
+      </select>
+    </div>
     <div id="batch3dBar" class="batch-3d-bar hidden">
       <button type="button" id="btnBatchUnconverted" class="batch-3d-btn" title="把列表裡所有已有圖片但還沒轉成 3D 的作品一次排入佇列轉換（關閉視窗也會在背景繼續完成，下次開啟自動重連）"></button>
       <div id="batch3dNote" class="batch-3d-note"></div>
       <button type="button" id="btnPickClear" class="link hidden">✕ 取消選取</button>
+      <div id="pickActions" class="pick-actions hidden">
+        <button type="button" data-b="fav" title="選取的全部加入收藏">★ 收藏</button>
+        <button type="button" data-b="check" title="選取的全部做列印前健檢">🩺 健檢</button>
+        <button type="button" data-b="export" title="選取的每個作品各打包一個作品包 ZIP">📦 匯出</button>
+        <button type="button" data-b="portfolio" title="用選取的作品做一個作品集網站">🖼 作品集</button>
+        <button type="button" data-b="remove" title="選取的全部從清單移除（檔案保留）">✕ 移除</button>
+      </div>
     </div>
     <div id="works" class="works"></div>
   </aside>
@@ -323,6 +383,7 @@
         <button id="btnOpenDir" class="btn btn-ghost hidden" title="在檔案總管打開這個作品的資料夾">📂 資料夾</button>
         <button id="btnExportZip" class="btn btn-ghost hidden" title="打包圖片 + STL + 多色 3MF + 授權說明">📦 匯出作品包</button>
         <button id="btnFit" class="btn btn-ghost hidden">重設視角</button>
+        <button id="btnShot" class="btn btn-ghost hidden" title="把目前的 3D 畫面存成 PNG（存在作品資料夾，同時複製到剪貼簿，可直接貼到 LINE）· Ctrl+Shift+S">📷 截圖</button>
         <button id="btnFull3d" class="btn btn-ghost hidden" title="全螢幕（平面圖 / 3D / 混色都可以；連同上面的工具列、編輯列、混色工具列；Esc 或再按一次離開）">⛶ 全螢幕</button>
       </div>
     </div>
@@ -534,6 +595,16 @@
             </div>
           </div>
           <div class="field" style="margin-top:8px">
+            <label>Meta Model API 金鑰（🆕 Muse Image 2 用，每張約 US$0.01）</label>
+            <div class="row">
+              <input id="txtMetaKey" type="password" placeholder="貼上 LLM_ 開頭的金鑰" style="flex:1">
+              <button id="btnSaveMeta" class="btn btn-primary">儲存</button>
+            </div>
+            <div class="hint">
+              <a href="#" id="lnkGetMetaKey" style="color:var(--pink)">開啟 dev.meta.ai ↗</a>：登入 → API keys → Create API key（只會顯示一次，記得複製）。依張數計費，要先在 Meta 設定付款。
+            </div>
+          </div>
+          <div class="field" style="margin-top:8px">
             <label>Hugging Face Token（FLUX 雲端生圖 ／ TRELLIS 雲端轉 3D 共用）</label>
             <div class="row">
               <input id="txtHfKey" type="password" placeholder="貼上 hf_ 開頭的 Read/Inference Token" style="flex:1">
@@ -594,6 +665,12 @@
     <span id="stStale" class="hidden" style="color:#fbbf24;margin-left:10px" title="程式檔案已經改過，但目前的背景服務還是舊版：按右上角「🔄 重啟」才會套用（只關掉視窗再開不會更新）">⚠ 程式已更新：按右上角「🔄 重啟」套用</span>
     <span class="grow"></span>
     <button id="btnQueue" class="link st-queue" title="點一下看佇列：正在做、排隊中、做完的工作">📊 佇列：待命</button>
+    <span id="stDisk" class="hidden" style="color:#fbbf24;margin-right:8px"></span>
+    <button id="btnPower" class="link" title="佇列做完後要不要讓電腦睡眠或關機（工作進行中會自動防止電腦睡著）">⏻ 做完後：不動作</button>
+    <button id="btnPortfolio" class="link" title="把收藏 ★ 的作品做成一個可以互動看 3D 的作品集網站">🖼 作品集</button>
+    <button id="btnSound" class="link" title="工作完成時播提示音；視窗在背景時跳出 Windows 通知（點一下切換）">🔔</button>
+    <button id="btnSpace" class="link" title="看各項目佔多少空間、清理沒用的快取、從每日備份還原作品清單">🧹 空間與備份</button>
+    <button id="btnKeys" class="link" title="鍵盤快捷鍵一覽（按 ? 也可以）">⌨</button>
     <button id="btnLog" class="link">📋 執行日誌</button>
   </footer>
 </div>

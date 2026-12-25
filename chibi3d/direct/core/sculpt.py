@@ -43,6 +43,7 @@ GAP_MM = 0.15     # 拆開的兩件之間的縫
 CLEAR_MM = 0.2    # 卡榫 / 帽子內側的間隙
 # 合併顏色時要優先保留的零件 (臉和手的膚色、眼睛)
 IMPORTANT = {"head", "neck", "hand_r", "hand_l", "eyeball", "eye_white", "iris", "pupil", "lid", "muzzle", "hair"}
+PRIO_BOOST = {"base_text": 60.0}  # 底座的字面積很小, 合併顏色時一定要保留 (不然凹刻的字看不出來)
 
 
 def step(i, msg):
@@ -82,7 +83,8 @@ class Assembly:
 
     def __init__(self, parts, joints, spec, height_mm):
         self.decals = [p for p in parts if p.group == "decal"]
-        geo = [p for p in parts if p.group != "decal"]
+        self.cuts = [p.s for p in parts if p.group == "cut"]  # 造型編輯「挖掉」的形狀: 每一件都扣掉
+        geo = [p for p in parts if p.group not in ("decal", "cut")]
         self.by_piece = {}
         for p in geo:
             self.by_piece.setdefault(p.piece, []).append(p)
@@ -142,6 +144,9 @@ class Assembly:
             if s.box_dist(lo, hi) <= margin:
                 v = np.minimum(v, s(pts))
         for s in self.female.get(piece, []):
+            if s.box_dist(lo, hi) <= margin:
+                v = np.maximum(v, -s(pts))
+        for s in self.cuts:
             if s.box_dist(lo, hi) <= margin:
                 v = np.maximum(v, -s(pts))
         return np.clip(v, -1.0, margin * 4)
@@ -409,7 +414,7 @@ def main():
         json.dump(spec, f, ensure_ascii=False, indent=1)
 
     split = [s for s in a.split.split(",") if s in SPLITS]
-    spec_b = dict(spec, _split=split)
+    spec_b = dict(spec, _split=split, _height_mm=a.height)  # 高度: 底座刻字、磁鐵孔要換算 mm
     parts, joints = P.build_full(spec_b)
     asm = Assembly(parts, joints, spec, a.height)
     n_geo = sum(len(v) for v in asm.by_piece.values())
@@ -453,7 +458,8 @@ def main():
         vlab = painter.labels(m.vertices.astype(np.float32))
         pieces_out.append({"piece": k, "mesh": m, "painter": painter, "flab": flab, "vlab": vlab})
     face_hex = np.concatenate([[po["painter"].color(i) for i in po["flab"]] for po in pieces_out])
-    prio = np.concatenate([[4.0 if po["painter"].name(i) in IMPORTANT else 1.0 for i in po["flab"]] for po in pieces_out])
+    prio = np.concatenate([[PRIO_BOOST.get(po["painter"].name(i), 4.0 if po["painter"].name(i) in IMPORTANT else 1.0)
+                             for i in po["flab"]] for po in pieces_out])
     areas = np.concatenate([po["mesh"].area_faces for po in pieces_out])
     labels_all, palette, share = merge_colors(face_hex, areas, a.colors, prio)
     ofs = 0
@@ -545,6 +551,7 @@ def main():
         "palette": ["#%02X%02X%02X" % c for c in palette], "share": [round(x, 3) for x in share],
         "size_mm": [round(float(x), 1) for x in ext], "faces": int(len(asm_mesh.faces)),
         "watertight": wt, "pieces": piece_info, "split": split,
+        "xform": {"s": float(s), "t": [float(x) for x in t_asm]},  # 捏塑單位 -> 輸出 mm: (u + t) × s (造型編輯換算點的位置)
         "glb_exploded": p_xfull, "glb_exploded_ams": p_xams, "preview_exploded": p_xbig, "sec": round(time.time() - t_start, 1),
     }
     with open(os.path.join(prev, f"{name}_result.json"), "w", encoding="utf-8") as f:

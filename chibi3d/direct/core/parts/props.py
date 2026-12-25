@@ -1,10 +1,10 @@
 """帽子、手上拿的東西、配件 (圍巾、眼鏡、眼罩、背包、蝴蝶結、翅膀)、底座。"""
 import numpy as np
 
-from sdf import (bezier, box, capsule, cylinder, ellipsoid, halfspace, intersect, offset, pleat, ring, rotate,
-                 round_cone, shell, sphere, star, subtract, torus, tube, union)
+from sdf import (bezier, box, capsule, circle2, cylinder, ellipsoid, halfspace, heart2, intersect, offset, pleat, prism,
+                 rbox2, ring, rotate, round_cone, shell, sphere, star, star2, subtract, text2, torus, tube, union)
 
-from .base import DARK, GOLD, WHITE, V, shade, unit
+from .base import DARK, GOLD, WHITE, V, luminance as _light, shade, unit
 
 
 class PropsMixin:
@@ -300,5 +300,70 @@ class PropsMixin:
                 cy *= float(w.wyv[0])
         col = shade(self.sp["shoes"], -0.15)
         bottom = -0.09 if "base" in self.split else -0.05  # 拆開時底座加厚, 才有深度給卡榫孔
-        self.add("base", cylinder((cx, cy, bottom), (cx, cy, 0.035), r, 0.025), col)
-        self.add("base_rim", torus((cx, cy, 0.0), r - 0.01, 0.02), shade(col, 0.25), "decal", only=("base",))
+        top = 0.035
+        shape = self.sp.get("base_shape", "round")
+        # 公仔多高 (單位) -> 每單位幾 mm: 刻字深度、磁鐵孔要用 mm 算
+        geo_top = max((float(p.s.hi[2]) for p in self.parts if p.group != "decal"), default=1.5)
+        mmpu = float(self.sp.get("_height_mm") or 80.0) / max(geo_top - bottom, 0.5)
+        if shape == "square":
+            f2, lo2, hi2 = rbox2(cx, cy, r * 0.98, r * 0.86, 0.07)
+        elif shape == "heart":
+            f2, lo2, hi2 = heart2(cx, cy + r * 0.12, r * 2.5)
+        elif shape == "star":
+            f2, lo2, hi2 = star2(cx, cy + r * 0.05, r * 1.55, 0.52)
+        else:
+            f2, lo2, hi2 = circle2(cx, cy, r)
+        base = prism(f2, bottom, top, lo2, hi2, 0.022)
+        # 磁鐵孔: 底面正中央, 6.2 mm 寬 × 2.2 mm 深 (放 6×2 mm 圓形磁鐵), 至少留 1 mm 頂
+        if self.sp.get("magnet"):
+            depth = min(2.2, (top - bottom) * mmpu - 1.0) / mmpu
+            if depth > 0.5 / mmpu:
+                base = subtract(base, cylinder((cx, cy, bottom - 0.02), (cx, cy, bottom + depth), 3.1 / mmpu))
+        # 刻字: 前面那一塊 (腳的前方), 字高約 5 mm、最寬到底座的 6 成
+        txt = None
+        text = self.sp.get("base_text") or ""
+        if text:
+            # 前面那一塊 (腳尖前方): 愛心、星星的前面是尖角, 字要小一點、往中間靠
+            ty = {"square": cy - r * 0.66, "heart": cy - r * 0.6, "star": cy - r * 0.58}.get(shape, cy - r * 0.7)
+            width = {"square": r * 1.6, "heart": r * 0.78, "star": r * 0.72}.get(shape, r * 1.2)
+            hgt = min((4.0 if shape in ("heart", "star") else 5.5) / mmpu, r * 0.26)
+            txt = text2(text, cx, ty, hgt, width)
+        if txt and self.sp.get("base_text_mode") == "engrave":
+            dep = 0.7 / mmpu
+            tf, tlo, thi = txt
+            cut = prism(tf, top - dep, top + 0.05, tlo, thi)
+            base = subtract(base, cut)
+            self.add("base", base, col)
+            self.add("base_text", prism(lambda x, y: tf(x, y) + 0.004, top - dep - 0.01, top + 0.01, tlo, thi),
+                     "#F5F5F5" if _light(col) < 0.45 else DARK, "decal", only=("base",))
+        else:
+            self.add("base", base, col)
+            if txt:  # 浮雕: 字凸出 0.8 mm, 超出底座的部分切掉
+                tf, tlo, thi = txt
+                up = 0.8 / mmpu
+                self.add("base_text", prism(lambda x, y: np.maximum(tf(x, y), f2(x, y) + 0.01), top - 0.01, top + up, tlo, thi),
+                         GOLD if _light(col) < 0.45 else DARK)
+        # 上緣一圈亮一點的飾邊 (各種形狀都有)
+        self.add("base_rim", prism(lambda x, y: np.abs(f2(x, y) + 0.012) - 0.014, top - 0.03, top + 0.01, lo2, hi2),
+                 shade(col, 0.25), "decal", only=("base",))
+
+    def keyring(self):
+        """頭頂 (或帽子頂) 的鑰匙圈掛環: 沿頭頂往下找真正的表面, 圓環下半部埋進去"""
+        hc = self.to_world(self.HC, "head")
+        geo = [p for p in self.parts if p.group != "decal"]
+        top = max(float(p.s.hi[2]) for p in geo) + 0.05
+        zs = np.linspace(top, float(hc[2]), 160).astype(np.float32)
+        best = None
+        for dy in (-0.12, -0.06, 0.0, 0.06, 0.12):
+            pts = np.stack([np.full_like(zs, hc[0]), np.full_like(zs, hc[1] + dy), zs], -1)
+            d = np.min([p.s(pts) for p in geo if p.s.box_dist(pts.min(0), pts.max(0)) < 0.05] or [np.ones(len(zs))], axis=0)
+            hit = np.nonzero(d < 0)[0]
+            if len(hit) and (best is None or zs[hit[0]] > best[1]):
+                best = (hc[1] + dy, float(zs[hit[0]]))
+        if best is None:
+            return
+        y, z = best
+        R, rr = 0.095, 0.032  # 80 mm 高時內徑約 6.5 mm、圈粗約 3.3 mm
+        hat = self.sp.get("hat", {}).get("type", "none") != "none"
+        col = self.sp["hat"]["color"] if hat else (self.sp["hair"]["color"] if self.sp["hair"]["style"] != "none" else self.sp["skin"])
+        self.add("keyring", torus((float(hc[0]), y, z + R * 0.78), R, rr, axis="y"), shade(col, -0.1))  # 下面埋進去一點點就好

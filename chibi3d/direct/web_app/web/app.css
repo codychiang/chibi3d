@@ -143,3 +143,74 @@ details.card[open] > summary { margin-bottom: 8px; }
 .pieces span.bad { border-color: var(--red); color: var(--red); }
 #llmState.ready { color: var(--green); }
 #llmState.loading { color: var(--amber); }
+/* ---------- 第二版：清單工具、範例、佇列、右鍵選單、3D 工具 */
+.section-head .chk { font-size: 12px; color: var(--muted); font-weight: 400; }
+.list-tools { display: flex; gap: 6px; padding: 0 10px 8px; }
+.list-tools input, .list-tools select, select.history { background: var(--panel-2); color: var(--text); border: 1px solid var(--line-2);
+  border-radius: 8px; padding: 5px 8px; font: inherit; font-size: 12.5px; min-width: 0; }
+.list-tools input { flex: 1; }
+.samples { display: flex; flex-wrap: wrap; gap: 5px; margin: 6px 0; }
+.samples button { border: 1px solid var(--line-2); background: var(--panel); border-radius: 99px; padding: 2px 9px; font-size: 12px; color: var(--muted); }
+.samples button:hover { border-color: var(--pink); color: var(--pink); }
+select.history { width: 100%; margin-bottom: 8px; }
+.num.mini { width: 46px; padding: 1px 4px; margin: 0 2px; }
+.spec-tools { margin: 0 0 6px; gap: 10px; }
+.work .w-fav { color: #fbbf24; margin-right: 3px; }
+.work .w-bl { font-size: 11px; color: #fb923c; }
+.ctx-menu { position: fixed; z-index: 120; min-width: 210px; max-height: calc(100vh - 12px); overflow-y: auto; background: #141c30;
+  border: 1px solid var(--line-2); border-radius: 10px; padding: 5px; box-shadow: 0 12px 30px rgba(0, 0, 0, .55); }
+.ctx-menu button { display: block; width: 100%; text-align: left; border: 0; background: none; border-radius: 7px; padding: 6px 10px; font-size: 13px; }
+.ctx-menu button:hover:not(:disabled) { background: var(--pink-bg); color: #fbcfe8; }
+.ctx-menu button:disabled { opacity: .4; cursor: not-allowed; }
+.ctx-menu button.danger:hover { background: rgba(248, 113, 113, .16); color: #fca5a5; }
+.ctx-menu hr { border: 0; border-top: 1px solid var(--line); margin: 3px 4px; }
+.dims { position: absolute; left: 12px; bottom: 12px; z-index: 5; background: var(--panel); border: 1px solid var(--line-2); border-radius: 9px;
+  padding: 5px 10px; font-size: 12.5px; pointer-events: none; }
+#segTools button.on { background: var(--pink-bg); color: var(--pink); }
+#toast .t-act { margin-left: 10px; border: 1px solid var(--pink); background: var(--pink-bg); color: #fce7f3; border-radius: 7px; padding: 2px 10px; font-size: 12.5px; }
+.chk-list { margin: 10px 0 0; display: grid; gap: 8px; }
+.chk-item { border: 1px solid var(--line-2); border-radius: 10px; padding: 8px 10px; background: var(--panel-2); }
+.chk-item .d { font-size: 12.5px; color: var(--muted); margin-top: 2px; } .chk-item .f { font-size: 12.5px; color: #fbcfe8; margin-top: 3px; }
+.chk-item.bad { border-color: rgba(248, 113, 113, .6); } .chk-item.warn { border-color: rgba(250, 204, 21, .5); }
+.keys-tbl { width: 100%; border-collapse: collapse; font-size: 13px; } .keys-tbl td { padding: 4px 6px; border-bottom: 1px solid var(--line); }
+.keys-tbl kbd { display: inline-block; min-width: 20px; padding: 0 6px; border: 1px solid var(--line-2); border-bottom-width: 2px; border-radius: 6px;
+  background: var(--bg); font: 12px/1.7 Consolas, monospace; text-align: center; }
+
+/* ---------- 造型編輯 */
+#btnEdit.on { background: #f9a8d4; box-shadow: 0 0 0 3px rgba(244, 114, 182, .35); }
+.edit-panel { position: absolute; left: 10px; top: 10px; bottom: 10px; width: 300px; z-index: 8; overflow-y: auto; background: rgba(17, 23, 39, .97);
+  border: 1px solid var(--pink); border-radius: 12px; padding: 10px 12px; box-shadow: 0 12px 30px rgba(0, 0, 0, .5); font-size: 13px; }
+.edit-panel h4 { margin: 10px 0 6px; font-size: 13px; color: #fbcfe8; display: flex; align-items: center; gap: 6px; }
+.edit-panel h4:first-child { margin-top: 0; }
+.edit-panel .er { display: grid; grid-template-columns: 74px 1fr 52px; gap: 6px; align-items: center; margin: 3px 0; }
+.edit-panel .er label { color: var(--muted); font-size: 12px; }
+.edit-panel .er .v { font-size: 11.5px; color: var(--muted); text-align: right; }
+.edit-panel input[type=range] { width: 100%; }
+.edit-panel .shape-btns { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; }
+.edit-panel .shape-btns button, .edit-panel .mini-btns button, .edit-panel .chips button {
+  border: 1px solid var(--line-2); background: var(--panel-2); border-radius: 8px; padding: 5px 4px; font-size: 12px; }
+.edit-panel .shape-btns button.on { border-color: var(--pink); background: var(--pink-bg); color: var(--pink); }
+.edit-panel .shape-btns button:hover, .edit-panel .mini-btns button:hover, .edit-panel .chips button:hover { border-color: var(--pink); }
+.edit-panel .chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.edit-panel .chips button.on { border-color: var(--pink); background: var(--pink-bg); color: #fbcfe8; }
+.edit-panel .mini-btns { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
+.edit-panel .seg2 { display: inline-flex; border: 1px solid var(--line-2); border-radius: 8px; overflow: hidden; }
+.edit-panel .seg2 button { border: 0; background: var(--panel-2); padding: 4px 10px; font-size: 12px; }
+.edit-panel .seg2 button.on { background: var(--pink-bg); color: var(--pink); font-weight: 600; }
+.edit-panel .apply { display: flex; gap: 6px; margin-top: 12px; position: sticky; bottom: -10px; background: rgba(17, 23, 39, .97); padding: 8px 0 2px; }
+.edit-panel .apply .btn { flex: 1; padding: 8px; }
+.edit-panel .note { font-size: 11.5px; color: var(--muted); line-height: 1.5; }
+.edit-panel .dirty { color: #fbbf24; }
+.place-hint { position: absolute; left: 50%; top: 12px; transform: translateX(-50%); z-index: 9; background: var(--pink); color: #3b0a24;
+  border-radius: 99px; padding: 6px 14px; font-weight: 600; font-size: 13px; pointer-events: none; box-shadow: 0 6px 18px rgba(0, 0, 0, .4); }
+.viewer.placing canvas { cursor: crosshair; }
+
+/* ---------- 自由捏塑 */
+#btnSculptMode.on { background: #f9a8d4; box-shadow: 0 0 0 3px rgba(244, 114, 182, .35); }
+.brushes { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; }
+.brushes button { border: 1px solid var(--line-2); background: var(--panel-2); border-radius: 8px; padding: 6px 2px; font-size: 12px; }
+.brushes button.on { border-color: var(--pink); background: var(--pink-bg); color: var(--pink); font-weight: 600; }
+.paint-pal { display: flex; flex-wrap: wrap; gap: 5px; }
+.paint-pal button { width: 26px; height: 26px; border-radius: 50%; border: 2px solid transparent; padding: 0; }
+.paint-pal button.on { border-color: #fff; box-shadow: 0 0 0 2px var(--pink); }
+.viewer.sculpting canvas { cursor: none; }

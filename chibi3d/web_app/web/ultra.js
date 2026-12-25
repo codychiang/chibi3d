@@ -6,12 +6,14 @@ import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 
 import {
   getState, saveSettings, randomCharacter, chooseImage, makeModel, convertUnconvertedWorks, addBase, stopAll,
-  toggleFavorite, removeWork, exportWork, exportBlend, openBlend, chooseBlender, openFolder, openUrl, setWindowVisible, onJobDone,
-  saveHfToken, saveGeminiKey, cloudGenerate, cloudGenerateBatch, convert2dImage, buildAntigravityPrompt, importInboxImage,
+  toggleFavorite, removeWork, exportWork, exportBlend, openBlend, chooseBlender, blenderTask, openFolder, openUrl, setWindowVisible, onJobDone,
+  saveHfToken, saveGeminiKey, saveMetaKey, cloudGenerate, cloudGenerateBatch, convert2dImage, buildAntigravityPrompt, importInboxImage,
   checkTrellisStatus, getWorkDetails, cancelQueued, queueToFront, dismissError, setView3d, reconvertColors, recolor3d, revert3d, reoutput3d,
   mixerRecent, openMixerFile, clearMixerRecent,
+  renameWork, undoRemove, printCheck, listBackups, restoreBackup, storageUsage, cleanStorage, saveScreenshot,
+  setAfterQueue, cancelAfterQueue, setNote, batchWorks, makePortfolio,
 } from "./api.js";
-import { askChoice, askConfirm } from "./dialog.js";
+import { askChoice, askConfirm, askText } from "./dialog.js";
 import { attachZoom } from "./zoompan.js";
 
 const $ = (id) => document.getElementById(id);
@@ -61,11 +63,16 @@ function toast(msg, ms = 3200) {
 
 function act(promise, okMsg) {
   return promise.then((r) => {
-    if (okMsg) toast(typeof okMsg === "function" ? okMsg(r) : okMsg, 3500);
+    if (okMsg) {
+      const m = typeof okMsg === "function" ? okMsg(r) : okMsg;
+      toast(m, 3500);
+      if (/排入|佇列|開始/.test(m || "")) sfx("pop"); else sfx("tick", true);  // 排進佇列「啵」, 其他小聲「滴」
+    }
     poll();
     return r;
   }).catch((e) => {
     toast(e.message || String(e), 5000);
+    sfx("error");
     poll();
   });
 }
@@ -490,6 +497,16 @@ $("lnkGetGeminiKey").onclick = (e) => {
   e.preventDefault();
   openUrl("https://aistudio.google.com/apikey").catch(() => {});
 };
+$("btnSaveMeta").onclick = () => {
+  const k = $("txtMetaKey").value.trim();
+  act(saveMetaKey(k), k ? "✓ 已儲存 Meta Model API 金鑰（Muse Image 2 可以用了）" : "已清除 Meta 金鑰").then(() => {
+    $("txtMetaKey").value = "";
+  });
+};
+$("lnkGetMetaKey").onclick = (e) => {
+  e.preventDefault();
+  openUrl("https://dev.meta.ai/").catch(() => {});
+};
 $("btnSaveHf").onclick = () => {
   const k = $("txtHfKey").value.trim();
   act(saveHfToken(k), k ? "✓ 已儲存 Hugging Face Token" : "已清除 Hugging Face Token").then(() => {
@@ -753,6 +770,7 @@ $("segLane").querySelectorAll("button").forEach((b) => {
 });
 $("btnMixOpen").onclick = (e) => { const r = e.currentTarget.getBoundingClientRect(); openMixFileMenu(r.left, r.bottom + 4); };
 $("btnFit").onclick = () => fitView(true);
+$("btnShot").onclick = () => takeShot();
 // 浮動工具列的高度 → ✏ 編輯列放在它正下方 (CSS 變數 --tbH)
 // 混色檢視: 混色工具列左邊讓出縮圖、右邊讓出動作按鈕、高度至少跟工具列一樣 (--mxL / --mxR / --mxH，會傳進 Shadow DOM)
 function mixInsets() {
@@ -902,7 +920,55 @@ const ctxMenu = $("ctxMenu");
 function hideCtxMenu() { ctxMenu.classList.add("hidden"); }
 document.addEventListener("click", hideCtxMenu);
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") hideCtxMenu(); });
+// F1 = 使用說明 (外框 shell.html 切到「❓ 說明」分頁)
+document.addEventListener("keydown", (e) => {
+  if (e.key === "F1") { e.preventDefault(); window.parent.postMessage({ type: "chibi3d:help" }, location.origin); }
+});
 window.addEventListener("blur", hideCtxMenu);
+
+// ---------- Blender（右鍵選單）：專案、3D 模型照、3D 模型 360° 影片、匯出其他格式；都在背景跑，做完自動開啟
+const BLENDER_EXPORTS = [
+  ["usdz", "📱 USDZ：iPhone / iPad 用 AR 擺在桌上看"],
+  ["glb", "🌐 GLB：網頁、遊戲引擎"],
+  ["fbx", "🎮 FBX：Unity、Unreal、Maya…"],
+  ["obj", "📐 OBJ：大部分 3D 軟體都讀得了"],
+];
+async function askExportFormat(w) {
+  const fmt = await askChoice(`「${w.desc || w.name}」要匯出成哪種格式？\n`
+    + "完整解析度，每種印材一個材質；檔案存在作品資料夾，做好會在檔案總管選取它。",
+  BLENDER_EXPORTS.map(([value, label], i) => ({ label, value, kind: i === 0 ? "primary" : undefined, focus: i === 0 }))
+    .concat([{ label: "取消", value: null }]), { title: "🧩 匯出給其他軟體", column: true });
+  if (fmt) runBlender(w, "export", fmt);
+}
+function runBlender(w, task, fmt = "") {
+  const wait = { blend: "約十幾秒，好了會自動開啟 Blender", render: "約二十秒，好了會自動打開圖片",
+    video: "約兩分鐘，好了會自動播放", export: "約二十秒，好了會在檔案總管選取它",
+    listing: "約三分鐘，好了會在檔案總管選取 ZIP", share: "約十秒，好了會用瀏覽器打開" }[task];
+  act(blenderTask(w.id, task, fmt), (r) => `🟠 ${r.label}：已開始（${wait}）`).then((r) => { if (r) sfx("start"); });
+}
+function addBlenderItems(w, addItem, addSep) {
+  addSep();
+  if (!S.blender) {  // 找不到 Blender: 讓使用者自己指定 blender.exe
+    addItem("🟠 Blender 功能（找不到 Blender，按這裡指定 blender.exe）",
+      () => act(chooseBlender(), (p) => p ? "已設定 Blender：" + p : "還是沒有指定 Blender"));
+    addItem("❓ Blender 功能說明（要先安裝 Blender）", () => window.parent.postMessage({ type: "chibi3d:help", section: "blender" }, location.origin));
+    return;
+  }
+  const b = w.blending;
+  const off = { disabled: !w.result || !!b };
+  if (b) addItem(`🟠 正在${b.label}… ${b.msg}（${b.sec} 秒）`, () => {}, { disabled: true });
+  addItem("🟠 轉成 Blender 專案並開啟", () => runBlender(w, "blend"), off);
+  if (w.blend) addItem("🟠 用 Blender 開啟上次的專案", () => act(openBlend(w.id), "正在開啟 Blender"));
+  addItem("📸 拍 3D 模型照（攝影棚打光的 PNG，約 20 秒）", () => runBlender(w, "render"), off);
+  addItem("🎬 拍 3D 模型 360° 影片（MP4，轉一圈，約 2 分鐘）", () => runBlender(w, "video"), off);
+  addItem("🛒 做上架素材包（四角度照、360° 影片、互動網頁、商品文案與建議售價，約 3 分鐘）", () => runBlender(w, "listing"), off);
+  addItem("🌐 做 3D 分享網頁（一個 HTML 檔，傳給客人用瀏覽器就能轉著看）", () => runBlender(w, "share"), off);
+  addItem("🧩 匯出給其他軟體（USDZ AR / GLB / FBX / OBJ）…", () => askExportFormat(w), off);
+  const files = w.blender_files || {};
+  if (files.render) addItem("🖼 打開上次的 3D 模型照", () => openFolder(files.render));
+  if (files.video) addItem("▶ 在資料夾顯示上次的 3D 模型 360° 影片", () => openFolder(files.video));
+  addItem("❓ Blender 功能說明", () => window.parent.postMessage({ type: "chibi3d:help", section: "blender" }, location.origin));
+}
 
 function openWorkCtxMenu(e, w) {
   e.preventDefault();
@@ -928,6 +994,9 @@ function openWorkCtxMenu(e, w) {
 
   addItem("📂 開啟作品資料夾", () => openFolder(w.dir));
   addItem("ℹ 內容（產生方式與耗時）", () => openWorkInfo(w.id));
+  addItem("✏ 改名（F2）", () => renameFlow(w));
+  addItem(`📝 備註與標籤${w.tags && w.tags.length ? `（${w.tags.map((t) => "#" + t).join(" ")}）` : ""}`, () => noteFlow(w));
+  addItem("🩺 列印前健檢（Ctrl+P）", () => runPrintCheck(w), { disabled: !w.result || !(S.env && S.env.ok) });
   addItem(`🧊 轉成 3D（${pLabel}）`, () => act(makeModel(w.id, false, preset3d), `已排入轉 3D（${pLabel}）`), { disabled: !hasImg || busy });
   if ((w.lanes3d || []).length > 1) {
     const other = w.src3d === "cloud" ? "local" : "cloud";
@@ -935,7 +1004,7 @@ function openWorkCtxMenu(e, w) {
       act(setView3d(w.id, other), `已切換成${other === "cloud" ? " ☁ 雲端" : " 💻 本機"} 3D 模型`).then(() => { centerTab = "3d"; poll(); });
     }, { disabled: w.status === "running" });
   }
-  addItem(w.fav ? "☆ 取消收藏" : "★ 加入收藏", () => act(toggleFavorite(w.id), (ok) => ok ? "已加入收藏 ★" : "已取消收藏"));
+  addItem(w.fav ? "☆ 取消收藏" : "★ 加入收藏", () => act(toggleFavorite(w.id), (ok) => { if (ok) sfx("sparkle"); return ok ? "已加入收藏 ★" : "已取消收藏"; }));
   {  // 這個作品的 3D 分色數跟目前設定不同: AMS 重新分色 (沿用形狀、貼圖，只重做分色)
     const want = S && S.settings ? Number(S.settings.colors) : 0;
     const old = Object.entries(w.colors3d || {}).filter(([, c]) => Number(c) !== want);
@@ -953,22 +1022,13 @@ function openWorkCtxMenu(e, w) {
   }
   addItem("🎨 用混色調色盤開啟 3MF", () => openInMixer(w), { disabled: !w.result });
   addItem("📦 匯出作品包 ZIP（含 Blender 專案）", () => exportZip(w), { disabled: !w.result });
-  if (!S.blender) {  // 找不到 Blender: 讓使用者自己指定 blender.exe
-    addItem("🟠 轉成 Blender 專案（找不到 Blender，按這裡指定 blender.exe）",
-      () => act(chooseBlender(), (p) => p ? "已設定 Blender：" + p : "還是沒有指定 Blender"));
-  } else {
-    addItem(w.blending ? "🟠 正在轉成 Blender 專案…" : "🟠 轉成 Blender 專案並開啟", () => {
-      toast("正在轉成 Blender 專案（約十幾秒），好了會自動開啟 Blender…", 15000);
-      act(exportBlend(w.id), "已存成 Blender 專案，正在開啟 Blender");
-    }, { disabled: !w.result || !!w.blending });
-    if (w.blend) addItem("🟠 用 Blender 開啟上次的專案", () => act(openBlend(w.id), "正在開啟 Blender"));
-  }
+  addBlenderItems(w, addItem, addSep);
   if (queued) addItem("⏸ 取消排隊（保留作品）", () => act(cancelQueued(w.id), "已取消排隊"));
   addSep();
   const qNote = queued ? "\n（還沒開始執行的排隊工作會一併取消）" : "";
   addItem("✕ 從清單移除（保留檔案）", async () => {
     if (await askConfirm(`從清單移除「${w.desc || w.name}」？\n檔案仍會保留在硬碟。${qNote}`, { ok: "從清單移除" })) {
-      act(removeWork(w.id, false), "已從清單移除");
+      removeWithUndo(w);
     }
   }, { disabled: running });
   addItem("🗑 刪除作品與檔案", async () => {
@@ -1184,7 +1244,7 @@ function renderRightOptions() {
     // 剛啟動時本機環境還在檢查 (要幾秒): 先當成可以用, 不然會跳去選雲端的; 檢查完真的不能用再換
     const localOk = !!S.env && (S.env.ok || S.env.busy);
     const pick = others.find((e) => (e.provider === "local" && localOk)
-      || (e.provider === "gemini" && S.gemini_key_set) || (e.provider === "hf" && S.hf_token_set))
+      || (e.provider === "gemini" && S.gemini_key_set) || (e.provider === "meta" && S.meta_key_set) || (e.provider === "hf" && S.hf_token_set))
       || others.find((e) => e.provider === "local") || others[0];
     if (pick) { cloudEngine = pick.key; autoEngine = true; }
   }
@@ -1194,6 +1254,7 @@ function renderRightOptions() {
     if (e.provider === "local") return !!(S.env && S.env.ok);
     if (e.provider === "antigravity") return !!S.antigravity_connected;
     if (e.provider === "gemini") return !!S.gemini_key_set;
+    if (e.provider === "meta") return !!S.meta_key_set;
     return !!S.hf_token_set;
   };
   const keyReady = isEngineReady(engInfo);
@@ -1207,8 +1268,8 @@ function renderRightOptions() {
     pill.textContent = keyReady ? "● Antigravity 已連線（免金鑰）" : "⚠ 獨立啟動模式（可用下方橋接）";
   } else {
     pill.textContent = keyReady
-      ? `● ${engInfo.provider === "gemini" ? "Gemini 金鑰已就緒" : "HF Token 已就緒"}`
-      : `⚠ 需設定 ${engInfo && engInfo.provider === "hf" ? "HF Token" : "Gemini 金鑰"}`;
+      ? `● ${{ gemini: "Gemini 金鑰已就緒", meta: "Meta 金鑰已就緒" }[engInfo.provider] || "HF Token 已就緒"}`
+      : `⚠ 需設定 ${{ hf: "HF Token", meta: "Meta 金鑰" }[engInfo && engInfo.provider] || "Gemini 金鑰"}`;
   }
   // 獨立啟動時一律顯示橋接（複製 Prompt 給 Antigravity / 收取收件匣），不必先選 Antigravity 引擎
   $("agBridgeBox").classList.toggle("hidden", !!S.antigravity_connected
@@ -1218,7 +1279,7 @@ function renderRightOptions() {
     renderRightOptions._openedOnce = true;
   }
 
-  if (changed("engines", S.cloud_engines, cloudEngine, S.antigravity_connected, S.gemini_key_set, S.hf_token_set, S.env && S.env.ok, restyle2d, uiMode)) {
+  if (changed("engines", S.cloud_engines, cloudEngine, S.antigravity_connected, S.gemini_key_set, S.meta_key_set, S.hf_token_set, S.env && S.env.ok, restyle2d, uiMode)) {
     const box = $("engineCards");
     box.innerHTML = "";
     for (const e of S.cloud_engines || []) {
@@ -1332,6 +1393,11 @@ function pickWork(w) {
 // ---- 多選轉 3D: 勾選框 / Ctrl＋點 = 勾一個，Shift＋點 = 從上次勾的連續勾到這張。轉換中也能再勾別的排進佇列
 const picked = new Set();
 let lastPick = null, pickSending = false;
+// 本機、雲端兩份 3D 分開算: 「還沒轉」= 還沒有目前引擎那一份 (選雲端時只有本機 3D 的也算)
+const laneOf3d = (key = preset3d) => (isCloud3dPreset(key) ? "cloud" : "local");
+const LANE_TXT = { cloud: "☁ 雲端", local: "💻 本機" };
+const hasLane3d = (w, lane = laneOf3d()) =>
+  ((w.lanes3d && w.lanes3d.length) ? w.lanes3d : (w.result && w.src3d ? [w.src3d] : [])).includes(lane);
 const canPick = (w) => !!(w.images && w.images.length) && w.status !== "running" && w.status !== "queued";
 
 function togglePick(w, range) {
@@ -1355,17 +1421,18 @@ async function convertPicked() {
   pickSending = true;  // 擋連按
   renderWorks();
   try {
-    const done = todo.filter((w) => w.result);
+    const lane = laneOf3d(preset);
+    const done = todo.filter((w) => hasLane3d(w, lane));  // 已經有這一份 (本機 / 雲端) 3D 的
     if (done.length) {
       const edited = done.filter((w) => w.edited3d).length, fresh = todo.length - done.length;
-      const v = await askChoice(`選取的 ${todo.length} 個作品中，有 ${done.length} 個已經有 3D 模型，要重新轉換嗎？\n引擎：${pLabel}`
+      const v = await askChoice(`選取的 ${todo.length} 個作品中，有 ${done.length} 個已經有${LANE_TXT[lane]} 3D，要重新轉換嗎？\n引擎：${pLabel}`
         + (edited ? `\n⚠ 其中 ${edited} 個有換色 / 塗色，用同一種引擎重轉會被新的結果蓋掉。` : ""), [
         { label: "取消", value: null },
         { label: `全部轉（${todo.length} 個）`, value: "all", kind: fresh ? "" : "primary" },
         ...(fresh ? [{ label: `只轉還沒轉的（${fresh} 個）`, value: "new", kind: "primary", focus: true }] : []),
       ]);
       if (!v) return;
-      if (v === "new") todo = todo.filter((w) => !w.result);
+      if (v === "new") todo = todo.filter((w) => !hasLane3d(w, lane));
     }
     if (isCloud3dPreset(preset)) {
       const st = await checkTrellisStatus();
@@ -1417,16 +1484,33 @@ function renderWorks() {
   if (!S) return;
   const q = $("txtFind").value.trim().toLowerCase();
   const favOnly = $("chkFavOnly").checked;
+  const fMode = $("selFilter").value, sMode = $("selSort").value;
   const list = (S.works || []).filter((w) => {
     if (favOnly && !w.fav) return false;
+    if (fMode === "has3d" && !w.result) return false;
+    if (fMode === "no3d" && w.result) return false;
+    if (fMode === "error" && w.status !== "error") return false;
+    if (fMode === "busy" && w.status !== "running" && w.status !== "queued" && !w.blending) return false;
+    if (fMode.startsWith("#") && !(w.tags || []).includes(fMode.slice(1))) return false;
     if (!q) return true;
-    return `${w.desc} ${w.subject} ${w.name}`.toLowerCase().includes(q);
+    return `${w.desc} ${w.subject} ${w.name} ${w.note || ""} ${(w.tags || []).map((t) => "#" + t).join(" ")}`.toLowerCase().includes(q);
   });
+  if (sMode !== "new") {  // 預設 (最新在上) 就是伺服器給的順序
+    const idx = new Map(list.map((w, i) => [w.id, i]));
+    const by = {
+      old: (a, b) => idx.get(b.id) - idx.get(a.id),
+      name: (a, b) => (a.desc || a.name).localeCompare(b.desc || b.name, "zh-Hant"),
+      fav: (a, b) => (b.fav ? 1 : 0) - (a.fav ? 1 : 0) || idx.get(a.id) - idx.get(b.id),
+      todo: (a, b) => (a.result ? 1 : 0) - (b.result ? 1 : 0) || idx.get(a.id) - idx.get(b.id),
+    }[sMode];
+    if (by) list.sort(by);
+  }
   shownWorks = list;
   $("workCount").textContent = list.length;
 
   // 統計目前列表裡「已有圖片但尚未完成 3D」的作品數，以及正在佇列中/轉換中的作品數
-  const unconv = list.filter((w) => w.images && w.images.length && !w.result && w.status !== "running" && w.status !== "queued");
+  const lane = laneOf3d();
+  const unconv = list.filter((w) => w.images && w.images.length && !hasLane3d(w, lane) && w.status !== "running" && w.status !== "queued");
   const active3d = (S.works || []).filter((w) => w.status === "running" || w.status === "queued");
   const bar = $("batch3dBar"), btnB = $("btnBatchUnconverted"), noteB = $("batch3dNote");
   const pInfo = (S.presets3d || []).find((x) => x.key === preset3d);
@@ -1435,6 +1519,7 @@ function renderWorks() {
   const pickable = new Set((S.works || []).filter(canPick).map((w) => w.id));
   if (!pickSending) for (const id of picked) if (!pickable.has(id)) picked.delete(id);  // 已移除或已排入的不再算
   $("btnPickClear").classList.toggle("hidden", !picked.size || pickSending);
+  $("pickActions").classList.toggle("hidden", !picked.size || pickSending);
   if (pickSending) {
     bar.classList.remove("hidden");
     btnB.disabled = true;
@@ -1450,7 +1535,11 @@ function renderWorks() {
     bar.classList.remove("hidden");
     if (unconv.length > 0) {
       btnB.disabled = !(S.env && S.env.ok);
-      btnB.textContent = `🧊 一次轉換未轉列表圖（共 ${unconv.length} 個 · ${eng}）`;
+      const other = unconv.filter((w) => w.result).length;  // 有另一份 (本機 / 雲端) 3D、還沒有這一份的
+      btnB.textContent = `🧊 一次轉換未轉列表圖（共 ${unconv.length} 個還沒有${LANE_TXT[lane]} 3D · ${eng}）`;
+      btnB.title = `把還沒有${LANE_TXT[lane]} 3D 的作品一次排入佇列`
+        + (other ? `；其中 ${other} 個已經有${LANE_TXT[lane === "cloud" ? "local" : "cloud"]} 3D，轉好兩份會同時保留` : "")
+        + "（關閉視窗也會在背景繼續完成）";
     } else {
       btnB.disabled = true;
       btnB.textContent = `⏳ 列表佇列轉換中（剩餘 ${active3d.length} 個）`;
@@ -1458,8 +1547,11 @@ function renderWorks() {
     noteB.textContent = active3d.length > 0
       ? `轉換進行中（佇列共 ${active3d.length} 個）· 可關閉視窗背景續跑，重開自動連回`
       : "可隨時看即時進度，也可直接關閉視窗在背景轉完、下次啟動自動重連";
-  } else {
-    bar.classList.add("hidden");
+  } else {  // 沒有要轉的: 一樣顯示 (停用、寫原因)，不然看起來像功能不見了
+    bar.classList.remove("hidden");
+    btnB.disabled = true;
+    btnB.textContent = list.length ? `✓ 列表裡的圖都已經有${LANE_TXT[lane]} 3D` : "🧊 一次轉換未轉列表圖（清單是空的）";
+    noteB.textContent = `目前引擎是${LANE_TXT[lane]}（${pShort}）；右欄 ④ 換成${LANE_TXT[lane === "cloud" ? "local" : "cloud"]}引擎，可以一次補轉另一份`;
   }
 
   // 環境還沒就緒時按鈕是灰的: 寫出原因 (剛啟動要檢查套件，可能要一分多鐘)
@@ -1472,7 +1564,7 @@ function renderWorks() {
   if (!selId && list.length) selId = list[0].id;
   if (selId && !(S.works || []).some((w) => w.id === selId)) selId = list[0] ? list[0].id : null;
 
-  if (!changed("works", list.map((w) => [w.id, w.desc, w.status, w.progress, w.msg, w.fav, w.images[0], !!w.result, w.chosen, (w.src2d || []).join(), w.src3d, (w.lanes3d || []).join(), w.mixes_n]), selId, [...picked])) return;
+  if (!changed("works", list.map((w) => [w.id, w.desc, w.status, w.progress, w.msg, w.fav, w.images[0], !!w.result, w.chosen, (w.src2d || []).join(), w.src3d, (w.lanes3d || []).join(), w.mixes_n, w.blending && w.blending.msg, (w.tags || []).join(), !!w.note]), selId, fMode, sMode, [...picked])) return;
 
   const box = $("works");
   box.innerHTML = "";
@@ -1495,7 +1587,8 @@ function renderWorks() {
     }
     const thumb = `<div class="thumb">${thumbImg}${canPick(w) ? `<span class="pick" title="勾選後一起轉 3D（Ctrl＋點也可以，Shift＋點連續選）">${picked.has(w.id) ? "✓" : ""}</span>` : ""}</div>`;
     const stClass = w.status === "running" ? "running" : w.status === "error" && !w.result ? "error" : w.result ? "done" : "";
-    const stText = w.status === "running" ? `${w.phase} · ${w.progress}%`
+    const stText = w.blending ? `🟠 ${w.blending.label} · ${w.blending.msg}`
+      : w.status === "running" ? `${w.phase} · ${w.progress}%`
       : w.status === "queued" ? w.msg
       : w.status === "error" ? (w.result ? "✓ 3D 模型還在 · ⚠ 剛才的動作沒成功" : "✗ 失敗（點此看原因）")
       : w.result ? "✓ 已完成 3D 模型"
@@ -1503,11 +1596,14 @@ function renderWorks() {
     div.innerHTML = `${thumb}<div class="info">`
       + `<div class="t">${w.fav ? "★ " : ""}${esc(w.desc || w.name)}</div>`
       + `<div class="s ${stClass}">${esc(stText)}</div>`
+      + ((w.tags && w.tags.length) || w.note ? `<div class="w-tags">${(w.tags || []).map((t) => `<span>#${esc(t)}</span>`).join("")}`
+        + `${w.note ? `<span title="${esc(w.note)}">📝</span>` : ""}</div>` : "")
       + (w.status === "running" ? `<div class="mini-bar"><i style="width:${w.progress}%"></i></div>` : "")
       + `</div><div class="side">${badges.length ? `<div class="src-badges">${badges.join("")}</div>` : ""}`
       + `<button class="link open-dir" title="在檔案總管開啟這個作品的資料夾">📂</button></div>`
       + `<button class="link x" title="移除作品">✕</button>`;
     div.onmousedown = (e) => { if (e.shiftKey) e.preventDefault(); };  // Shift＋點不要反白文字
+    div.ondblclick = (e) => { if (e.target.closest(".t")) { e.preventDefault(); renameFlow(w); } };  // 雙擊標題改名
     div.onclick = (e) => {
       if (e.target.closest(".pick") || ((e.ctrlKey || e.metaKey || e.shiftKey) && !e.target.closest("button"))) {
         togglePick(w, e.shiftKey);
@@ -1527,7 +1623,7 @@ function renderWorks() {
           { label: "🗑 連檔案一起刪除", value: "del", kind: "danger" },
           { label: "只從清單移除", value: "list", kind: "primary", focus: true },
         ]).then((v) => {
-          if (v === "list") act(removeWork(w.id, false), "已從清單移除");
+          if (v === "list") removeWithUndo(w);
           else if (v === "del") act(removeWork(w.id, true), "已刪除作品與檔案");
         });
         return;
@@ -1617,6 +1713,7 @@ function renderCenter() {
   const mixOn = centerTab === "mix" && !!(mixExt || (w && w.result));  // 混色檢視有檔案可以看 (作品的，或自己開的)
   $("btnMixOpen").classList.toggle("hidden", centerTab !== "mix" || mixOn);  // 有檔案時用混色裡的「載入 3mf / blend」
   $("btnFit").classList.toggle("hidden", centerTab !== "3d" || !(w && w.result));
+  $("btnShot").classList.toggle("hidden", centerTab !== "3d" || !(w && w.result));
   $("btnFull3d").classList.toggle("hidden", !((centerTab === "3d" && w && w.result) || mixOn
     || (centerTab === "img" && w && w.images && w.images.length) || document.fullscreenElement));
   // 有 3D 模型就一定顯示（就算只有一份，另一份也灰著提示怎麼產生）；舊版服務沒回傳 lanes3d 時用 src3d 推
@@ -1823,9 +1920,16 @@ function renderCenter() {
         + ` · <b>水密可列印</b> ${r.watertight ? "✓ 是" : "△ 已修補"}`
         + (pal ? ` · <b>印材分色</b> ${pal}` : "")
         + (est ? ` · <b>預估耗材</b> 約 ${est.grams} g（NT$ ${est.cost}）` : "")
+        + (est && est.price ? ` · <b title="材料費 × ${est.mult} ＋ 手工 NT$${est.labor}，取到 10 元；不含多色清料、運費。右鍵「🛒 做上架素材包」會附完整文案">建議售價</b> NT$ ${est.price}` : "")
+        + (w.check ? ` · <b>健檢</b> <a href="#" id="lnkMetaCheck" title="點一下看細節">${CHK_ICON[w.check.level]} ${esc(w.check.summary)}</a>` : "")
         + `<span class="grow"></span>`
+        + `<button class="btn btn-ghost" id="btnMetaCheck" style="padding:5px 10px;font-size:12px;margin-right:6px" title="列印前健檢：尺寸、懸空、飄浮零件、站不站得穩（Ctrl+P）">🩺 ${w.check ? "重新健檢" : "列印前健檢"}</button>`
         + `<button class="btn btn-ghost" id="btnMetaMixer" style="padding:5px 10px;font-size:12px;margin-right:6px" title="在「🎨 3MF 混色」分頁開啟這個多色 3MF：改耗材顏色、調混色，或轉成 CMYKW 混色專案">🎨 用混色調色盤開啟</button>`
         + `<button class="btn btn-primary" id="btnMetaOpen3mf" style="padding:5px 10px;font-size:12px">📂 在資料夾顯示 STL / 多色 3MF</button>`;
+      const bChk = $("btnMetaCheck");
+      if (bChk) bChk.onclick = () => runPrintCheck(w);
+      const lChk = $("lnkMetaCheck");
+      if (lChk) lChk.onclick = (ev) => { ev.preventDefault(); showCheck(w, w.check); };
       const bMix = $("btnMetaMixer");
       if (bMix) bMix.onclick = () => openInMixer(w);
       const bOpen = $("btnMetaOpen3mf");
@@ -1874,6 +1978,7 @@ async function poll() {
     $("btnQueue").classList.toggle("on", busy);
     $("btnQueue").title = "點一下看佇列：正在做、排隊中、做完的工作" + (busy ? "\n關閉視窗仍會在背景做完，重開會自動連回" : "");
     renderQueue();
+    renderExtras(s);
     renderRightOptions();
     renderWorks();
     renderCenter();
@@ -1887,6 +1992,8 @@ async function poll() {
 onJobDone((ev) => {
   if (ev && ev.status === "done") {
     toast(`✓ 「${ev.name}」${ev.phase}完成！`, 3800);
+  } else if (ev && ev.status === "error" && ev.msg) {  // Blender 等背景工作失敗: 原因只在這裡說
+    toast(`✗ 「${ev.name}」${ev.phase}：${ev.msg}`, 7000);
   }
   const blocked = ev && ev.status === "blocked";  // TRELLIS 不能用: 原因只顯示在 TRELLIS 選項那裡
   if (preset3d === "trellis" && ev && (blocked || is3dPhase(ev.phase))) {
@@ -2235,3 +2342,518 @@ addEventListener("keydown", (e) => {
   cvs.addEventListener("pointercancel", endStroke);
   cvs.addEventListener("pointerleave", () => { if (ed.ring) ed.ring.visible = false; });
 }
+
+
+// ================================================================ 好用的小功能：改名、復原移除、健檢、截圖、提示音、快捷鍵、空間與備份、導覽、貼上圖片
+const fmtBytes = (n) => (n >= 1073741824 ? `${(n / 1073741824).toFixed(2)} GB` : n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB`
+  : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} B`);
+const CHK_ICON = { ok: "🟢", warn: "🟡", bad: "🔴" };
+
+// 提示列帶一個按鈕（例如「↶ 復原」）
+function toastAction(msg, label, fn, ms = 8000) {
+  const t = $("toast");
+  t.textContent = msg;
+  const b = document.createElement("button");
+  b.className = "t-act";
+  b.textContent = label;
+  b.onclick = () => { t.classList.add("hidden"); fn(); };
+  t.appendChild(b);
+  t.classList.remove("hidden");
+  clearTimeout(toast.h);
+  toast.h = setTimeout(() => t.classList.add("hidden"), ms);
+}
+
+// ---------- ✏ 改名
+async function renameFlow(w) {
+  if (!w) return;
+  const v = await askText("新的作品名稱（清單上顯示的名字；資料夾和檔名不會變）：", { value: w.desc || w.name, ok: "改名", title: "✏ 改名" });
+  if (v == null || v === (w.desc || w.name)) return;
+  if (!v) { toast("名稱不能是空的"); return; }
+  act(renameWork(w.id, v), `已改名為「${v}」`);
+}
+
+// ---------- ↶ 從清單移除後可以復原
+function removeWithUndo(w) {
+  const name = w.desc || w.name;
+  removeWork(w.id, false).then(() => {
+    sfx("swoosh");
+    poll();
+    toastAction(`已從清單移除「${name}」（檔案還在）`, "↶ 復原", () =>
+      act(undoRemove(w.id), `已復原「${name}」`).then(() => { sfx("rewind"); selId = w.id; poll(); }));
+  }).catch((e) => toast(e.message || String(e), 5000));
+}
+
+// ---------- 🩺 列印前健檢
+async function runPrintCheck(w) {
+  if (!w || !w.result) { toast("要先轉成 3D 才能健檢"); return; }
+  toast("🩺 健檢中…（約 5 秒）", 8000);
+  try {
+    const r = await printCheck(w.id);
+    toast(`${CHK_ICON[r.level]} ${r.summary}`, 3000);
+    sfx(r.level);
+    showCheck(w, r);
+    poll();
+  } catch (e) { toast(e.message || String(e), 6000); }
+}
+function showCheck(w, r) {
+  if (!r) return;
+  const items = r.items.map((it) => `<div class="chk-item ${it.level}"><b>${CHK_ICON[it.level]} ${esc(it.title)}</b>`
+    + `<div class="d">${esc(it.detail)}</div>${it.fix ? `<div class="f">👉 ${esc(it.fix)}</div>` : ""}</div>`).join("");
+  const btns = [{ label: "關閉", value: null, kind: "primary", focus: true }];
+  const st = (S.settings || {});
+  if (r.items.some((it) => it.key === "stable" && it.level !== "ok") && !w.base && (st.base_shape !== "none" || st.loop))
+    btns.unshift({ label: "🧱 用右欄的設定加底座", value: "base" });
+  askChoice(`<b>${CHK_ICON[r.level]} ${esc(r.summary)}</b><div style="color:var(--muted);font-size:12px">檢查的是：${esc(r.which)}</div>`
+    + `<div class="chk-list">${items}</div>`, btns, { title: `🩺 列印前健檢：${w.desc || w.name}`, html: true, wide: true })
+    .then((v) => { if (v === "base") act(addBase(w.id), "已排入加底座"); });
+}
+
+// ---------- 📷 3D 截圖（存檔＋複製到剪貼簿）
+async function takeShot() {
+  const w = curWork();
+  if (!w || centerTab !== "3d") { toast("切到 3D 檢視才能截圖"); return; }
+  renderer.render(scene, camera);  // 沒開 preserveDrawingBuffer: 剛畫完馬上讀
+  sfx("shutter");
+  const url = renderer.domElement.toDataURL("image/png");
+  let copied = false;
+  try {
+    const blob = await (await fetch(url)).blob();
+    await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+    copied = true;
+  } catch { /* 剪貼簿不能用就只存檔 */ }
+  act(saveScreenshot(w.id, url), (p) => `📷 已存截圖${copied ? "，也複製到剪貼簿了（可以直接貼到 LINE）" : ""}`)
+    .then((p) => { if (p) toastAction(`📷 已存截圖${copied ? "，也複製到剪貼簿了" : ""}`, "📂 打開資料夾", () => openFolder(p), 6000); });
+}
+
+// ---------- 🔊 音效（全部用 WebAudio 即時合成，不用音檔）＋背景時的 Windows 通知
+const sound = {
+  on: localStorage.getItem("ultra.sound") !== "0",
+  vol: +(localStorage.getItem("ultra.vol") || 0.6),
+  ui: localStorage.getItem("ultra.uiSfx") === "1",      // 一般操作的小聲「滴」
+  notify: localStorage.getItem("ultra.notify") !== "0",
+};
+let audioCtx = null, master = null;
+function ac() {
+  if (!audioCtx) {
+    audioCtx = new AudioContext();
+    master = audioCtx.createGain();
+    master.connect(audioCtx.destination);
+  }
+  if (audioCtx.state === "suspended") audioCtx.resume();
+  master.gain.value = sound.vol;
+  return audioCtx;
+}
+// 一個音: 頻率 (可滑音到 f2)、波形、開始時間、長度、音量
+function tone(f, { f2 = 0, type = "sine", at = 0, dur = 0.25, vol = 0.12, attack = 0.012 } = {}) {
+  const c = ac(), t = c.currentTime + at;
+  const o = c.createOscillator(), g = c.createGain();
+  o.type = type;
+  o.frequency.setValueAtTime(f, t);
+  if (f2) o.frequency.exponentialRampToValueAtTime(f2, t + dur);
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.linearRampToValueAtTime(vol, t + attack);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(g).connect(master);
+  o.start(t); o.stop(t + dur + 0.05);
+}
+// 一段雜訊 (快門、刷掉)
+function noise({ at = 0, dur = 0.12, vol = 0.15, hp = 1200, lp = 8000 } = {}) {
+  const c = ac(), t = c.currentTime + at;
+  const buf = c.createBuffer(1, Math.ceil(c.sampleRate * dur), c.sampleRate), d = buf.getChannelData(0);
+  for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / d.length);
+  const src = c.createBufferSource(), h = c.createBiquadFilter(), l = c.createBiquadFilter(), g = c.createGain();
+  src.buffer = buf; h.type = "highpass"; h.frequency.value = hp; l.type = "lowpass"; l.frequency.value = lp; g.gain.value = vol;
+  src.connect(h).connect(l).connect(g).connect(master);
+  src.start(t);
+}
+const SFX = {
+  done: () => [660, 880, 1320].forEach((f, i) => tone(f, { at: i * 0.11, dur: 0.35 })),                  // 一般完成
+  model: () => {                                                                                          // 3D 模型做好: 小號角
+    [523, 659, 784, 1047].forEach((f, i) => tone(f, { at: i * 0.1, dur: 0.3, type: "triangle", vol: 0.13 }));
+    tone(1047, { at: 0.42, dur: 0.7, type: "triangle", vol: 0.1 }); tone(1568, { at: 0.42, dur: 0.7, vol: 0.05 });
+  },
+  error: () => { tone(330, { f2: 220, type: "square", dur: 0.22, vol: 0.05 }); tone(247, { f2: 165, type: "square", at: 0.2, dur: 0.3, vol: 0.05 }); },
+  tick: () => tone(1500, { dur: 0.06, vol: 0.05, type: "triangle" }),                                   // 一般操作成功
+  pop: () => tone(420, { f2: 900, dur: 0.12, vol: 0.12 }),                                               // 加入佇列
+  sparkle: () => [1568, 2093, 2637, 3136].forEach((f, i) => tone(f, { at: i * 0.05, dur: 0.25, vol: 0.05 })),  // 收藏
+  swoosh: () => { noise({ dur: 0.25, vol: 0.12, hp: 600, lp: 4000 }); tone(600, { f2: 180, dur: 0.25, vol: 0.05 }); },  // 移除
+  rewind: () => tone(300, { f2: 900, dur: 0.22, vol: 0.08, type: "triangle" }),                         // 復原
+  shutter: () => { noise({ dur: 0.05, vol: 0.25, hp: 2000 }); noise({ at: 0.08, dur: 0.07, vol: 0.18, hp: 1500 }); },  // 截圖
+  ok: () => { tone(880, { dur: 0.15 }); tone(1175, { at: 0.12, dur: 0.3 }); },                          // 健檢: 綠燈
+  warn: () => { tone(740, { dur: 0.18, type: "triangle" }); tone(740, { at: 0.22, dur: 0.18, type: "triangle" }); },  // 黃燈
+  bad: () => tone(196, { dur: 0.5, type: "sawtooth", vol: 0.05 }),                                       // 紅燈
+  beep: () => tone(1000, { dur: 0.08, vol: 0.08, type: "square" }),                                     // 倒數
+  start: () => { tone(392, { dur: 0.12 }); tone(523, { at: 0.08, dur: 0.18 }); },                       // 開始背景工作
+};
+function sfx(name, ui = false) {
+  if (!sound.on || (ui && !sound.ui) || !SFX[name]) return;
+  try { SFX[name](); } catch { /* 沒有音效裝置 */ }
+}
+function renderSoundBtn() {
+  $("btnSound").textContent = sound.on ? (sound.vol > 0.5 ? "🔊" : "🔉") : "🔇";
+  $("btnSound").title = sound.on ? `音效：開（音量 ${Math.round(sound.vol * 100)}%）· 點一下設定` : "音效：關 · 點一下設定";
+}
+$("btnSound").onclick = async () => {
+  const demo = [["done", "完成"], ["model", "3D 做好"], ["error", "失敗"], ["pop", "排入佇列"], ["sparkle", "收藏"],
+    ["swoosh", "移除"], ["rewind", "復原"], ["shutter", "截圖"], ["ok", "健檢 🟢"], ["warn", "健檢 🟡"], ["bad", "健檢 🔴"], ["beep", "倒數"]];
+  const html = `<label style="display:flex;gap:8px;align-items:center;margin:4px 0"><input type="checkbox" id="sfxOn" ${sound.on ? "checked" : ""}> 開啟音效</label>`
+    + `<label style="display:flex;gap:8px;align-items:center;margin:8px 0">音量 <input type="range" id="sfxVol" min="0.05" max="1" step="0.05" value="${sound.vol}" style="flex:1"> <span id="sfxVolTxt">${Math.round(sound.vol * 100)}%</span></label>`
+    + `<label style="display:flex;gap:8px;align-items:center;margin:4px 0"><input type="checkbox" id="sfxUi" ${sound.ui ? "checked" : ""}> 一般操作也有小聲的「滴」（改名、存檔、設定…）</label>`
+    + `<label style="display:flex;gap:8px;align-items:center;margin:4px 0"><input type="checkbox" id="sfxNotify" ${sound.notify ? "checked" : ""}> 視窗在背景時，工作完成跳出 Windows 通知</label>`
+    + `<div style="margin-top:10px;font-size:12.5px;color:var(--muted)">試聽：</div><div style="display:flex;flex-wrap:wrap;gap:5px;margin-top:5px">`
+    + demo.map(([k, t]) => `<button data-sfx="${k}" style="font-size:12px;padding:3px 9px;border-radius:7px;border:1px solid var(--line-2);background:var(--panel-2);color:var(--text);cursor:pointer">▶ ${t}</button>`).join("")
+    + `</div>`;
+  await askChoice(html, [{ label: "完成", value: true, kind: "primary" }], {
+    title: "🔊 音效與通知", html: true, wide: true,
+    onMount: (box) => {
+      const save = () => {
+        sound.on = box.querySelector("#sfxOn").checked;
+        sound.vol = +box.querySelector("#sfxVol").value;
+        sound.ui = box.querySelector("#sfxUi").checked;
+        sound.notify = box.querySelector("#sfxNotify").checked;
+        box.querySelector("#sfxVolTxt").textContent = Math.round(sound.vol * 100) + "%";
+        localStorage.setItem("ultra.sound", sound.on ? "1" : "0");
+        localStorage.setItem("ultra.vol", String(sound.vol));
+        localStorage.setItem("ultra.uiSfx", sound.ui ? "1" : "0");
+        localStorage.setItem("ultra.notify", sound.notify ? "1" : "0");
+        if (master) master.gain.value = sound.vol;
+        renderSoundBtn();
+      };
+      box.querySelectorAll("input").forEach((i) => i.addEventListener("input", save));
+      box.querySelector("#sfxVol").addEventListener("change", () => sfx("done"));
+      box.querySelector("#sfxNotify").addEventListener("change", (e) => {
+        if (e.target.checked && "Notification" in window && Notification.permission === "default") Notification.requestPermission();
+      });
+      box.querySelectorAll("[data-sfx]").forEach((b) => (b.onclick = () => {
+        const was = sound.on; sound.on = true; sfx(b.dataset.sfx); sound.on = was;
+      }));
+    },
+  });
+};
+renderSoundBtn();
+onJobDone((ev) => {
+  if (!ev || !["done", "error"].includes(ev.status)) return;
+  sfx(ev.status === "error" ? "error" : is3dPhase(ev.phase) || ev.phase === "轉 3D" ? "model" : "done");
+  if (sound.notify && document.hidden && "Notification" in window && Notification.permission === "granted") {
+    try {
+      new Notification(ev.status === "done" ? `✓ ${ev.phase}完成` : `✗ ${ev.phase}失敗`,
+        { body: ev.name || "", icon: "icon.png", silent: true });
+    } catch { /* 有些環境不支援 */ }
+  }
+});
+
+// ---------- ⌨ 快捷鍵
+const KEYS = [
+  ["F1", "使用說明"], ["?", "這個快捷鍵一覽"], ["↑ ↓", "切換作品"], ["Ctrl+F", "搜尋作品"], ["F2", "改名"],
+  ["Delete", "從清單移除（可以復原）"], ["Ctrl+E", "匯出作品包 ZIP"], ["Ctrl+P", "列印前健檢"],
+  ["Ctrl+Shift+S", "3D 截圖（存檔＋複製）"], ["Ctrl+V", "貼上圖片 → 平面圖片轉 3D"],
+  ["Ctrl / Shift＋點", "多選作品一起轉 3D"], ["[ ]", "3D 編輯：筆刷變小／變大"], ["Ctrl+Z", "3D 編輯、混色：復原"], ["Esc", "關閉選單、對話框、全螢幕"],
+];
+function showKeys() {
+  askChoice(`<table class="keys-tbl">${KEYS.map(([k, d]) => `<tr><td>${k.split(" ").map((x) => `<kbd>${esc(x)}</kbd>`).join(" ")}</td><td>${esc(d)}</td></tr>`).join("")}</table>`,
+    [{ label: "關閉", value: null, kind: "primary", focus: true }], { title: "⌨ 鍵盤快捷鍵", html: true, wide: true });
+}
+$("btnKeys").onclick = showKeys;
+const typing = (e) => { const t = e.target; return t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)); };
+document.addEventListener("keydown", (e) => {
+  if (document.querySelector(".cdlg-mask")) return;  // 對話框開著: 交給對話框
+  const k = e.key.toLowerCase(), w = curWork();
+  if (e.ctrlKey && !e.shiftKey && k === "f") { e.preventDefault(); $("txtFind").focus(); $("txtFind").select(); return; }
+  if (typing(e)) return;
+  if (e.key === "?" ) { e.preventDefault(); showKeys(); }
+  else if (e.key === "F2" && w) { e.preventDefault(); renameFlow(w); }
+  else if (e.key === "Delete" && w) {
+    e.preventDefault();
+    if (w.status === "running") { toast("工作中的作品不能移除，請先停止"); return; }
+    askConfirm(`從清單移除「${w.desc || w.name}」？\n檔案會留在硬碟，之後也可以按「復原」放回來。`, { ok: "從清單移除" })
+      .then((ok) => { if (ok) removeWithUndo(w); });
+  } else if (e.ctrlKey && !e.shiftKey && k === "e" && w) { e.preventDefault(); if (w.result) exportZip(w); else toast("要先轉成 3D 才能匯出"); }
+  else if (e.ctrlKey && !e.shiftKey && k === "p" && w) { e.preventDefault(); runPrintCheck(w); }
+  else if (e.ctrlKey && e.shiftKey && k === "s") { e.preventDefault(); takeShot(); }
+});
+
+// ---------- 📋 Ctrl+V 貼上圖片 → 平面圖片轉 3D
+document.addEventListener("paste", async (e) => {
+  if (typing(e) && !(e.clipboardData && [...e.clipboardData.items].some((it) => it.type.startsWith("image/")))) return;
+  const item = e.clipboardData && [...e.clipboardData.items].find((it) => it.type.startsWith("image/"));
+  if (!item) return;
+  e.preventDefault();
+  const f = item.getAsFile();
+  if (!f) return;
+  try {
+    const info = await readFileData(new File([f], f.name && f.name !== "image.png" ? f.name : `貼上的圖片_${Date.now()}.png`, { type: f.type }));
+    uiMode = "2d"; updateModeUI();
+    upload2dFile = info;
+    $("img2d").src = info.preview;
+    $("lbl2d").textContent = info.name;
+    $("dz2dEmpty").classList.add("hidden");
+    $("dz2dPreview").classList.remove("hidden");
+    toast("📋 已貼上圖片：右欄選做法，按下面的按鈕就能轉 3D");
+  } catch (err) { toast(err.message || String(err)); }
+});
+
+// ---------- 🧹 空間與備份
+$("btnSpace").onclick = async () => {
+  let u, bk;
+  try { [u, bk] = await Promise.all([storageUsage(), listBackups()]); } catch (e) { toast(e.message || String(e)); return; }
+  const can = u.orphans.bytes + u.logs.bytes + u.reports.bytes;
+  const row = (t, x, note = "") => `<tr><td>${t}${note ? `<div style="color:var(--muted);font-size:11.5px">${note}</div>` : ""}</td><td>${x.count.toLocaleString()} 個 · ${fmtBytes(x.bytes)}</td></tr>`;
+  const html = `<table class="space-tbl">`
+    + row("📁 作品資料夾", u.works, "圖片、STL、3MF、.blend…（不會動）")
+    + row("🧊 3D 預覽快取", u.previews, "3D 檢視、改色、加底座要用（不會動）")
+    + row("🗑 沒有作品在用的快取", u.orphans, "作品已經刪掉、超過 1 天的快取")
+    + row("📋 3 天前的日誌", u.logs) + row("📦 問題回報 zip", u.reports)
+    + `</table><div style="font-size:12.5px;color:var(--muted)">清理的檔案會丟到資源回收筒，後悔還能救回來。</div>`
+    + `<div style="margin-top:14px;font-weight:600">🛟 作品清單每日備份（保留 7 天）</div>`
+    + (bk.length ? `<table class="space-tbl">${bk.map((b) => `<tr><td>${b.date}（${b.count} 個作品）</td><td><button data-bk="${esc(b.name)}">還原這一天</button></td></tr>`).join("")}</table>`
+      : `<div style="font-size:12.5px;color:var(--muted);margin-top:6px">還沒有備份（每天第一次存檔時自動備份一份）</div>`);
+  const v = await askChoice(html, [
+    { label: "關閉", value: null },
+    { label: can ? `🧹 清理 ${fmtBytes(can)}` : "沒有可以清理的", value: can ? "clean" : null, kind: can ? "primary" : "" },
+  ], {
+    title: "🧹 空間與備份", html: true, wide: true,
+    onMount: (box, done) => box.querySelectorAll("[data-bk]").forEach((b) => (b.onclick = () => done("bk:" + b.dataset.bk))),
+  });
+  if (v === "clean") act(cleanStorage(), (r) => `🧹 已清理 ${r.files} 個檔案（${fmtBytes(r.bytes)}），在資源回收筒`);
+  else if (v && v.startsWith("bk:")) {
+    const name = v.slice(3);
+    if (await askConfirm(`用 ${name.slice(-8, -4)}-${name.slice(-4, -2)}-${name.slice(-2)} 的備份還原作品清單？\n目前的清單會先另存一份，不會刪任何作品檔案。`, { ok: "還原" }))
+      act(restoreBackup(name), (n) => `🛟 已還原作品清單（${n} 個作品）`);
+  }
+};
+
+// ---------- 排序、篩選（記住上次的選擇）
+for (const id of ["selSort", "selFilter"]) {
+  const saved = localStorage.getItem("ultra." + id);
+  if (saved && [...$(id).options].some((o) => o.value === saved)) $(id).value = saved;
+  $(id).onchange = () => { localStorage.setItem("ultra." + id, $(id).value); renderWorks(); };
+}
+
+// ---------- 👋 第一次使用導覽（看過就不再出現；說明頁可以再看）
+const TOUR = [
+  ["#txtDesc", "① 在這裡用一句話描述想要的角色（中文就可以），或按「🎲 隨機角色」。"],
+  ["#btnOneClick", "② 按這顆一鍵產生超精緻圖，接著自動轉成 3D 模型。"],
+  ["#works", "③ 做好的作品都在這裡。右鍵有更多功能：改名、健檢、匯出、Blender…"],
+  ["#btnLog", "④ 遇到問題看這裡的執行日誌；任何時候按 F1 打開使用說明、按 ? 看快捷鍵。"],
+];
+function startTour(step = 0) {
+  document.querySelectorAll(".tour-hi").forEach((x) => x.classList.remove("tour-hi"));
+  document.querySelector(".tour-tip")?.remove();
+  if (step >= TOUR.length) { localStorage.setItem("ultra.tourDone", "1"); return; }
+  const [sel, text] = TOUR[step];
+  const el = sel.split(",").map((q) => document.querySelector(q.trim())).find((x) => x && x.offsetParent);
+  if (!el) { startTour(step + 1); return; }
+  el.classList.add("tour-hi");
+  el.scrollIntoView({ block: "nearest" });
+  const tip = document.createElement("div");
+  tip.className = "tour-tip";
+  tip.innerHTML = `<div>${esc(text)}</div><div class="row2"><span>${step + 1} / ${TOUR.length}</span>`
+    + `<button data-a="skip">略過</button><button class="p" data-a="next">${step + 1 < TOUR.length ? "下一步" : "開始使用"}</button></div>`;
+  document.body.appendChild(tip);
+  const r = el.getBoundingClientRect(), tw = tip.offsetWidth, th = tip.offsetHeight;
+  let x = r.right + 12, y = r.top;
+  if (x + tw > innerWidth - 8) x = Math.max(8, r.left - tw - 12);
+  if (x < 8) { x = Math.min(innerWidth - tw - 8, Math.max(8, r.left)); y = r.bottom + 10; }
+  if (y + th > innerHeight - 8) y = Math.max(8, r.top - th - 10);
+  Object.assign(tip.style, { left: x + "px", top: y + "px" });
+  tip.querySelector('[data-a="skip"]').onclick = () => startTour(TOUR.length);
+  tip.querySelector('[data-a="next"]').onclick = () => startTour(step + 1);
+}
+window.addEventListener("message", (e) => {  // 說明頁的「再看一次導覽」
+  if (e.origin === location.origin && e.data && e.data.type === "chibi3d:tour") startTour(0);
+});
+setTimeout(() => { if (!localStorage.getItem("ultra.tourDone") && !document.querySelector(".cdlg-mask")) startTour(0); }, 2500);
+
+
+// ================================================================ 第二批：備註標籤、多選批次、做完後睡眠／關機、硬碟空間、作品集、3D 檢視工具
+// ---------- 📝 備註與標籤
+async function noteFlow(w) {
+  let ta = null, tg = null;
+  const v = await askChoice(`給「${esc(w.desc || w.name)}」寫備註（例如列印設定、客人、要改的地方），和標籤（用空白或逗號分開）：`, [
+    { label: "取消", value: null }, { label: "儲存", value: "ok", kind: "primary" },
+  ], {
+    title: "📝 備註與標籤", html: true, wide: true,
+    onMount: (box) => {
+      ta = document.createElement("textarea");
+      ta.className = "note-ta"; ta.value = w.note || ""; ta.placeholder = "例如：0.08 mm 層高、PETG 支撐、王小姐的訂單、耳朵要再厚一點…";
+      tg = document.createElement("input");
+      tg.className = "cdlg-input"; tg.value = (w.tags || []).map((t) => "#" + t).join(" ");
+      tg.placeholder = "#訂單 #聖誕節 #已印";
+      const known = (S.tags || []).slice(0, 12).map(([t]) => `<a href="#" data-t="${esc(t)}" style="color:var(--pink);margin-right:6px">#${esc(t)}</a>`).join("");
+      const hint = document.createElement("div");
+      hint.style.cssText = "font-size:12px;color:var(--muted);margin-top:6px";
+      hint.innerHTML = known ? `常用標籤（點一下加入）：${known}` : "標籤可以在清單上方的篩選選單用來只看某一類作品";
+      hint.querySelectorAll("[data-t]").forEach((a) => (a.onclick = (e) => {
+        e.preventDefault();
+        if (!tg.value.includes("#" + a.dataset.t)) tg.value = (tg.value + " #" + a.dataset.t).trim();
+      }));
+      box.querySelector(".cdlg-msg").after(ta, tg, hint);
+      ta.focus();
+    },
+  });
+  if (v !== "ok") return;
+  const tags = tg.value.split(/[\s,，、]+/).map((t) => t.replace(/^#/, "").trim()).filter(Boolean);
+  act(setNote(w.id, ta.value, tags), "📝 已儲存備註與標籤");
+}
+
+// ---------- ☑ 多選批次
+$("pickActions").onclick = async (e) => {
+  const b = e.target.closest("[data-b]");
+  if (!b) return;
+  const ids = [...picked], n = ids.length, a = b.dataset.b;
+  if (!n) return;
+  if (a === "portfolio") { portfolioFlow(ids); return; }
+  if (a === "remove" && !(await askConfirm(`從清單移除選取的 ${n} 個作品？\n檔案會留在硬碟（每日備份也可以還原清單）。`, { ok: "從清單移除" }))) return;
+  const label = { fav: "加入收藏", check: "列印前健檢", export: "匯出作品包", remove: "從清單移除" }[a];
+  toast(`☑ ${label}中…（${n} 個${a === "check" ? "，每個約 5 秒" : ""}）`, 60000);
+  try {
+    const r = await batchWorks(ids, a);
+    if (a === "remove") { picked.clear(); }
+    poll();
+    if (a === "check" && r.results.length) {
+      const icon = { ok: "🟢", warn: "🟡", bad: "🔴" };
+      askChoice(r.results.map((x) => `${icon[x.level]} ${x.name}\n   ${x.summary}`).join("\n")
+        + (r.fail ? `\n\n${r.fail} 個沒辦法健檢（${r.why}）` : ""), [{ label: "關閉", value: null, kind: "primary" }],
+      { title: `🩺 批次健檢結果（${r.ok} 個）`, wide: true });
+    } else {
+      toast(`☑ ${label}：成功 ${r.ok} 個${r.fail ? `，${r.fail} 個沒成功（${r.why}）` : ""}`, 5000);
+    }
+    if (a === "export" && r.ok) openFolder((S.settings && S.settings.out) || "");
+  } catch (err) { toast(err.message || String(err), 6000); }
+};
+
+// ---------- 🖼 作品集網站
+async function portfolioFlow(ids = null) {
+  const favN = (S.works || []).filter((w) => w.fav && w.result).length;
+  const selN = ids ? ids.length : picked.size;
+  const choices = [{ label: "取消", value: null }];
+  if (selN) choices.push({ label: `用選取的 ${selN} 個`, value: "sel", kind: "primary" });
+  if (favN) choices.push({ label: `用收藏 ★ 的 ${favN} 個`, value: "fav", kind: selN ? "" : "primary" });
+  if (choices.length === 1) { toast("先把作品加入收藏 ★，或在清單多選幾個（Ctrl＋點）"); return; }
+  const v = await askChoice("做一個作品集網站：首頁是作品卡片，點進去可以 360° 轉著看 3D。\n"
+    + "做好會用瀏覽器打開，資料夾也可以整包放上 GitHub Pages、Netlify 等免費網站空間。\n"
+    + "還沒做過 3D 分享網頁、3D 模型照的作品，第一次每個要多花約 30 秒（需要 Blender），之後就很快。", choices, { title: "🖼 作品集網站" });
+  if (!v) return;
+  const title = await askText("作品集的標題：", { value: localStorage.getItem("ultra.portfolioTitle") || "我的 3D 公仔作品集", ok: "開始做" });
+  if (title == null) return;
+  localStorage.setItem("ultra.portfolioTitle", title);
+  act(makePortfolio(v === "sel" ? (ids || [...picked]) : null, title), (r) => `🖼 開始做作品集（${r.count} 個作品），做好會用瀏覽器打開`);
+}
+$("btnPortfolio").onclick = () => portfolioFlow(picked.size ? [...picked] : null);
+
+// ---------- ⏻ 做完後睡眠／關機、💾 硬碟空間、標籤篩選選項
+const AFTER_TXT = { none: "不動作", sleep: "睡眠", shutdown: "關機" };
+$("btnPower").onclick = async () => {
+  const cur = (S.power && S.power.after) || "none";
+  const v = await askChoice("佇列裡的工作全部做完之後：\n（會先倒數 60 秒，可以取消；做一次就恢復成「不動作」）\n\n"
+    + "另外，有工作在跑的時候，程式會自動防止電腦睡著，不用改 Windows 的電源設定。", [
+    { label: "取消", value: null },
+    { label: "不動作", value: "none", kind: cur === "none" ? "primary" : "" },
+    { label: "😴 睡眠", value: "sleep", kind: cur === "sleep" ? "primary" : "" },
+    { label: "⏻ 關機", value: "shutdown", kind: cur === "shutdown" ? "danger" : "" },
+  ], { title: "⏻ 做完後" });
+  if (v) act(setAfterQueue(v), `⏻ 做完後：${AFTER_TXT[v]}`);
+};
+let cdEl = null;
+function renderExtras(s) {
+  const pw = s.power || {};
+  $("btnPower").textContent = `⏻ 做完後：${AFTER_TXT[pw.after] || "不動作"}${pw.awake ? " ☕" : ""}`;
+  $("btnPower").classList.toggle("on", pw.after && pw.after !== "none");
+  $("btnPower").title = (pw.awake ? "☕ 有工作在跑：正在防止電腦睡著\n" : "") + "佇列做完後要不要讓電腦睡眠或關機";
+  if (pw.countdown > 0) {
+    if (!cdEl) {
+      cdEl = document.createElement("div");
+      cdEl.className = "countdown";
+      document.body.appendChild(cdEl);
+    }
+    if (pw.countdown <= 10 && pw.countdown !== renderExtras.lastCd) sfx("beep");  // 最後 10 秒每秒「嗶」
+    renderExtras.lastCd = pw.countdown;
+    cdEl.innerHTML = `⏻ 佇列做完了：<b>${pw.countdown}</b> 秒後${pw.after === "shutdown" ? "關機" : "睡眠"}<button>取消</button>`;
+    cdEl.querySelector("button").onclick = () => act(cancelAfterQueue(), "已取消");
+  } else if (cdEl) { cdEl.remove(); cdEl = null; }
+  const free = s.disk_free;
+  const low = typeof free === "number" && free < 3 * 1073741824;
+  $("stDisk").classList.toggle("hidden", !low);
+  if (low) {
+    $("stDisk").textContent = `⚠ 硬碟只剩 ${fmtBytes(free)}`;
+    $("stDisk").title = "作品存放的磁碟快滿了：轉 3D、Blender 可能會失敗。按「🧹 空間與備份」清理，或在「📁 儲存位置」換到別的磁碟";
+  }
+  if (s.portfolio) $("btnPortfolio").textContent = `🖼 作品集 ${s.portfolio.done}/${s.portfolio.total}…`;
+  else $("btnPortfolio").textContent = "🖼 作品集";
+  if (changed("tagopts", s.tags)) {  // 篩選選單加上標籤
+    const sel = $("selFilter"), cur = sel.value || localStorage.getItem("ultra.selFilter") || "all";
+    sel.querySelectorAll("option[data-tag]").forEach((o) => o.remove());
+    for (const [t, n] of s.tags || []) {
+      const o = document.createElement("option");
+      o.value = "#" + t; o.textContent = `#${t}（${n}）`; o.dataset.tag = "1";
+      sel.appendChild(o);
+    }
+    if ([...sel.options].some((o) => o.value === cur)) sel.value = cur;
+  }
+}
+
+// ---------- 👀 3D 檢視工具：自動旋轉、尺寸、背景、視角
+const vt = document.createElement("div");
+vt.className = "vtools";
+vt.innerHTML = `<button data-v="spin" title="自動旋轉">⟳</button><button data-v="dims" title="顯示尺寸（外框＋寬深高）">📏</button>`
+  + `<button data-v="bg" title="背景：深色／淺灰／白（截圖時很好用）">🌗</button><hr>`
+  + `<button data-v="front" title="正面">正</button><button data-v="side" title="側面">側</button>`
+  + `<button data-v="back" title="背面">背</button><button data-v="top" title="上方">上</button>`;
+host.appendChild(vt);
+const vdims = document.createElement("div");
+vdims.className = "vdims hidden";
+host.appendChild(vdims);
+const view = { spin: localStorage.getItem("ultra.spin") === "1", dims: localStorage.getItem("ultra.dims") === "1",
+  bg: +(localStorage.getItem("ultra.bg") || 0) };
+const BGS = [null, 0xe5e7eb, 0xffffff];
+let boxHelper = null, boxFor = null;
+function applyView() {
+  controls.autoRotate = view.spin;
+  controls.autoRotateSpeed = 2.0;
+  scene.background = BGS[view.bg] == null ? null : new THREE.Color(BGS[view.bg]);
+  vt.querySelector('[data-v="spin"]').classList.toggle("on", view.spin);
+  vt.querySelector('[data-v="dims"]').classList.toggle("on", view.dims);
+  vt.querySelector('[data-v="bg"]').classList.toggle("on", view.bg > 0);
+  if (boxHelper && (!view.dims || boxFor !== modelBox || !model)) { scene.remove(boxHelper); boxHelper = null; boxFor = null; }
+  if (view.dims && model && modelBox && !boxHelper) {
+    boxHelper = new THREE.Box3Helper(modelBox.clone(), 0xf472b6);
+    boxFor = modelBox;
+    scene.add(boxHelper);
+  }
+  const show = view.dims && model && modelBox;
+  vdims.classList.toggle("hidden", !show);
+  if (show) {
+    const z = modelBox.getSize(new THREE.Vector3());
+    vdims.textContent = `📏 寬 ${z.x.toFixed(1)} × 深 ${z.z.toFixed(1)} × 高 ${z.y.toFixed(1)} mm`;
+  }
+}
+function viewFrom(dir) {
+  if (!modelBox) return;
+  const size = modelBox.getSize(new THREE.Vector3()), c = modelBox.getCenter(new THREE.Vector3());
+  const vf = THREE.MathUtils.degToRad(camera.fov) / 2;
+  const dist = (Math.max(size.x, size.y, size.z) / 2) / Math.tan(vf) * 1.35 + Math.max(size.x, size.z) / 2;
+  const to = c.clone().add(dir.clone().normalize().multiplyScalar(dist));
+  const from = camera.position.clone(), tFrom = controls.target.clone(), t0 = performance.now();
+  view.spin = false; applyView();
+  const step = (now) => {
+    const k = Math.min(1, (now - t0) / 420), e = 1 - Math.pow(1 - k, 3);
+    camera.position.lerpVectors(from, to, e);
+    controls.target.lerpVectors(tFrom, c, e);
+    if (k < 1) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+vt.onclick = (e) => {
+  const b = e.target.closest("[data-v]");
+  if (!b) return;
+  const v = b.dataset.v;
+  if (v === "spin") { view.spin = !view.spin; localStorage.setItem("ultra.spin", view.spin ? "1" : "0"); }
+  else if (v === "dims") { view.dims = !view.dims; localStorage.setItem("ultra.dims", view.dims ? "1" : "0"); }
+  else if (v === "bg") { view.bg = (view.bg + 1) % BGS.length; localStorage.setItem("ultra.bg", String(view.bg)); }
+  else viewFrom({ front: new THREE.Vector3(0, 0.12, 1), side: new THREE.Vector3(1, 0.12, 0),
+    back: new THREE.Vector3(0, 0.12, -1), top: new THREE.Vector3(0, 1, 0.001) }[v]);
+  applyView();
+};
+renderer.domElement.addEventListener("pointerdown", () => { if (view.spin) { view.spin = false; applyView(); } });
+setInterval(() => { if (boxFor !== modelBox || (view.dims && !boxHelper && model)) applyView(); }, 500);  // 換模型時更新外框
+applyView();

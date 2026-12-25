@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>{{TITLE}} · 3D 模型</title>
+<!-- Chibi3D Studio 產生的互動 3D 分享網頁：單一檔案，不用網路、不用安裝，用瀏覽器打開就能轉著看 -->
+<style>
+  html, body { margin: 0; height: 100%; background: radial-gradient(circle at 50% 35%, #ffffff, #dfe3ea 70%); overflow: hidden;
+    font-family: "Segoe UI", "Microsoft JhengHei", "PingFang TC", "Noto Sans TC", sans-serif; color: #1f2937; }
+  canvas { display: block; touch-action: none; }
+  .info { position: fixed; left: 16px; top: 14px; right: 16px; pointer-events: none; }
+  .info h1 { margin: 0; font-size: clamp(18px, 4vw, 26px); font-weight: 700; text-shadow: 0 1px 0 #fff; }
+  .info .meta { margin-top: 4px; font-size: 13px; color: #4b5563; }
+  .sw { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
+  .sw i { width: 18px; height: 18px; border-radius: 50%; border: 1px solid rgba(0, 0, 0, .18); box-shadow: 0 1px 2px rgba(0, 0, 0, .15); }
+  .bar { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); display: flex; gap: 8px; }
+  .bar button { border: 1px solid rgba(0, 0, 0, .12); background: rgba(255, 255, 255, .9); border-radius: 999px; padding: 8px 14px;
+    font: inherit; font-size: 13px; cursor: pointer; box-shadow: 0 2px 8px rgba(0, 0, 0, .08); }
+  .bar button.on { background: #1f2937; color: #fff; }
+  .hint { position: fixed; right: 14px; bottom: 64px; font-size: 12px; color: #6b7280; text-align: right; pointer-events: none; }
+  .brand { position: fixed; right: 14px; bottom: 18px; font-size: 11.5px; color: #9ca3af; }
+  #load { position: fixed; inset: 0; display: grid; place-items: center; font-size: 14px; color: #6b7280; }
+</style>
+</head>
+<body>
+<div id="load">載入 3D 模型中…</div>
+<div class="info">
+  <h1>{{TITLE}}</h1>
+  <div class="meta">{{META}}</div>
+  <div class="sw" id="sw"></div>
+</div>
+<div class="bar">
+  <button id="bSpin" class="on" title="自動旋轉">⟳ 自動旋轉</button>
+  <button id="bReset" title="回到正面">⌂ 正面</button>
+</div>
+<div class="hint">拖曳旋轉 · 滾輪／雙指縮放 · 右鍵／雙指拖曳移動</div>
+<div class="brand">Made with Chibi3D Studio</div>
+<script type="importmap">{"imports": {"three": "data:text/javascript;base64,{{THREE}}", "orbit": "data:text/javascript;base64,{{ORBIT}}"}}</script>
+<script type="module">
+import * as THREE from "three";
+import { OrbitControls } from "orbit";
+
+// 模型資料: 頂點 (Float32, mm, Z 朝上)、三角形 (Uint32)、每個三角形的印材編號 (Uint8)、印材顏色
+const DATA = {{DATA}};
+const b64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0)).buffer;
+const pos = new Float32Array(b64(DATA.pos)), idx = new Uint32Array(b64(DATA.idx)), lab = new Uint8Array(b64(DATA.lab));
+const pal = DATA.palette.map((h) => new THREE.Color(h).convertSRGBToLinear());
+document.getElementById("sw").innerHTML = DATA.palette.map((h) => `<i style="background:${h}" title="${h}"></i>`).join("");
+
+let geo = new THREE.BufferGeometry();
+geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+geo.setIndex(new THREE.BufferAttribute(idx, 1));
+geo.computeVertexNormals();          // 平滑表面
+geo = geo.toNonIndexed();            // 每個三角形自己的頂點: 色塊邊界才是硬邊
+const col = new Float32Array(lab.length * 9);
+for (let t = 0; t < lab.length; t++) {
+  const c = pal[lab[t]] || pal[0];
+  for (let k = 0; k < 3; k++) col.set([c.r, c.g, c.b], t * 9 + k * 3);
+}
+geo.setAttribute("color", new THREE.BufferAttribute(col, 3));
+geo.rotateX(-Math.PI / 2);           // Z 朝上 -> three.js 的 Y 朝上
+geo.computeBoundingBox();
+const bb = geo.boundingBox, size = new THREE.Vector3(), center = new THREE.Vector3();
+bb.getSize(size); bb.getCenter(center);
+geo.translate(-center.x, -bb.min.y, -center.z);
+
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.shadowMap.enabled = true;
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+const R = Math.max(size.x, size.y, size.z);
+const cam = new THREE.PerspectiveCamera(35, 1, R / 100, R * 100);
+const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55, metalness: 0 }));
+mesh.castShadow = true;
+scene.add(mesh);
+const floor = new THREE.Mesh(new THREE.CircleGeometry(R * 3, 64), new THREE.ShadowMaterial({ opacity: 0.18 }));
+floor.rotation.x = -Math.PI / 2; floor.receiveShadow = true; scene.add(floor);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x8a8f99, 1.6));
+const key = new THREE.DirectionalLight(0xffffff, 2.2);
+key.position.set(R, R * 2, R * 1.5); key.castShadow = true;
+key.shadow.mapSize.set(2048, 2048);
+Object.assign(key.shadow.camera, { left: -R, right: R, top: R * 1.5, bottom: -R, near: R / 10, far: R * 8 });
+scene.add(key);
+const rim = new THREE.DirectionalLight(0xffffff, 1.0); rim.position.set(-R, R, -R * 2); scene.add(rim);
+
+const ctl = new OrbitControls(cam, renderer.domElement);
+ctl.enableDamping = true; ctl.autoRotate = true; ctl.autoRotateSpeed = 1.6;
+const home = () => { cam.position.set(0, size.y * 0.62, R * 2.6); ctl.target.set(0, size.y * 0.45, 0); ctl.update(); };
+home();
+function resize() { renderer.setSize(innerWidth, innerHeight); cam.aspect = innerWidth / innerHeight; cam.updateProjectionMatrix(); }
+addEventListener("resize", resize); resize();
+const bSpin = document.getElementById("bSpin");
+bSpin.onclick = () => { ctl.autoRotate = !ctl.autoRotate; bSpin.classList.toggle("on", ctl.autoRotate); };
+document.getElementById("bReset").onclick = home;
+renderer.domElement.addEventListener("pointerdown", () => { ctl.autoRotate = false; bSpin.classList.remove("on"); });
+document.getElementById("load").remove();
+renderer.setAnimationLoop(() => { ctl.update(); renderer.render(scene, cam); });
+</script>
+</body>
+</html>

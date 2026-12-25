@@ -16,6 +16,7 @@ import glob
 import json
 import os
 import re
+import math
 import shutil
 import subprocess
 import sys
@@ -45,7 +46,7 @@ from webrpc import RpcError  # noqa: E402
 
 NO_WINDOW = cc.NO_WINDOW
 WORK_KEYS = ("id", "name", "dir", "desc", "subject", "style", "created", "images", "chosen", "gen", "preset3d", "base", "fav",
-             "src3d", "runs", "view3d", "bases", "mixes", "edits3d", "blend")
+             "src3d", "runs", "view3d", "bases", "mixes", "edits3d", "blend", "blender_files", "checks", "note", "tags")
 RUN_KIND_NAME = {"gen2d": "生圖", "prep": "整理概念圖", "3d": "轉 3D", "base": "底座 / 掛環", "import": "匯入圖片",
                  "mix": "混色調色盤", "recolor": "3D 編輯（換色 / 塗色）", "blend": "轉成 Blender 專案"}
 WORK_DIR_RE = re.compile(r"^\d{8}-\d{6}_[a-z0-9_]+$")  # 本程式建立的作品資料夾 (刪除檔案前檢查)
@@ -59,6 +60,7 @@ def redact(text):
     for h in {home, home.replace("\\", "/"), home.lower()}:
         text = text.replace(h, "%USERPROFILE%")
     text = re.sub(r"hf_[A-Za-z0-9]{8,}", "hf_***", text)
+    text = re.sub(r"LLM_[A-Za-z0-9_-]{8,}", "LLM_***", text)  # Meta Model API 金鑰
     return re.sub(r"AIza[A-Za-z0-9_-]{16,}", "AIza***", text)
 
 
@@ -72,6 +74,18 @@ def has_gemini_key():
         except OSError:
             pass
     return bool((os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or "").strip())
+
+
+def has_meta_key():
+    """本機設定檔或環境變數是否已有 Meta Model API 金鑰 (Muse Image 2)"""
+    if os.path.isfile(cc.META_KEY_FILE):
+        try:
+            with open(cc.META_KEY_FILE, encoding="utf-8") as f:
+                if f.read().strip():
+                    return True
+        except OSError:
+            pass
+    return bool((os.environ.get("META_MODEL_API_KEY") or os.environ.get("MODEL_API_KEY") or "").strip())
 
 
 def antigravity_connected():
@@ -120,7 +134,13 @@ class Studio:
         self.job = None  # None / "run" (本機 GPU 佇列在跑) / "install"
         self.proc = None
         self.current = None
-        self._blending = set()  # 正在轉成 Blender 專案的作品 id
+        self._blending = {}  # 正在用 Blender 處理的作品: id -> {label, msg, t0}
+        self._trash = {}  # 剛從清單移除的作品 (可復原 10 分鐘): id -> (原本位置, 作品, 時間)
+        self.job_portfolio = None  # 作品集網站製作中: {"done", "total"}
+        self.after_queue = "none"  # 佇列做完後: none / sleep / shutdown (做一次就回到 none)
+        self.after_deadline = 0  # > 0: 倒數中, 到這個時間就睡眠 / 關機
+        self.awake = False  # 目前有沒有叫 Windows 不要睡
+        self._disk = (0, None)  # (時間, 剩餘 bytes)
         self._blender_cache = None  # (時間, blender.exe 路徑): 介面每秒問狀態, 不要每次都掃資料夾
         self.queue = []  # 本機 GPU/3D 工作佇列: {"kind": "gen"/"3d"/"base", "wid", ...}
         self.worker = None
@@ -175,6 +195,7 @@ class Studio:
         with self.lock:
             if self.job == "move":  # 作品庫正在搬, 寫了會在舊位置又長出一份清單
                 return
+            self._backup_works()
             cc.save_works([{k: w.get(k) for k in WORK_KEYS} for w in self.works])
 
     def settings(self):
@@ -461,9 +482,170 @@ class Studio:
             shutil.rmtree(d, ignore_errors=True)
             self.log(f"已刪除 {d}")
         with self.lock:
+            idx = next((i for i, x in enumerate(self.works) if x["id"] == wid), len(self.works))
+            if not delete_files:  # 只從清單移除: 留著 10 分鐘, 按「復原」可以放回原位
+                self._trash[wid] = (idx, w, time.time())
             self.works = [x for x in self.works if x["id"] != wid]
         self.save()
         return True, ""
+
+    def undo_remove(self, wid):
+        with self.lock:
+            for k in [k for k, v in self._trash.items() if time.time() - v[2] > 600]:
+                self._trash.pop(k, None)
+            got = self._trash.pop(wid, None)
+            if not got:
+                return False
+            idx, w, _ = got
+            w.update(status="idle", progress=0, msg="", detail="")
+            self.works.insert(min(idx, len(self.works)), w)
+        self.save()
+        self.log(f"已復原作品：{w.get('desc') or w['name']}")
+        return True
+
+    def rename_work(self, wid, desc):
+        """改作品顯示的名稱 (描述); 資料夾和檔名不動 (避免路徑、快取對不上)"""
+        w = self.work(wid)
+        desc = (desc or "").strip()
+        if not w or not desc:
+            return False
+        w["desc"] = desc[:200]
+        self.save()
+        return True
+
+    # ---------- 作品清單備份: 每天第一次存檔時留一份, 保留 7 份
+    def _backup_works(self):
+        src = cc.works_file()
+        if not os.path.isfile(src):
+            return
+        dst = src + time.strftime(".bak-%Y%m%d")
+        if os.path.exists(dst):
+            return
+        try:
+            shutil.copyfile(src, dst)
+            for old in sorted(glob.glob(src + ".bak-*"))[:-7]:
+                os.remove(old)
+        except OSError:
+            pass
+
+    def list_backups(self):
+        src = cc.works_file()
+        out = []
+        for p in sorted(glob.glob(src + ".bak-*"), reverse=True):
+            try:
+                n = len(cc._load_json(p, []))
+            except Exception:
+                n = 0
+            day = p.rsplit("-", 1)[-1]
+            out.append({"name": os.path.basename(p), "date": f"{day[:4]}-{day[4:6]}-{day[6:8]}", "count": n,
+                        "bytes": os.path.getsize(p)})
+        return out
+
+    def restore_backup(self, name):
+        src = cc.works_file()
+        p = os.path.join(os.path.dirname(src), os.path.basename(name))
+        if not (os.path.isfile(p) and os.path.basename(p).startswith(os.path.basename(src) + ".bak-")):
+            raise RpcError("找不到這個備份")
+        if self.job or self.cloud_job or self.queue or self.cloud_queue:
+            raise RpcError("有工作在跑或排隊中，等它們做完再還原")
+        shutil.copyfile(src, src + time.strftime(".before-restore-%Y%m%d-%H%M%S"))  # 還原前的也留一份
+        shutil.copyfile(p, src)
+        self.load_works()
+        self.log(f"已從備份還原作品清單：{os.path.basename(p)}（{len(self.works)} 個作品）")
+        return len(self.works)
+
+    # ---------- 列印前健檢 (core/printcheck.py, venv, 幾秒)
+    def print_check(self, w):
+        img = self.image_3d(w)
+        if not img or not w.get("result"):
+            raise RpcError("要先轉成 3D 才能做列印前健檢")
+        base_stl = (w.get("base") or {}).get("stl") or ""
+        cmd = [cc.venv_python(self.cfg["venv"]), "-u", cc.CHECK_WORKER, img, "--bed", str(self.cfg.get("bed_mm", 256))]
+        if base_stl and os.path.isfile(base_stl):
+            cmd += ["--base-stl", base_stl]
+        try:
+            r = worker.run_worker(cmd, env=cc.worker_env(self.cfg["venv"]), on_output=lambda s: None)
+        except worker.WorkerError as e:
+            raise RpcError(f"健檢失敗：{e.why or e.last or e}")
+        if not r:
+            raise RpcError("健檢沒有結果，按右下角「執行日誌」看詳細訊息")
+        r["t"] = time.time()
+        _dict_field(w, "checks")[w.get("view3d") or "local"] = r
+        self.save()
+        return r
+
+    # ---------- 儲存空間
+    def _known_keys(self):
+        """所有分頁 (本頁、圖片 → 3D、直接捏塑) 還在用的圖片 -> 預覽快取的 name_key; 不在這裡的快取才算沒人用"""
+        paths = set()
+        for w in self.works:
+            for im in w.get("images") or []:
+                paths.add(im.get("path", ""))
+        sysdir = os.path.dirname(progress_state.preview_dir())
+
+        def walk(o):
+            if isinstance(o, dict):
+                for v in o.values():
+                    walk(v)
+            elif isinstance(o, list):
+                for v in o:
+                    walk(v)
+            elif isinstance(o, str) and re.search(r"\.(png|jpe?g|webp|bmp|glb|obj|stl|ply)$", o, re.I):
+                paths.add(o)
+        for fn in glob.glob(os.path.join(sysdir, "*.json")):  # 其他分頁的清單、結果
+            try:
+                with open(fn, encoding="utf-8") as f:
+                    walk(json.load(f))
+            except Exception:
+                pass
+        keys = set()
+        for p in [p for p in paths if p]:
+            for v in (p, os.path.splitext(p)[0] + "_clean.png"):
+                for v2 in (v, self.cloud_copy(v)):
+                    keys.add(progress_state.name_key(v2))
+        return keys
+
+    def storage_usage(self, details=False):
+        def size(paths):
+            n = 0
+            for p in paths:
+                try:
+                    n += os.path.getsize(p)
+                except OSError:
+                    pass
+            return n
+
+        def tree(d):
+            return [os.path.join(r, f) for r, _, fs in os.walk(d) for f in fs] if d and os.path.isdir(d) else []
+        prev = progress_state.preview_dir()
+        keys = self._known_keys()
+        old = time.time() - 86400
+        orphans = []
+        for f in glob.glob(os.path.join(prev, "*")):
+            fn = os.path.basename(f)
+            if os.path.isfile(f) and os.path.getmtime(f) < old and not any(fn.startswith(k + "_") for k in keys):
+                orphans.append(f)
+        logs = [f for f in glob.glob(os.path.join(LOG_DIR, "*.log")) if os.path.getmtime(f) < time.time() - 3 * 86400]
+        reports = glob.glob(os.path.join(REPORT_DIR, "*.zip"))
+        work_files = [f for w in self.works for f in tree(w["dir"])]
+        r = {"works": {"count": len(self.works), "bytes": size(work_files)},
+             "previews": {"count": len(glob.glob(os.path.join(prev, "*"))), "bytes": size(tree(prev))},
+             "orphans": {"count": len(orphans), "bytes": size(orphans)},
+             "logs": {"count": len(logs), "bytes": size(logs)},
+             "reports": {"count": len(reports), "bytes": size(reports)}}
+        if details:
+            r["_files"] = orphans + logs + reports
+        return r
+
+    def clean_storage(self):
+        """清掉沒人用的預覽快取 (超過 1 天)、3 天前的日誌、問題回報 zip -> 一律丟資源回收筒 (可以救回來)"""
+        u = self.storage_usage(details=True)
+        files = u.pop("_files")
+        freed = sum(u[k]["bytes"] for k in ("orphans", "logs", "reports"))
+        if files:
+            _recycle(files)
+        self.log(f"🧹 清理空間：{len(files)} 個檔案丟到資源回收筒（約 {freed / 1048576:.1f} MB）")
+        return {"files": len(files), "bytes": freed}
 
     def export(self, wid):
         """作品包 zip: 概念圖 (選中的)、STL、兩個 3MF、提示詞、CREDITS.txt"""
@@ -477,6 +659,8 @@ class Studio:
         files += glob.glob(os.path.join(w["dir"], "*_prompt_*.json"))
         if w.get("blend"):
             files.append(w["blend"])
+        bf = w.get("blender_files") or {}
+        files += [bf.get("render"), bf.get("video")]  # Blender 拍過的 3D 模型照、3D 模型 360° 影片 (有才放)
         if w.get("base"):
             files += [w["base"].get("stl"), w["base"].get("3mf")]
         mixes = [m for m in w.get("mixes") or [] if os.path.isfile(m.get("path", ""))]
@@ -1456,63 +1640,323 @@ class Studio:
             c = self._blender_cache = (time.time(), cc.detect_blender(self.cfg))
         return c[1]
 
-    def make_blend(self, w):
-        """把目前檢視中的 3D 結果存成 Blender 專案 (core/to_blend.py 在 Blender 裡跑, 十幾秒);
-        不進 3D 佇列 (不用等前面的轉換, 也不需要 venv), 一個作品同時只轉一次。回傳 .blend 路徑"""
+    # 用 Blender 做的事: task -> (名稱, to_blend.py 的參數)
+    BLENDER_TASKS = {"blend": ("轉成 Blender 專案", "--out"), "render": ("拍 3D 模型照", "--render"),
+                     "video": ("拍 3D 模型 360° 影片", "--video"), "export": ("匯出模型", "--export"),
+                     "listing": ("做上架素材包", "--angles"), "share": ("做 3D 分享網頁", "--share")}
+    PRICING = {"mult": 4.0, "labor": 150}  # 建議售價 = 材料費 × mult + labor (NT$); config.json 的 pricing 可以改
+    EXPORT_FMTS = {"usdz": "USDZ（iPhone / iPad AR）", "glb": "GLB（網頁、遊戲引擎）", "fbx": "FBX（Unity、Maya…）",
+                   "obj": "OBJ（大部分 3D 軟體）"}
+
+    def blender_label(self, task, fmt=""):
+        if task == "export":
+            return f"匯出 {fmt.upper()}"
+        return self.BLENDER_TASKS[task][0]
+
+    def _blender_out(self, w, task, fmt):
+        name = w["name"]
+        if task == "blend":  # 不覆蓋已經有的 .blend (使用者可能在 Blender 裡改過): 作品.blend、作品_2.blend …
+            out, n = os.path.join(w["dir"], f"{name}.blend"), 2
+            while os.path.exists(out):
+                out, n = os.path.join(w["dir"], f"{name}_{n}.blend"), n + 1
+            return out
+        if task == "listing":  # 資料夾 (之後再壓成 zip)
+            return os.path.join(w["dir"], f"{name}_上架素材")
+        return os.path.join(w["dir"], {"render": f"{name}_3D模型照.png", "video": f"{name}_3D模型360.mp4",
+                                       "share": f"{name}_3D分享.html"}.get(task)
+                            or f"{name}.{fmt}")
+
+    def blender_run(self, w, task="blend", fmt=""):
+        """用 Blender 處理目前檢視中的 3D 結果 (core/to_blend.py): blend 存專案 / render 3D 模型照 / video 3D 模型 360° 影片 /
+        export 匯出 fmt。不進 3D 佇列 (不用等前面的轉換, 也不需要 venv), 一個作品同時只跑一件。回傳輸出檔路徑"""
+        if task not in self.BLENDER_TASKS or (task == "export" and fmt not in self.EXPORT_FMTS):
+            raise RpcError("不認得的 Blender 工作")
         blender = cc.detect_blender(self.cfg)
         if not blender:
             raise RpcError("找不到 Blender：請先安裝 Blender，或在設定裡指定 blender.exe 的位置")
         img = self.image_3d(w)
         if not img or not w.get("result"):
-            raise RpcError("要先轉成 3D 才能轉成 Blender 專案")
+            raise RpcError("要先轉成 3D 才能用 Blender 處理")
         prev, key = progress_state.preview_dir(), progress_state.name_key(img)
         npz = os.path.join(prev, f"{key}_mesh.npz")
         if not os.path.isfile(npz):
             raise RpcError("找不到這個模型的轉換快取，請先重新轉一次 3D")
+        label = self.blender_label(task, fmt)
         with self.lock:
             if w["id"] in self._blending:
-                raise RpcError("這個作品正在轉成 Blender 專案，等一下就好")
-            self._blending.add(w["id"])
+                raise RpcError(f"這個作品的「{self._blending[w['id']]['label']}」還在跑，等它做完再試")
+            self._blending[w["id"]] = {"label": label, "msg": "啟動 Blender…", "t0": time.time()}
         try:
-            # 不覆蓋已經有的 .blend (使用者可能在 Blender 裡改過): 作品.blend、作品_2.blend …
-            out, n = os.path.join(w["dir"], f"{w['name']}.blend"), 2
-            while os.path.exists(out):
-                out, n = os.path.join(w["dir"], f"{w['name']}_{n}.blend"), n + 1
-            full = os.path.join(prev, f"{key}_full.glb")
-            base = (w.get("base") or {}).get("glb_ams") or ""
+            out = self._blender_out(w, task, fmt)
             cmd = [blender, "--background", "--factory-startup", "--python-exit-code", "1",
-                   "--python", cc.BLEND_WORKER, "--", "--npz", npz, "--out", out,
+                   "--python", cc.BLEND_WORKER, "--", "--npz", npz, self.BLENDER_TASKS[task][1], out,
                    "--name", w.get("desc") or w["name"]]
-            if os.path.isfile(full):
-                cmd += ["--full", full]
-            if os.path.isfile(base):
-                cmd += ["--base", base]
-            self.log(f"\n===== 轉成 Blender 專案：{os.path.basename(img)} =====")
+            if task in ("listing", "share"):
+                cmd += ["--meta", self._share_meta(w)]
+            if task == "listing":  # 一次 Blender: 多角度照 + 360° 影片 + 分享網頁
+                if os.path.isdir(out):
+                    shutil.rmtree(out, ignore_errors=True)
+                cmd += ["--video", os.path.join(out, "06_360度旋轉.mp4"), "--share", os.path.join(out, "07_互動3D（瀏覽器打開）.html")]
+            if task == "blend":
+                full = os.path.join(prev, f"{key}_full.glb")
+                base = (w.get("base") or {}).get("glb_ams") or ""
+                if os.path.isfile(full):
+                    cmd += ["--full", full]
+                if os.path.isfile(base):
+                    cmd += ["--base", base]
+            self.log(f"\n===== {label}：{os.path.basename(img)} =====")
             self.log("> " + " ".join(f'"{c}"' if " " in c else c for c in cmd))
-            run = self._new_run("blend", "blender", "轉成 Blender 專案（Blender）", "local", blender=blender)
+            run = self._new_run("blend", "blender", f"{label}（Blender）", "local", blender=blender, task=task, fmt=fmt)
+
+            def on_step(i, total, msg):
+                self._blending[w["id"]]["msg"] = f"{msg}（{i}/{total}）"
+                self.log(f"[Blender {i}/{total}] {msg}")
+
             t0 = time.time()
             try:
-                r = worker.run_worker(cmd, env=dict(os.environ, PYTHONIOENCODING="utf-8"),
-                                      on_step=lambda i, total, msg: self.log(f"[Blender {i}/{total}] {msg}"),
+                r = worker.run_worker(cmd, env=dict(os.environ, PYTHONIOENCODING="utf-8"), on_step=on_step,
                                       on_detail=lambda msg: self.log("  · " + msg), on_output=self.log)
             except worker.WorkerError as e:
                 run.update(status="error", msg=e.last or str(e), t_start=t0, t_end=time.time(),
                            sec=round(time.time() - t0, 1), steps=[])
                 self._add_run(w, run)
                 self.save()
-                self.log(f"!! 轉成 Blender 專案失敗：{e}")
-                raise RpcError(f"轉成 Blender 專案失敗：{e.why or e.last or e}")
+                self.log(f"!! {label}失敗：{e}")
+                raise RpcError(f"{label}失敗：{e.why or e.last or e}")
+            if task == "listing" and r and os.path.isdir(out):
+                out = self._listing_finish(w, out)
             if not (r and os.path.isfile(out)):
-                raise RpcError("Blender 沒有產生專案檔，按右下角「執行日誌」看詳細訊息")
+                raise RpcError(f"Blender 沒有產生檔案（{label}），按右下角「執行日誌」看詳細訊息")
             run.update(status="done", msg="", t_start=t0, t_end=time.time(), sec=round(time.time() - t0, 1), steps=[])
             self._add_run(w, run)
-            w["blend"] = out
-            self.log(f"已存成 Blender 專案：{out}")
+            if task == "blend":
+                w["blend"] = out
+            files = _dict_field(w, "blender_files")
+            files[fmt or task] = out
+            self.log(f"{label}完成：{out}")
             self.save()
             return out
         finally:
             with self.lock:
-                self._blending.discard(w["id"])
+                self._blending.pop(w["id"], None)
+
+    def _blend_info(self, wid):
+        b = self._blending.get(wid)
+        return {"label": b["label"], "msg": b["msg"], "sec": int(time.time() - b["t0"])} if b else None
+
+    def _share_meta(self, w):
+        r = w.get("result") or {}
+        size = r.get("size_mm") or []
+        parts = []
+        if len(size) == 3:
+            parts.append(f"約 {size[0]:.0f} × {size[1]:.0f} × {size[2]:.0f} mm（寬×深×高）")
+        if r.get("palette"):
+            parts.append(f"{len(r['palette'])} 色多色列印")
+        return " · ".join(parts)
+
+    def pricing(self, w):
+        """材料費與建議售價 (有底座就用含底座的版本, 那才是實際印的)"""
+        est = self.print_estimate(w, bool(w.get("base"))) or self.print_estimate(w)
+        if not est:
+            return None
+        pc = dict(self.PRICING, **(self.cfg.get("pricing") or {}))
+        price = est["cost"] * float(pc["mult"]) + float(pc["labor"])
+        price = int(math.ceil(price / 10.0) * 10)  # 取到 10 元
+        return dict(est, mult=pc["mult"], labor=pc["labor"], price=price)
+
+    def _listing_text(self, w):
+        r = w.get("result") or {}
+        title = w.get("desc") or w.get("subject") or w["name"]
+        size = r.get("size_mm") or []
+        pal = r.get("palette") or []
+        pr = self.pricing(w)
+        s = self.settings()
+        keys = licensing.used_components(w.get("gen"), w.get("preset3d"))
+        no_com = [licensing.COMPONENTS[k]["name"] for k in keys if licensing.COMPONENTS[k]["commercial"] == "no"]
+        cond = [licensing.COMPONENTS[k]["name"] for k in keys if licensing.COMPONENTS[k]["commercial"] == "cond"]
+        L = [f"【商品名稱】{title}（3D 列印多色 Q 版公仔）", ""]
+        if len(size) == 3:
+            L.append(f"【尺寸】約 寬 {size[0]:.0f} × 深 {size[1]:.0f} × 高 {size[2]:.0f} mm")
+        if pal:
+            L.append(f"【顏色】{len(pal)} 色多色一體列印（不是上色，不會掉漆）")
+        L.append(f"【材質】{s.get('material', 'PLA')}（環保可分解塑料）")
+        if pr:
+            L.append(f"【重量】約 {pr['grams']:.0f} g")
+        L += ["", "【商品特色】",
+              "・原創 Q 版造型，AI 設計＋3D 列印，數量有限",
+              "・多色一體成形，色塊分明、不用上色",
+              "・適合擺在桌上、書架、車上，也很適合送禮、收藏",
+              "", "【注意事項】",
+              "・3D 列印成品表面會有細微層紋，屬正常現象",
+              "・手工製作，顏色依實際線材可能略有差異",
+              "・請勿放在高溫處（例如夏天的車內儀表板）",
+              "", "【圖片與影片】",
+              "01～04：四個角度的 3D 模型照（01 當主圖）",
+              "05：四格拼圖（一張看完四個角度）",
+              "06：360° 旋轉影片（適合社群、商品頁影片欄）",
+              "07：互動 3D 網頁，客人用瀏覽器打開可以自己轉著看",
+              "", "=" * 40, "以下給你自己看，不要貼到商品頁", "=" * 40]
+        if pr:
+            L += [f"材料費約 NT${pr['cost']:.0f}（{pr['material']} {pr['grams']:.0f} g × NT${pr['price_per_kg']:.0f}/kg，填充 {pr['infill'] * 100:.0f}%）",
+                  f"建議售價 NT${pr['price']}（材料費 × {pr['mult']:g} ＋ 手工 NT${pr['labor']:g}，取到 10 元）",
+                  "沒算進去：多色換料清料、支撐、電費、機台折舊、運費。多色列印的清料可能比模型本身還重，定價請留空間。",
+                  "（倍率和手工費可以在 config.json 的 pricing 改：{\"mult\": 4, \"labor\": 150}）"]
+        else:
+            L.append("材料費：算不出來（找不到 STL）")
+        L.append("")
+        if no_com:
+            L.append(f"⚠ 這個作品用到「不可商用」的模型：{'、'.join(no_com)}。不能拿來賣，請換成可商用的模型重新產生。")
+        elif cond:
+            L.append(f"⚠ 用到「有條件可商用」的模型：{'、'.join(cond)}。販售前請看 CREDITS.txt 的條件（例如年營收、地區限制）。")
+        else:
+            L.append("✓ 用到的模型都可以商用；細節見 CREDITS.txt。")
+        return "\n".join(L) + "\n"
+
+    def _listing_finish(self, w, folder):
+        """上架素材資料夾: 加商品文案、CREDITS.txt, 壓成 <name>_上架素材.zip; 回傳 zip 路徑"""
+        with open(os.path.join(folder, "00_商品文案.txt"), "w", encoding="utf-8-sig") as f:
+            f.write(self._listing_text(w))
+        self.write_credits(w)
+        cr = os.path.join(w["dir"], "CREDITS.txt")
+        if os.path.isfile(cr):
+            shutil.copyfile(cr, os.path.join(folder, "CREDITS.txt"))
+        dst = folder + ".zip"
+        with zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as z:
+            for fn in sorted(os.listdir(folder)):
+                z.write(os.path.join(folder, fn), fn)
+        _dict_field(w, "blender_files")["listing_dir"] = folder
+        return dst
+
+    # ---------- 工作中不讓電腦睡著、佇列做完後睡眠 / 關機 (背景執行緒每 2 秒看一次)
+    def busy(self):
+        return bool(self.job == "run" or self.cloud_job or self.queue or self.cloud_queue or self._blending)
+
+    def power_loop(self):
+        import ctypes
+        ES_CONTINUOUS, ES_SYSTEM_REQUIRED = 0x80000000, 0x00000001
+        was_busy = False
+        while True:
+            b = self.busy()
+            try:
+                if b and not self.awake:
+                    ctypes.windll.kernel32.SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)
+                    self.awake = True
+                elif not b and self.awake:
+                    ctypes.windll.kernel32.SetThreadExecutionState(ES_CONTINUOUS)
+                    self.awake = False
+            except Exception:
+                pass
+            if was_busy and not b and self.after_queue != "none" and not self.after_deadline:
+                self.after_deadline = time.time() + 60
+                self.log(f"⏻ 佇列做完了：60 秒後{'關機' if self.after_queue == 'shutdown' else '睡眠'}（可以在畫面上取消）")
+            if b and self.after_deadline:  # 倒數中又有新工作: 取消倒數
+                self.after_deadline = 0
+            if self.after_deadline and time.time() >= self.after_deadline:
+                mode, self.after_queue, self.after_deadline = self.after_queue, "none", 0
+                self.log(f"⏻ 執行：{'關機' if mode == 'shutdown' else '睡眠'}")
+                try:
+                    if mode == "shutdown":
+                        subprocess.Popen(["shutdown", "/s", "/t", "5", "/c", "Chibi3D：佇列做完了，5 秒後關機"],
+                                         creationflags=NO_WINDOW)
+                    else:
+                        ctypes.windll.powrprof.SetSuspendState(False, False, False)
+                except Exception as e:
+                    self.log(f"!! {e}")
+            was_busy = b
+            time.sleep(2)
+
+    def disk_free(self):
+        t, v = self._disk
+        if time.time() - t > 30:
+            try:
+                v = shutil.disk_usage(self.settings()["out"] if os.path.isdir(self.settings()["out"]) else os.path.expanduser("~")).free
+            except Exception:
+                v = None
+            self._disk = (time.time(), v)
+        return v
+
+    # ---------- 作品集網站: 首頁卡片 + 每個作品一頁互動 3D (Blender 做的分享網頁, 已經有就沿用)
+    def make_portfolio(self, works, title):
+        root = os.path.join(self.settings()["out"], "作品集", time.strftime("%Y%m%d-%H%M%S"))
+        os.makedirs(root, exist_ok=True)
+        esc = lambda t: (str(t or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;"))
+        cards = []
+        for i, w in enumerate(works):
+            self.job_portfolio = {"done": i, "total": len(works), "name": w.get("desc") or w["name"]}
+            share = (w.get("blender_files") or {}).get("share")
+            if not (share and os.path.isfile(share)):
+                share = self.blender_run(w, "share")
+            page = f"{i + 1:02d}_{w['id']}.html"
+            shutil.copyfile(share, os.path.join(root, page))
+            r = w.get("result") or {}
+            photo = (w.get("blender_files") or {}).get("render")  # Blender 拍的 3D 模型照 (乾淨、攝影棚打光); 沒有就補拍
+            if not (photo and os.path.isfile(photo)):
+                try:
+                    photo = self.blender_run(w, "render")
+                except RpcError as e:
+                    self.log(f"  · {w.get('desc') or w['name']}：拍 3D 模型照失敗，改用轉 3D 的預覽圖（{e}）")
+                    photo = None
+            thumb = next((p for p in (photo, r.get("preview_big"), r.get("preview")) if p and os.path.isfile(p)), "")
+            img = ""
+            if thumb:
+                img = f"{i + 1:02d}_{w['id']}{os.path.splitext(thumb)[1]}"
+                shutil.copyfile(thumb, os.path.join(root, img))
+            size = r.get("size_mm") or []
+            meta = " · ".join(x for x in [
+                f"高 {size[2]:.0f} mm" if len(size) == 3 else "", f"{len(r.get('palette') or [])} 色" if r.get("palette") else ""] if x)
+            tags = "".join(f"<span class='tag'>#{esc(t)}</span>" for t in w.get("tags") or [])
+            sw = "".join(f"<i style='background:{esc(c)}'></i>" for c in (r.get("palette") or [])[:16])
+            img_tag = f"<img src='{img}' alt='' loading='lazy'>" if img else ""
+            cards.append(f"<a class='card' href='{page}'><div class='th'>{img_tag}"
+                         f"<span class='go'>⟳ 3D</span></div><div class='tx'><b>{esc(w.get('desc') or w['name'])}</b>"
+                         f"<div class='m'>{esc(meta)}</div><div class='sw'>{sw}</div>{tags}</div></a>")
+        html = f"""<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>{esc(title)}</title>
+<style>
+body{{margin:0;font-family:"Segoe UI","Microsoft JhengHei","PingFang TC","Noto Sans TC",sans-serif;background:#f4f5f8;color:#1f2937}}
+header{{padding:36px 24px 18px;text-align:center}} h1{{margin:0;font-size:clamp(24px,5vw,38px)}}
+header p{{color:#6b7280;margin:8px 0 0}}
+.grid{{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:18px;padding:12px 24px 50px;max-width:1300px;margin:0 auto}}
+.card{{background:#fff;border-radius:16px;overflow:hidden;text-decoration:none;color:inherit;box-shadow:0 2px 10px rgba(0,0,0,.06);transition:.2s}}
+.card:hover{{transform:translateY(-4px);box-shadow:0 10px 28px rgba(0,0,0,.12)}}
+.th{{position:relative;aspect-ratio:1;background:radial-gradient(circle at 50% 40%,#fff,#e5e7eb)}}
+.th img{{width:100%;height:100%;object-fit:contain}}
+.go{{position:absolute;right:10px;bottom:10px;background:#1f2937;color:#fff;border-radius:999px;padding:4px 10px;font-size:12px}}
+.tx{{padding:12px 14px 14px}} .tx b{{font-size:15px;line-height:1.4;display:block}} .m{{color:#6b7280;font-size:12.5px;margin-top:3px}}
+.sw{{display:flex;gap:3px;flex-wrap:wrap;margin-top:7px}} .sw i{{width:12px;height:12px;border-radius:50%;border:1px solid rgba(0,0,0,.15)}}
+.tag{{display:inline-block;margin:7px 5px 0 0;font-size:11.5px;color:#be185d;background:#fce7f3;border-radius:999px;padding:1px 8px}}
+footer{{text-align:center;color:#9ca3af;font-size:12px;padding:0 0 30px}}
+</style></head><body><header><h1>{esc(title)}</h1><p>{len(works)} 件作品 · 點作品可以 360° 轉著看</p></header>
+<div class="grid">{''.join(cards)}</div><footer>Made with Chibi3D Studio · {time.strftime('%Y-%m-%d')}</footer></body></html>"""
+        index = os.path.join(root, "index.html")
+        with open(index, "w", encoding="utf-8") as f:
+            f.write(html)
+        with zipfile.ZipFile(root + ".zip", "w", zipfile.ZIP_DEFLATED) as z:
+            for fn in sorted(os.listdir(root)):
+                z.write(os.path.join(root, fn), os.path.join("作品集", fn))
+        self.log(f"🖼 作品集網站：{index}（{len(works)} 個作品；整包 ZIP：{root}.zip，可以直接放上 GitHub Pages、Netlify 等免費網站空間）")
+        return index
+
+    # ---------- 備註與標籤
+    def set_note(self, w, note, tags):
+        w["note"] = (note or "").strip()[:2000]
+        clean = []
+        for t in tags or []:
+            t = str(t).strip().lstrip("#")[:20]
+            if t and t not in clean:
+                clean.append(t)
+        w["tags"] = clean[:12]
+        self.save()
+
+    def all_tags(self):
+        out = {}
+        for w in self.works:
+            for t in w.get("tags") or []:
+                out[t] = out.get(t, 0) + 1
+        return sorted(out.items(), key=lambda x: (-x[1], x[0]))
+
+    def make_blend(self, w):
+        return self.blender_run(w, "blend")
 
     # ---------- 給介面的狀態
     _sel = None  # 介面目前選中的作品 (只替它算列印估算)
@@ -1541,7 +1985,10 @@ class Studio:
                     "colors3d": {k: v["colors"] for k, v in self.lane_info(w).items()},
                     "mixes_n": len(w.get("mixes") or []),
                     "blend": w.get("blend") if os.path.isfile(w.get("blend") or "") else None,
-                    "blending": w["id"] in self._blending,
+                    "blending": self._blend_info(w["id"]),
+                    "check": (w.get("checks") or {}).get(w.get("view3d") or "local"),
+                    "note": w.get("note") or "", "tags": w.get("tags") or [],
+                    "blender_files": {k: v for k, v in (w.get("blender_files") or {}).items() if os.path.isfile(v)},
                     "edited3d": bool((w.get("edits3d") or {}).get(w.get("view3d") or "local")),
                     "phase": w.get("phase", ""), "progress": w.get("progress", 0), "msg": w.get("msg", ""),
                     "fix": w.get("fix", "") if w.get("status") == "error" else "",
@@ -1552,7 +1999,7 @@ class Studio:
                     "act_age": int(now - w["act_t"]) if run and w.get("act_t") else None,
                     "upd_age": int(now - w.get("upd_t", now)) if run else 0,
                     "from": [im.get("from") for im in w.get("images") or []],
-                    "estimate": self.print_estimate(w) if r and w["id"] == self._sel else None,
+                    "estimate": self.pricing(w) if r and w["id"] == self._sel else None,  # 耗材 + 建議售價
                     "base": w.get("base") if w.get("base") and os.path.isfile(w["base"].get("glb_ams") or "") else None,
                     "estimate_base": self.print_estimate(w, True) if w.get("base") and w["id"] == self._sel else None,
                     "result": {k: r.get(k) for k in ("stl", "3mf", "3mf_raw", "size_mm", "faces", "watertight",
@@ -1579,10 +2026,16 @@ class Studio:
                 "local_phase": (self.work(self.current) or {}).get("phase", "") if self.current else "",
                 "cloud_job": self.cloud_job, "cloud_current": self.cloud_current, "cloud_queue": len(self.cloud_queue),
                 "blender": self._blender_path(),
+                "power": {"after": self.after_queue, "countdown": max(0, int(self.after_deadline - time.time())) if self.after_deadline else 0,
+                          "awake": self.awake},
+                "disk_free": self.disk_free(),
+                "tags": self.all_tags(),
+                "portfolio": self.job_portfolio,
                 "cloud_phase": (self.work(self.cloud_current) or {}).get("phase", "") if self.cloud_current else "",
                 "trellis_block": trellis_block(),
                 "hf_token_set": bool(venv) and os.path.isfile(hf_token_path(venv)),
                 "gemini_key_set": has_gemini_key(),
+                "meta_key_set": has_meta_key(),
                 "antigravity_connected": antigravity_connected(),
                 "inbox_dir": os.path.join(s["out"], "antigravity_inbox"),
                 "cloud_engines": [dict({"key": k, **v, "lic": lic(k),
@@ -1869,7 +2322,8 @@ def reconvert_colors(fav_only: bool = False, work_id: str = "") -> dict:
 
 @app.expose
 def convert_unconverted_works(preset3d: str = None, include_errors: bool = True, fav_only: bool = False) -> dict:
-    """一次把作品清單裡所有『已有圖片、但還沒轉出 3D 模型』的作品排入佇列依序轉換（轉換期間可即時看進度，也可關閉視窗在背景續跑，下次啟動自動重連）"""
+    """一次把作品清單裡所有『已有圖片、但還沒有這個引擎那一份 3D』的作品排入佇列依序轉換（轉換期間可即時看進度，也可關閉視窗在背景續跑，下次啟動自動重連）。
+    本機、雲端兩份 3D 分開算: 選雲端 TRELLIS 時, 只有本機 3D 的作品也算「還沒轉」(轉好兩份並存), 反之亦然"""
     _ready(gen=False, make3d=True, preset3d=preset3d)
     s = S.settings()
     preset = preset3d if preset3d in cc.PRESETS_3D else s["preset3d"]
@@ -1881,6 +2335,7 @@ def convert_unconverted_works(preset3d: str = None, include_errors: bool = True,
         if not st["ok"]:
             raise RpcError(f"TRELLIS 雲端目前無法使用：{st['msg']}" + (f"（{st['fix']}）" if st.get("fix") else ""))
 
+    lane = "cloud" if preset == "trellis" else "local"
     queued_ids = []
     with S.lock:
         # 依清單顯示順序（最新在最前 -> 維持由上往下轉換）挑出有圖片且尚無可用 3D 模型的作品
@@ -1892,8 +2347,9 @@ def convert_unconverted_works(preset3d: str = None, include_errors: bool = True,
         if not imgs:
             continue
         S._refresh_result(w)
-        if w.get("result"):
-            continue
+        if (w.get("res_paths") or {}).get(lane) or (w.get("result") and S._src3d_lane(w) == lane
+                                                    and not w.get("res_paths")):
+            continue  # 已經有這一份 (本機 / 雲端) 3D
         st_now = w.get("status", "idle")
         if st_now in ("running", "queued"):
             continue
@@ -1908,7 +2364,7 @@ def convert_unconverted_works(preset3d: str = None, include_errors: bool = True,
     if queued_ids:
         S.save()
         S.log(f"📦 已一次排入 {len(queued_ids)} 個未轉換作品至 3D 佇列（引擎：{cc.PRESETS_3D[preset][0]}；關閉視窗也會在背景繼續完成）")
-    return {"queued": len(queued_ids), "ids": queued_ids, "preset3d": preset}
+    return {"queued": len(queued_ids), "ids": queued_ids, "preset3d": preset, "lane": lane}
 
 
 @app.expose
@@ -1967,6 +2423,180 @@ def toggle_favorite(work_id: str) -> bool:
     w["fav"] = not w.get("fav")
     S.save()
     return w["fav"]
+
+
+def _recycle(files):
+    """丟到資源回收筒 (SHFileOperationW + FOF_ALLOWUNDO, 可以救回來); 失敗的直接刪"""
+    import ctypes
+    from ctypes import wintypes
+
+    class SHFILEOPSTRUCTW(ctypes.Structure):
+        _fields_ = [("hwnd", wintypes.HWND), ("wFunc", wintypes.UINT), ("pFrom", wintypes.LPCWSTR),
+                    ("pTo", wintypes.LPCWSTR), ("fFlags", ctypes.c_ushort), ("fAnyOperationsAborted", wintypes.BOOL),
+                    ("hNameMappings", ctypes.c_void_p), ("lpszProgressTitle", wintypes.LPCWSTR)]
+    files = [os.path.abspath(f) for f in files if os.path.exists(f)]
+    for i in range(0, len(files), 200):
+        chunk = files[i:i + 200]
+        op = SHFILEOPSTRUCTW(None, 3, "\0".join(chunk) + "\0\0", None, 0x40 | 0x10 | 0x400 | 0x4, False, None, None)
+        if ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op)) != 0:
+            for f in chunk:
+                try:
+                    os.remove(f)
+                except OSError:
+                    pass
+
+
+@app.expose
+def rename_work(work_id: str, desc: str) -> bool:
+    """改作品名稱 (清單上顯示的描述); 資料夾和檔名不動"""
+    if not S.rename_work(_work(work_id)["id"], desc):
+        raise RpcError("名稱不能是空的")
+    return True
+
+
+@app.expose
+def undo_remove(work_id: str) -> bool:
+    """復原剛剛「從清單移除」的作品 (10 分鐘內, 放回原位)"""
+    if not S.undo_remove(work_id):
+        if S.work(work_id):
+            raise RpcError("這個作品已經在清單裡了")
+        raise RpcError("超過 10 分鐘，已經不能復原（作品檔案還在資料夾裡，可以從「🧹 空間與備份」用每日備份還原清單）")
+    return True
+
+
+@app.expose
+def print_check(work_id: str) -> dict:
+    """列印前健檢 → {which, level: ok/warn/bad, summary, items: [{key, level, title, detail, fix}]}"""
+    if not S.env["ok"]:
+        raise RpcError("環境還沒準備好（右下角「環境設定」），健檢要用到 3D 環境")
+    return S.print_check(_work(work_id))
+
+
+@app.expose
+def list_backups() -> list:
+    """作品清單的每日備份 → [{name, date, count, bytes}] (新的在前)"""
+    return S.list_backups()
+
+
+@app.expose
+def restore_backup(name: str) -> int:
+    """用某一天的備份還原作品清單 (目前的會先另存一份); 回傳作品數"""
+    return S.restore_backup(name)
+
+
+@app.expose
+def storage_usage() -> dict:
+    """各項目佔多少空間 → {works, previews, orphans, logs, reports: {count, bytes}}"""
+    return S.storage_usage()
+
+
+@app.expose
+def clean_storage() -> dict:
+    """清理: 沒人用的預覽快取、3 天前的日誌、問題回報 zip 丟資源回收筒 → {files, bytes}"""
+    return S.clean_storage()
+
+
+@app.expose
+def save_screenshot(work_id: str, data_b64: str) -> str:
+    """3D 檢視的截圖 (PNG base64) 存進作品資料夾 → 路徑"""
+    w = _work(work_id)
+    raw = base64.b64decode((data_b64 or "").split(",")[-1])
+    if not raw.startswith(b"\x89PNG"):
+        raise RpcError("截圖格式不對")
+    os.makedirs(w["dir"], exist_ok=True)
+    p = os.path.join(w["dir"], f"{w['name']}_截圖_{time.strftime('%Y%m%d-%H%M%S')}.png")
+    with open(p, "wb") as f:
+        f.write(raw)
+    S.log(f"📷 已存 3D 截圖：{p}")
+    return p
+
+
+@app.expose
+def set_after_queue(mode: str) -> str:
+    """佇列做完後: none / sleep / shutdown (做一次就回到 none)"""
+    if mode not in ("none", "sleep", "shutdown"):
+        raise RpcError("不認得的選項")
+    S.after_queue, S.after_deadline = mode, 0
+    S.log(f"⏻ 佇列做完後：{ {'none': '不動作', 'sleep': '睡眠', 'shutdown': '關機'}[mode] }")
+    if mode != "none" and not S.busy():
+        S.log("（目前沒有工作在跑：下一批工作做完才會執行）")
+    return mode
+
+
+@app.expose
+def cancel_after_queue() -> None:
+    """取消倒數中的睡眠 / 關機"""
+    S.after_queue, S.after_deadline = "none", 0
+    S.log("⏻ 已取消做完後的睡眠／關機")
+
+
+@app.expose
+def set_note(work_id: str, note: str = "", tags: list = None) -> dict:
+    """作品備註與標籤 (標籤最多 12 個、每個 20 字)"""
+    w = _work(work_id)
+    S.set_note(w, note, tags or [])
+    return {"note": w["note"], "tags": w["tags"]}
+
+
+@app.expose
+def batch_works(ids: list, action: str) -> dict:
+    """多選批次: fav / unfav / remove (只從清單移除) / check (列印前健檢) / export (作品包 zip) → {ok, fail, why}"""
+    ok, fail, why, out = 0, 0, "", []
+    for wid in ids or []:
+        w = S.work(wid)
+        if not w:
+            continue
+        try:
+            if action in ("fav", "unfav"):
+                w["fav"] = action == "fav"
+            elif action == "remove":
+                good, msg = S.remove(wid, False)
+                if not good:
+                    raise RpcError(msg)
+            elif action == "check":
+                if not w.get("result"):
+                    raise RpcError("還沒有 3D")
+                r = S.print_check(w)
+                out.append({"id": wid, "name": w.get("desc") or w["name"], "level": r["level"], "summary": r["summary"]})
+            elif action == "export":
+                if not S.export(wid):
+                    raise RpcError("還沒有 3D")
+            else:
+                raise RpcError("不認得的批次動作")
+            ok += 1
+        except Exception as e:
+            fail += 1
+            why = str(e)
+    S.save()
+    return {"ok": ok, "fail": fail, "why": why, "results": out}
+
+
+@app.expose
+def make_portfolio(ids: list = None, title: str = "") -> dict:
+    """作品集網站 (背景): ids 沒給 = 所有收藏且有 3D 的作品。每個作品一頁互動 3D + 首頁卡片 (3D 模型照) → 做完送 job_done 並用瀏覽器打開"""
+    works = [S.work(i) for i in ids] if ids else [w for w in S.works if w.get("fav")]
+    works = [w for w in works if w and w.get("result")]
+    if not works:
+        raise RpcError("沒有可以放的作品：先把作品加入收藏 ★（或多選），而且要有 3D")
+    if not cc.detect_blender(S.cfg):
+        raise RpcError("找不到 Blender：作品集要用 Blender 產生互動 3D，請先安裝")
+    if S.job_portfolio:
+        raise RpcError("作品集正在做，等它做完")
+
+    def job():
+        S.job_portfolio = {"done": 0, "total": len(works)}
+        try:
+            out = S.make_portfolio(works, title or "我的 3D 公仔作品集")
+            os.startfile(out)
+            S.emit("job_done", {"id": "", "phase": "做作品集網站", "status": "done", "name": f"{len(works)} 個作品", "path": out})
+        except Exception as e:
+            S.log(f"!! 作品集：{e}")
+            S.emit("job_done", {"id": "", "phase": "做作品集網站", "status": "error", "name": "作品集", "msg": str(e)})
+        finally:
+            S.job_portfolio = None
+
+    threading.Thread(target=job, daemon=True).start()
+    return {"count": len(works)}
 
 
 @app.expose
@@ -2169,6 +2799,51 @@ def export_blend(work_id: str) -> str:
     return out
 
 
+def _blender_after(task, path):
+    """Blender 做完: 專案用 Blender 開、圖和影片用預設程式開、匯出的檔在檔案總管選取"""
+    if task == "blend":
+        _open_blender(path)
+    elif task in ("render", "video", "share"):  # 圖、影片用預設程式; 分享網頁用瀏覽器
+        os.startfile(path)
+    else:
+        cc.open_folder_focused(path, select_file=True)
+
+
+@app.expose
+def blender_task(work_id: str, task: str, fmt: str = "") -> dict:
+    """在背景用 Blender 處理作品 (task: blend / render / video / export, export 要給 fmt: usdz / glb / fbx / obj)。
+    馬上回傳 {label}; 做完送 job_done 事件 (失敗時帶 msg), 並自動開啟結果"""
+    w = _work(work_id)
+    if task not in S.BLENDER_TASKS or (task == "export" and fmt not in S.EXPORT_FMTS):
+        raise RpcError("不認得的 Blender 工作")
+    if not cc.detect_blender(S.cfg):
+        raise RpcError("找不到 Blender：請先安裝 Blender，或在設定裡指定 blender.exe 的位置")
+    if not w.get("result"):
+        raise RpcError("要先轉成 3D 才能用 Blender 處理")
+    if w["id"] in S._blending:
+        raise RpcError(f"這個作品的「{S._blending[w['id']]['label']}」還在跑，等它做完再試")
+    label = S.blender_label(task, fmt)
+    name = w.get("desc") or w["name"]
+
+    def job():
+        try:
+            out = S.blender_run(w, task, fmt)
+            _blender_after(task, out)
+            S.emit("job_done", {"id": w["id"], "phase": label, "status": "done", "name": name, "path": out})
+        except Exception as e:  # RpcError 或開檔失敗: 告訴網頁原因
+            S.log(f"!! {label}：{e}")
+            S.emit("job_done", {"id": w["id"], "phase": label, "status": "error", "name": name, "msg": str(e)})
+
+    threading.Thread(target=job, daemon=True).start()
+    return {"label": label}
+
+
+@app.expose
+def blender_info() -> dict:
+    """Blender 狀態 (說明頁、選單用): {path, formats: {fmt: 說明}}"""
+    return {"path": cc.detect_blender(S.cfg) or "", "formats": S.EXPORT_FMTS}
+
+
 @app.expose
 def open_blend(work_id: str) -> str:
     """用 Blender 開啟作品上次轉出的 .blend"""
@@ -2321,6 +2996,24 @@ def save_gemini_key(api_key: str = "") -> bool:
     return True
 
 
+@app.expose
+def save_meta_key(api_key: str = "") -> bool:
+    """存 Meta Model API 金鑰 (Muse Image 2 生圖)。空字串 = 刪掉。回傳現在有沒有設定"""
+    api_key = (api_key or "").strip()
+    if not api_key:
+        if os.path.isfile(cc.META_KEY_FILE):
+            os.remove(cc.META_KEY_FILE)
+        S.log("已移除 Meta Model API 金鑰")
+        return has_meta_key()
+    if len(api_key) < 16 or any(ch.isspace() for ch in api_key):
+        raise RpcError("金鑰格式不對：請到 dev.meta.ai 的 API keys 頁面複製完整的金鑰（LLM_ 開頭）")
+    os.makedirs(os.path.dirname(cc.META_KEY_FILE), exist_ok=True)
+    with open(cc.META_KEY_FILE, "w", encoding="utf-8") as f:
+        f.write(api_key)
+    S.log("已儲存 Meta Model API 金鑰")  # 不寫金鑰本身
+    return True
+
+
 def _save_uploaded_image(folder: str, filename: str, data_b64: str) -> str:
     if not data_b64:
         raise RpcError("沒有收到圖片內容")
@@ -2355,6 +3048,8 @@ def cloud_generate(desc: str = "", style: str = "scale", engine: str = "antigrav
         raise RpcError("尚未連線到 Antigravity：請直接請 Antigravity 幫您啟動 Chibi3D Studio（即自動免金鑰連線），或點右欄「📋 複製 Prompt 給 Antigravity」")
     if eng_info["provider"] == "gemini" and not has_gemini_key():
         raise RpcError("尚未設定 Google Gemini API Key：請在右欄展開「🔑 金鑰設定」，貼上從 Google AI Studio 取得的 AIza... 金鑰")
+    if eng_info["provider"] == "meta" and not has_meta_key():
+        raise RpcError("尚未設定 Meta Model API 金鑰：請在右欄展開「🔑 設定雲端 API 金鑰」，貼上從 dev.meta.ai 建立的金鑰")
     if eng_info["provider"] == "hf":
         venv = S.cfg.get("venv", "")
         if not (venv and os.path.isfile(hf_token_path(venv))) and not os.environ.get("HF_TOKEN"):
@@ -2410,6 +3105,8 @@ def cloud_generate_batch(prompts_list: list = None, random_count: int = 4, style
         raise RpcError("尚未連線到 Antigravity：請由 Antigravity 啟動 Chibi3D Studio（即自動免金鑰連線）")
     if eng_info["provider"] == "gemini" and not has_gemini_key():
         raise RpcError("尚未設定 Google Gemini API Key：請在右欄展開「🔑 金鑰設定」貼上金鑰")
+    if eng_info["provider"] == "meta" and not has_meta_key():
+        raise RpcError("尚未設定 Meta Model API 金鑰：請在右欄展開「🔑 設定雲端 API 金鑰」貼上金鑰")
     if eng_info["provider"] == "hf":
         venv = S.cfg.get("venv", "")
         if not (venv and os.path.isfile(hf_token_path(venv))) and not os.environ.get("HF_TOKEN"):
@@ -2461,12 +3158,15 @@ def convert_2d_image(name: str, data: str, restyle: bool = False, style: str = "
         raise RpcError("請先選擇或拖入一張平面圖片")
     if restyle:
         if engine not in cc.CLOUD_ENGINES or not cc.CLOUD_ENGINES[engine]["supports_ref"]:
-            engine = "antigravity" if antigravity_connected() else "nano-banana"
+            engine = ("antigravity" if antigravity_connected() else "muse-image-2" if (has_meta_key() and not has_gemini_key())
+                      else "nano-banana")
         prov = cc.CLOUD_ENGINES[engine]["provider"]
         if prov == "antigravity" and not antigravity_connected():
             raise RpcError("尚未連線到 Antigravity：請由 Antigravity 啟動 Chibi3D，或改按「直接平面轉 3D」")
         if prov == "gemini" and not has_gemini_key():
-            raise RpcError("「立體化重繪」需要 Antigravity 連線或 Google Gemini API Key，或改按「直接平面轉 3D」")
+            raise RpcError("「立體化重繪」需要 Antigravity 連線、Google Gemini 或 Meta 金鑰，或改按「直接平面轉 3D」")
+        if prov == "meta" and not has_meta_key():
+            raise RpcError("「立體化重繪」選了 Muse Image 2，但還沒設定 Meta Model API 金鑰（右欄「🔑 設定雲端 API 金鑰」）")
     if then3d or not restyle:
         _ready(gen=False, make3d=True, preset3d=preset3d)
 
@@ -3141,6 +3841,7 @@ def main():
     clean_old_logs()
     S.log(f"{cc.APP_NAME} {cc.VERSION} 啟動")
     threading.Thread(target=S.check_update, daemon=True).start()
+    threading.Thread(target=S.power_loop, daemon=True).start()
     _adopt_legacy()  # 上一版已經選過儲存位置, 但清單、預覽圖還在 AppData
     S.load_works()
     for tab in TABS.values():

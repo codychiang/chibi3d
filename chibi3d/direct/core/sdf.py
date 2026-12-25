@@ -165,6 +165,120 @@ def star(c, r, thick, rf=0.45, rnd=0.015):
     return S(f, c - e, c + e)
 
 
+# ---------------------------------------------------------------- 2D 形狀拉伸成實體 (底座形狀、刻字)
+def prism(f2, z0, z1, lo2, hi2, rnd=0.0):
+    """2D 距離 f2(x, y) (XY 平面) 在 z0~z1 之間拉伸成實體; lo2 / hi2 = 2D 外框。rnd: 上下邊緣圓角"""
+    zc, hz = (z0 + z1) / 2, (z1 - z0) / 2 - rnd
+
+    def f(p):
+        d = f2(p[:, 0], p[:, 1]) + rnd
+        w = np.abs(p[:, 2] - zc) - hz
+        return (np.minimum(np.maximum(d, w), 0) + np.sqrt(np.maximum(d, 0) ** 2 + np.maximum(w, 0) ** 2) - rnd).astype(F)
+    return S(f, (lo2[0], lo2[1], z0), (hi2[0], hi2[1], z1))
+
+
+def prism_xz(f2, y0, y1, lo2, hi2, rnd=0.0):
+    """2D 距離 f2(x, z) (XZ 平面, 面向前面) 沿 Y 拉厚成實體 (y0~y1)"""
+    yc, hy = (y0 + y1) / 2, (y1 - y0) / 2 - rnd
+
+    def f(p):
+        d = f2(p[:, 0], p[:, 2]) + rnd
+        w = np.abs(p[:, 1] - yc) - hy
+        return (np.minimum(np.maximum(d, w), 0) + np.sqrt(np.maximum(d, 0) ** 2 + np.maximum(w, 0) ** 2) - rnd).astype(F)
+    return S(f, (lo2[0], y0, lo2[1]), (hi2[0], y1, hi2[1]))
+
+
+def heart2(cx, cy, size):
+    """愛心 (尖端朝 -Y, 也就是朝前面), size = 大約的寬度"""
+    k = size / 1.15
+
+    def f(x, y):
+        px = np.abs(x - cx) / k
+        py = (y - cy) / k + 0.5  # 心形高度 0~1, 中心放在 0.5
+        a = np.sqrt((px - 0.25) ** 2 + (py - 0.75) ** 2) - np.sqrt(2) / 4
+        m = np.maximum(px + py, 0) * 0.5
+        b = np.sqrt(np.minimum(px ** 2 + (py - 1) ** 2, (px - m) ** 2 + (py - m) ** 2)) * np.sign(px - py)
+        return np.where(px + py > 1, a, b) * k
+    return f, (cx - size * 0.55, cy - size * 0.47), (cx + size * 0.55, cy + size * 0.47)
+
+
+def star2(cx, cy, r, rf=0.5):
+    """五角星 (XY 平面, 一個尖角朝前 -Y), r = 外接圓半徑"""
+    k1 = np.array([0.809016994375, -0.587785252292], F)
+    k2 = np.array([-k1[0], k1[1]], F)
+    ba = rf * np.array([-k1[1], k1[0]], F) - np.array([0, 1], F)
+
+    def f(x, y):
+        qx, qy = np.abs(x - cx), -(y - cy)  # 尖角朝 -Y
+        for kk in (k1, k2):
+            t = 2 * np.maximum(kk[0] * qx + kk[1] * qy, 0)
+            qx, qy = qx - t * kk[0], qy - t * kk[1]
+        qx = np.abs(qx)
+        qy = qy - r
+        h = np.clip((qx * ba[0] * r + qy * ba[1] * r) / float(ba @ ba) / (r * r), 0, 1) * r
+        return np.sqrt((qx - ba[0] * h) ** 2 + (qy - ba[1] * h) ** 2) * np.sign(qy * ba[0] - qx * ba[1])
+    return f, (cx - r, cy - r), (cx + r, cy + r)
+
+
+def rbox2(cx, cy, hx, hy, rnd):
+    """圓角矩形 (XY)"""
+    def f(x, y):
+        qx, qy = np.abs(x - cx) - (hx - rnd), np.abs(y - cy) - (hy - rnd)
+        return np.sqrt(np.maximum(qx, 0) ** 2 + np.maximum(qy, 0) ** 2) + np.minimum(np.maximum(qx, qy), 0) - rnd
+    return f, (cx - hx, cy - hy), (cx + hx, cy + hy)
+
+
+def circle2(cx, cy, r):
+    return (lambda x, y: np.sqrt((x - cx) ** 2 + (y - cy) ** 2) - r), (cx - r, cy - r), (cx + r, cy + r)
+
+
+FONTS = [r"C:\Windows\Fonts\msjhbd.ttc", r"C:\Windows\Fonts\msjh.ttc", r"C:\Windows\Fonts\msyhbd.ttc",
+         r"C:\Windows\Fonts\arialbd.ttf", r"C:\Windows\Fonts\arial.ttf"]
+
+
+def text2(text, cx, cy, height, max_width):
+    """文字的 2D 距離場 (XY 平面, 從前面 -Y 往下看是正的): 用字型畫成點陣, 再算有號距離。
+    height = 字高, 超過 max_width 就整排縮小。回傳 (f2, lo2, hi2) 或 None (沒有字型 / 空字串)"""
+    text = (text or "").strip()
+    if not text:
+        return None
+    from PIL import Image, ImageDraw, ImageFont
+    from scipy import ndimage
+    px = 96  # 每個字高幾個像素
+    font = None
+    for fp in FONTS:
+        try:
+            font = ImageFont.truetype(fp, px)
+            break
+        except OSError:
+            continue
+    if font is None:
+        return None
+    x0, y0, x1, y1 = font.getbbox(text)
+    pad = 12
+    W, H = x1 - x0 + pad * 2, y1 - y0 + pad * 2
+    im = Image.new("L", (W, H), 0)
+    ImageDraw.Draw(im).text((pad - x0, pad - y0), text, fill=255, font=font)
+    a = np.asarray(im) > 127
+    if not a.any():
+        return None
+    sd = (ndimage.distance_transform_edt(~a) - ndimage.distance_transform_edt(a)).astype(F)  # 外面正、裡面負 (像素)
+    scale = height / (y1 - y0)  # 每像素幾單位
+    if (x1 - x0) * scale > max_width:
+        scale = max_width / (x1 - x0)
+    w, h = W * scale, H * scale
+    ox, oy = cx - w / 2, cy - h / 2
+
+    def f(x, y):
+        col = (x - ox) / scale
+        row = (oy + h - y) / scale  # 影像的列往下 = 往 -Y (前面)
+        v = ndimage.map_coordinates(sd, [row, col], order=1, mode="constant", cval=float(sd.max()))
+        out = (row < 0) | (row > H - 1) | (col < 0) | (col > W - 1)
+        v = np.where(out, np.maximum(v, 1.0 / scale), v)
+        return (v * scale).astype(F)
+    return f, (ox, oy), (ox + w, oy + h)
+
+
 def halfspace(p0, n):
     """平面的一側 (法線 n 指向的那一側是「裡面」); 沒有外框, 只拿來做交集"""
     p0, n = _v(p0), _v(n) / np.linalg.norm(n)
@@ -376,6 +490,13 @@ class BodyWarp:
         if abs(self.dz) < 1e-9:
             return s
         return translate(s, (0, 0, self.dz))
+
+
+def scale(s, k, center):
+    """以 center 為中心等比例放大 k 倍"""
+    c = _v(center)
+    k = float(k)
+    return S(lambda p: s((p - c) / k + c) * k, c + (s.lo - c) * k, c + (s.hi - c) * k)
 
 
 def translate(s, d):

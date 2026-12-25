@@ -1,0 +1,563 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>Chibi3D Studio 使用說明</title>
+<link rel="icon" href="favicon.ico">
+<style>
+  :root { --bg: #0b0f1a; --panel: #111727; --panel-2: #161e33; --line: #212b42; --text: #e8edf6; --muted: #8e9ab0;
+    --pink: #f472b6; --pink-bg: rgba(244, 114, 182, .14); --orange: #fb923c; --green: #4ade80; --yellow: #facc15;
+    --font: "Segoe UI Variable Text", "Segoe UI", "Microsoft JhengHei UI", "Microsoft JhengHei", sans-serif; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 14.5px/1.7 var(--font); }
+  body { display: grid; grid-template-columns: 270px 1fr; }
+  a { color: var(--pink); }
+  /* 左邊: 搜尋 + 目錄 */
+  nav { position: sticky; top: 0; height: 100vh; overflow-y: auto; background: var(--panel); border-right: 1px solid var(--line);
+    padding: 18px 14px 30px; }
+  nav h1 { font-size: 16px; margin: 0 0 2px; display: flex; align-items: center; gap: 8px; }
+  nav h1 img { width: 22px; height: 22px; }
+  nav .ver { color: var(--muted); font-size: 12px; margin-bottom: 12px; }
+  #q { width: 100%; padding: 8px 10px; border-radius: 9px; border: 1px solid var(--line); background: var(--bg);
+    color: var(--text); font: inherit; outline: none; }
+  #q:focus { border-color: var(--pink); }
+  #qInfo { color: var(--muted); font-size: 12px; min-height: 18px; margin: 4px 2px 8px; }
+  nav ol { list-style: none; margin: 0; padding: 0; }
+  nav li a { display: block; padding: 5px 10px; border-radius: 8px; color: var(--muted); text-decoration: none; font-size: 13.5px; }
+  nav li a:hover { background: rgba(255, 255, 255, .04); color: var(--text); }
+  nav li a.on { background: var(--pink-bg); color: #fbcfe8; }
+  nav li.hide { display: none; }
+  /* 右邊: 內容 */
+  main { overflow-y: auto; height: 100vh; padding: 28px 44px 80px; scroll-behavior: smooth; }
+  .wrap { max-width: 900px; }
+  section { padding: 6px 0 18px; border-bottom: 1px solid var(--line); margin-bottom: 18px; scroll-margin-top: 14px; }
+  section.hide { display: none; }
+  h2 { font-size: 21px; margin: 10px 0 10px; }
+  h3 { font-size: 16px; margin: 18px 0 6px; color: #fbcfe8; }
+  p { margin: 6px 0 10px; }
+  ul, ol.steps { margin: 4px 0 12px; padding-left: 22px; }
+  li { margin: 3px 0; }
+  kbd { display: inline-block; min-width: 22px; padding: 0 6px; border: 1px solid var(--line); border-bottom-width: 2px;
+    border-radius: 6px; background: var(--panel-2); font: 12.5px/1.7 Consolas, monospace; text-align: center; }
+  code { background: var(--panel-2); border: 1px solid var(--line); padding: 0 5px; border-radius: 5px; font-size: 13px; }
+  table { border-collapse: collapse; width: 100%; margin: 8px 0 14px; font-size: 13.5px; }
+  th, td { border: 1px solid var(--line); padding: 6px 10px; text-align: left; vertical-align: top; }
+  th { background: var(--panel-2); font-weight: 600; }
+  .tip, .warn, .note { border-radius: 10px; padding: 9px 13px; margin: 10px 0; font-size: 13.5px; }
+  .tip { background: rgba(74, 222, 128, .08); border: 1px solid rgba(74, 222, 128, .3); }
+  .warn { background: rgba(250, 204, 21, .08); border: 1px solid rgba(250, 204, 21, .3); }
+  .note { background: var(--pink-bg); border: 1px solid rgba(244, 114, 182, .35); }
+  .hero { background: linear-gradient(135deg, rgba(244, 114, 182, .16), rgba(251, 146, 60, .10)); border: 1px solid var(--line);
+    border-radius: 16px; padding: 20px 24px; margin-bottom: 22px; }
+  .hero h2 { margin-top: 0; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px; margin: 10px 0; }
+  .cards div { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 10px 13px; font-size: 13.5px; }
+  .cards b { display: block; margin-bottom: 2px; }
+  .status { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+  .dot.ok { background: var(--green); } .dot.no { background: var(--orange); }
+  mark { background: rgba(250, 204, 21, .35); color: inherit; border-radius: 3px; }
+  .top { position: fixed; right: 22px; bottom: 20px; border: 1px solid var(--line); background: var(--panel); color: var(--muted);
+    border-radius: 10px; padding: 6px 12px; cursor: pointer; font: inherit; font-size: 13px; }
+  .top:hover { color: var(--text); border-color: var(--pink); }
+  @media (max-width: 900px) { body { grid-template-columns: 1fr; } nav { position: static; height: auto; } main { height: auto; padding: 20px; } }
+</style>
+</head>
+<body>
+<nav>
+  <h1><img src="icon.png" alt="">使用說明</h1>
+  <div class="ver" id="ver">Chibi3D Studio</div>
+  <input id="q" type="search" placeholder="🔍 搜尋說明（例如：底座、Blender、額度）" autocomplete="off">
+  <div id="qInfo"></div>
+  <ol id="toc"></ol>
+</nav>
+<main id="main"><div class="wrap">
+
+<div class="hero">
+  <h2>👋 歡迎使用 Chibi3D Studio</h2>
+  <p>用一句描述、一張自己的圖，或隨機產生的 Q 版角色，做出<b>可以直接 3D 列印</b>的模型（STL、多色 3MF），還能調色、塗色、轉成混色印表機的專案，或送進 Blender 算圖、做影片、匯出 AR。</p>
+  <p class="status"><span class="dot" id="blDot"></span><span id="blText">正在檢查 Blender…</span></p>
+  <p style="margin:0;color:var(--muted);font-size:13px">任何畫面按 <kbd>F1</kbd> 都能打開這份說明；左上可以搜尋。第一次用？<a href="#" id="lnkTour">👋 再看一次畫面導覽</a></p>
+</div>
+
+<section id="start" data-title="🚀 快速開始">
+  <h2>🚀 快速開始（三步做出第一個公仔）</h2>
+  <ol class="steps">
+    <li>上方分頁選 <b>✨ 超精緻 3D</b>，右欄 ① 輸入描述（例如「穿紅色唐裝的 Q 版熊貓，雙手抱拳」），或按 <b>🎲 隨機角色</b>。</li>
+    <li>按右下 <b>🚀 一鍵：超精緻 3D 圖 ＋ 轉 3D 模型</b>。先產生平面圖，接著自動轉成 3D，進度顯示在中間和左邊清單。</li>
+    <li>完成後中間自動切到 3D 檢視。用滑鼠拖曳旋轉、滾輪縮放；按工具列 <b>📂 資料夾</b> 拿 STL／3MF 去切片列印。</li>
+  </ol>
+  <div class="tip">💡 第一次使用時，程式會檢查這台電腦的 3D 環境（右下角狀態列）。檢查中或還沒裝好時，轉換按鈕會停用並寫出原因；按 <b>環境設定</b> 可以一鍵修復。</div>
+</section>
+
+<section id="layout" data-title="🗺 畫面介紹">
+  <h2>🗺 畫面介紹</h2>
+  <h3>上方分頁</h3>
+  <table>
+    <tr><th>分頁</th><th>做什麼</th></tr>
+    <tr><td>✨ 超精緻 3D</td><td>主畫面。描述 → 超精緻 3D 渲染圖 → 3D 模型；或平面圖片直接轉 3D。</td></tr>
+    <tr><td>AI 生圖 → 3D</td><td>完全在本機產生概念圖（免費、不限次數），可變化、批次。</td></tr>
+    <tr><td>直接捏塑</td><td>不經過平面圖，用描述直接捏出可拆件的公仔。</td></tr>
+    <tr><td>圖片 → 3D</td><td>自己的圖片轉 3D、做浮雕、手動塗色。</td></tr>
+    <tr><td>雲端轉 3D</td><td>整理好的線上轉 3D 服務（TRELLIS、混元…），做好的模型可以匯入回來。</td></tr>
+    <tr><td>❓ 說明</td><td>就是這份說明。</td></tr>
+  </table>
+  <p>分頁列右邊：<b>📁 儲存位置</b>（作品存在哪個資料夾）、<b>🔄 重啟</b>（程式更新後套用）。</p>
+  <h3>✨ 超精緻 3D 的三欄</h3>
+  <div class="cards">
+    <div><b>左欄：作品清單</b>每個作品一張卡，顯示狀態與來源圖示。可以搜尋、只看收藏、多選一起轉 3D。</div>
+    <div><b>中間：檢視</b>上方縮圖切換 <b>2D</b> 平面圖 ／ <b>3D</b> 360° 模型 ／ <b>混色</b> 調色盤。</div>
+    <div><b>右欄：設定</b>① 描述或上傳 ② 質感風格與張數 ③ 精繪引擎 ④ 3D 引擎、高度、分色數、底座。</div>
+  </div>
+  <p>最下面的狀態列：本機 3D 環境、📊 佇列進度、⚠ 程式已更新提示、📋 執行日誌。</p>
+</section>
+
+<section id="create" data-title="✨ 做一個作品">
+  <h2>✨ 做一個作品</h2>
+  <h3>描述 → 超精緻 3D</h3>
+  <ul>
+    <li><b>① 描述</b>：中文、英文都可以，寫多長都沒關係。<b>🕘</b> 可以叫出最近輸入過的描述；招牌範本點一下就套用。</li>
+    <li><b>參考圖</b>（選用）：拖一張圖進來，會照它的構圖重繪。</li>
+    <li><b>② 質感風格</b>：四種風格卡；<b>張數</b> 1～12（同一描述產生幾張讓你挑）；背景可選「純白無遮擋」或「展示台商品攝影」。</li>
+    <li><b>③ 精繪引擎</b>：雲端（Antigravity、🆕 Meta Muse Image 2、Gemini、FLUX）或本機 Sana（免費、無限，第一次要下載約 9.7 GB）。卡片上會標示「金鑰就緒」「待填金鑰」等狀態。</li>
+    <li>按 <b>🚀 一鍵</b> 會生圖再轉 3D；只想先看圖就按 <b>🖼 只產生 N 張平面圖</b>。</li>
+  </ul>
+  <h3>平面圖片 → 3D</h3>
+  <p>右欄上方切到 <b>平面圖片 → 3D</b>，拖入或選一張圖。可以 <b>直接平面轉 3D</b>，或 <b>先雲端立體化重繪</b>（讓平面插畫變成有立體感的圖再轉，效果通常更好）。</p>
+  <h3>批次</h3>
+  <p>② 下方的批次區：在描述欄<b>每行寫一個角色</b>，設定每個要幾張，按 <b>✨ 批次只生圖</b> 或 <b>🚀 批次生圖＋轉 3D</b>。全部排進佇列，可以關掉視窗讓它在背景跑。</p>
+  <h3>挑圖</h3>
+  <p>2D 檢視裡每張候選圖都有：✓ 選這張、🔍 放大看原圖（可捏合／滾輪縮放）、🧊 用這張轉 3D、🪄 立體微調（以這張重繪）、📤 送到「圖片 → 3D」做進階塗色。</p>
+</section>
+
+<section id="muse" data-title="🆕 Meta Muse Image 2">
+  <h2>🆕 Meta Muse Image 2（作圖）</h2>
+  <p>Meta 在 2026 年 12 月推出的最新生圖模型，看得懂中文長描述，角色一致性好，也能拿參考圖「立體化重繪」。</p>
+  <ol class="steps">
+    <li>到 <a href="#" data-url="https://dev.meta.ai/">dev.meta.ai</a> 登入 → <b>API keys</b> → <b>Create API key</b>（只顯示一次，馬上複製）。依張數計費，要先設定付款。</li>
+    <li>右欄 ③ 展開 <b>🔑 設定雲端 API 金鑰</b>，在「Meta Model API 金鑰」貼上、按儲存。</li>
+    <li>精繪引擎選 <b>🆕 Muse Image 2</b>，照平常一樣按 🚀 一鍵。</li>
+  </ol>
+  <table>
+    <tr><th>項目</th><th>說明</th></tr>
+    <tr><td>費用</td><td>每張約 US$0.01（約台幣 0.3 元），只算成功產生的圖；張數設 4 就是 4 張的錢。</td></tr>
+    <tr><td>速度上限</td><td>每分鐘 150 張，批次一般用不到上限；碰到上限程式會自動等一下再試。</td></tr>
+    <tr><td>不能畫</td><td>名人、政治人物、大型片商的知名角色等（Meta 內容政策），會跳出白話原因。請用原創角色描述。</td></tr>
+    <tr><td>轉 3D</td><td><b>Muse 只負責作圖，不會轉 3D</b>（Meta 目前沒有開放轉 3D 的 API）。圖畫好後一樣用 ④ 的 TRELLIS 或混元轉 3D。</td></tr>
+    <tr><td>商用</td><td>授權中心標為「有條件可商用」：以 Meta Model API 服務條款為準，販售前請閱讀條款（CREDITS.txt 會列出）。</td></tr>
+  </table>
+</section>
+
+<section id="direct" data-title="🧸 直接捏塑">
+  <h2>🧸 直接捏塑（不經過平面圖，一句話直接捏出 3D）</h2>
+  <p>上方分頁「直接捏塑」。<b>完全免費、離線</b>：用本機的小型語言模型理解描述，再用程式捏出 Q 版公仔，每個約 5～15 秒，只用 CPU。頭、手、腳、帽子、底座可以拆開，用卡榫組裝。</p>
+  <h3>做一個公仔</h3>
+  <ol class="steps">
+    <li>右邊描述框用一句話描述（例如「穿雨衣撐傘的柴犬」），或點下面的<b>範例</b>、從 <b>🕘 最近輸入過的描述</b>選一個。</li>
+    <li>按 <b>✨ 生成</b>（或在描述框按 <kbd>Enter</kbd>）：先理解描述，再捏出來。第一次會載入語言模型，約 10 秒。</li>
+    <li>中間預覽可以切全彩／分色、組合／拆開、四個視角。</li>
+    <li>不滿意？展開<b>進階調整</b>逐項改（髮型、表情、衣服、帽子、姿勢、身形…），按<b>更新目前作品</b>重捏。</li>
+  </ol>
+  <h3>一次做很多個</h3>
+  <ul>
+    <li><b>🎲 一次隨機 N 個</b>：一次排好幾個不同的隨機角色（2～20 個）。</li>
+    <li><b>🔀 做 4 個變化版</b>：同一個角色換配色、表情、姿勢，挑最喜歡的。</li>
+    <li>正在捏的時候再按生成、捏出來，會<b>自動排進佇列</b>，前一個做完接著做。狀態列顯示還有幾個排隊，可以「取消排隊」。</li>
+  </ul>
+  <h3>規格編輯</h3>
+  <ul>
+    <li><b>↶ 復原／↷ 重做</b>（<kbd>Ctrl</kbd>+<kbd>Z</kbd>／<kbd>Ctrl</kbd>+<kbd>Y</kbd>）、<b>⟲ 還原</b>（回到剛理解描述時的樣子）。</li>
+    <li><b>⭐ 我的範本</b>：把調好的角色存起來，之後一鍵帶入（最多 30 個）。</li>
+    <li><b>換一組細節</b>：同樣的描述，換一組隨機的細節。</li>
+  </ul>
+  <h3>✏ 造型編輯（調整形狀、加形狀、挖洞）</h3>
+  <p>預覽上方左邊的 <b>✏ 造型編輯</b>（或按 <kbd>E</kbd>）打開編輯面板：</p>
+  <ul>
+    <li><b>📐 部位大小</b>：耳朵、尾巴、角、帽子、手上拿的、背包／翅膀，各自 0.5～1.8 倍。左右兩邊各自以根部為中心縮放，放大不會飛離身體。</li>
+    <li><b>➕ 加形狀</b>（19 種）：球、方塊、圓柱、圓錐、膠囊、甜甜圈、半球、金字塔、三角柱、菱形、水滴、星星、愛心、月亮、雲朵、花、骨頭、蝴蝶結、立體文字，選好再<b>點模型上要放的位置</b>（按住 <kbd>Shift</kbd> 點可以連續放）。圓錐、圓柱會順著表面長出來，適合做角、刺、觸角。</li>
+    <li><b>🎯 調整選中的形狀</b>：大小、寬／厚／高、左右／前後／上下位置、三個方向的傾斜、顏色。點預覽裡的形狀也能選取，<kbd>Delete</kbd> 刪除。</li>
+    <li><b>加上／挖掉</b>：挖掉會從模型扣掉那個形狀（做洞、凹槽、刻痕），洞壁用它的顏色。<b>和身體平滑融合</b>：沒有接縫，像捏出來的一樣。</li>
+    <li><b>🪞 左右對稱一份</b>：在另一邊放一個對稱的（例如兩隻角、兩邊臉頰）。<b>⧉ 複製</b>、<b>🗑 刪除</b>。</li>
+    <li>半透明的是<b>預覽</b>；按 <b>✔ 套用（重新捏）</b> 才會真的捏進模型（約 10～20 秒），之後一樣分色、水密，可以直接印。<kbd>Ctrl</kbd>+<kbd>Z</kbd> 復原。</li>
+  </ul>
+  <h3>🖐 自由捏塑（像 Nomad 一樣用筆刷捏）</h3>
+  <p>預覽上方的 <b>🖐 自由捏塑</b>（或按 <kbd>S</kbd>）。<b>在模型上拖曳＝捏</b>，在空白處拖曳＝轉畫面（右鍵移動、滾輪縮放）。</p>
+  <table>
+    <tr><th>筆刷（數字鍵）</th><th>做什麼</th></tr>
+    <tr><td>1 ⬆ 拉高</td><td>把表面往外拉；按住 <kbd>Ctrl</kbd> 往內壓</td></tr>
+    <tr><td>2 〰 抹平</td><td>讓表面平滑；任何筆刷按住 <kbd>Shift</kbd> 都會暫時變成抹平</td></tr>
+    <tr><td>3 ✋ 抓取</td><td>抓住一塊拖到別的地方（拉長耳朵、改姿勢）</td></tr>
+    <tr><td>4 🎈 膨脹</td><td>沿著表面鼓起來（<kbd>Ctrl</kbd> 縮小）</td></tr>
+    <tr><td>5 ▭ 壓平</td><td>壓成平面</td></tr>
+    <tr><td>6 🤏 捏緊</td><td>往筆刷中心收，做出稜線</td></tr>
+    <tr><td>7 ✂ 刻線</td><td>刻出凹線（<kbd>Ctrl</kbd> 變成凸線）</td></tr>
+    <tr><td>8 🖌 塗色</td><td>用這個作品的印材顏色直接塗</td></tr>
+  </table>
+  <ul>
+    <li>筆刷大小 1～30 mm（<kbd>[</kbd> <kbd>]</kbd>）、力道、<b>左右對稱</b>（<kbd>X</kbd>，預設開）、反向。</li>
+    <li>每一筆都能復原（<kbd>Ctrl</kbd>+<kbd>Z</kbd>／<kbd>Ctrl</kbd>+<kbd>Y</kbd>，30 步）。</li>
+    <li><b>💾 存檔</b>（<kbd>Ctrl</kbd>+<kbd>S</kbd>）：重新輸出 STL、分色 3MF、預覽；第一次存檔會先備份原本的檔案，之後隨時可以按 <b>⟲ 還原成捏塑前</b>。</li>
+    <li>注意：自由捏塑是在約 15 萬面的網格上捏（比原本的細緻度低一點）；之後如果用「更新目前作品」照規格重新捏，手捏的修改會被蓋掉。拆件的作品不能自由捏塑。</li>
+  </ul>
+  <h3>底座與加工（讓公仔變成禮物）</h3>
+  <table>
+    <tr><th>選項</th><th>說明</th></tr>
+    <tr><td>⭐ 底座形狀</td><td>圓形、方形、愛心、星星（愛心和星星的尖角朝前）。描述裡寫「愛心底座」「星星底座」「方形底座」也可以。</td></tr>
+    <tr><td>🔤 底座的字</td><td>最多 12 個字，中英文、數字都可以（例如名字、日期、店名），放在腳尖前方。<b>浮雕</b>（凸出 0.8 mm，另一個顏色）或<b>凹刻</b>（往下刻 0.7 mm，凹槽上色）。描述裡寫「刻上小美」「底座刻字：生日快樂」會自動填好。</td></tr>
+    <tr><td>🧲 磁鐵孔</td><td>底面中央挖一個 6.2 × 2.2 mm 的孔，放 6×2 mm 圓形磁鐵（用一點膠固定），可以吸在冰箱、白板、鐵製展示架。公仔太小、底座太薄時孔會自動變淺。</td></tr>
+    <tr><td>🔑 鑰匙圈掛環</td><td>頭頂（戴帽子時是帽子頂）加一個圓環，可以穿鑰匙圈或吊繩。描述裡寫「鑰匙圈」「吊飾」也會加。</td></tr>
+    <tr><td>📏 尺寸預設</td><td>輸出設定的高度下面：🔑 鑰匙圈 45 mm（自動勾掛環）、🧸 桌上擺飾 80 mm、🎁 送禮 120 mm、🏆 大型 160 mm。</td></tr>
+  </table>
+  <h3>作品清單與右鍵選單</h3>
+  <p>左邊可以搜尋（<kbd>Ctrl</kbd>+<kbd>F</kbd>）、只看收藏、排序。作品上按右鍵（或下方「⋯ 更多」）：</p>
+  <table>
+    <tr><th>項目</th><th>說明</th></tr>
+    <tr><td>✏ 改名、★ 收藏</td><td>改名也可以雙擊標題或按 <kbd>F2</kbd>。</td></tr>
+    <tr><td>🔁 用目前的設定重新捏、🔀 做 4 個變化版</td><td>改了高度、顏色數、細緻度、可拆件後重捏。</td></tr>
+    <tr><td>📦 匯出作品包 ZIP</td><td>STL、兩個 3MF、可拆件、預覽圖、規格、做過的 Blender 檔案（<kbd>Ctrl</kbd>+<kbd>E</kbd>）。</td></tr>
+    <tr><td>🩺 列印前健檢</td><td>和超精緻 3D 同一套檢查（<kbd>Ctrl</kbd>+<kbd>P</kbd>）。</td></tr>
+    <tr><td>🟠 Blender 功能</td><td>轉成 Blender 專案、拍 3D 模型照、拍 360° 影片、做 3D 分享網頁、匯出 USDZ／GLB／FBX／OBJ（要先安裝 Blender）。</td></tr>
+    <tr><td>✕ 移除</td><td>只從清單移除（可以按「↶ 復原」）或連檔案一起刪除（會再確認一次）。</td></tr>
+  </table>
+  <h3>3D 預覽工具</h3>
+  <p>預覽上方右邊：⟳ 自動旋轉、📏 尺寸、🌗 背景（深色／淺灰／白）、📷 截圖（存檔＋複製到剪貼簿，<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd>）。狀態列有 🔊 音效設定、⌨ 快捷鍵（<kbd>?</kbd>）、❓ 說明（<kbd>F1</kbd>）。</p>
+  <div class="tip">💡 輸出設定：高度、印材顏色數、細緻度（快速預覽／標準／精細）、可拆件（底座、頭、手、腳、帽子）。檔案存在作品庫的「直接捏塑」資料夾。</div>
+</section>
+
+<section id="engines" data-title="🧊 3D 引擎怎麼選">
+  <h2>🧊 3D 引擎怎麼選</h2>
+  <p>右欄 ④ 的參數組卡片決定「平面圖 → 3D」用哪個模型。卡片右上角 <b>☁</b> 是雲端（要網路，不佔顯示卡），<b>💻</b> 是本機（免費、不限次數）。</p>
+  <table>
+    <tr><th>想要</th><th>建議</th></tr>
+    <tr><td>最好的形狀（複雜角色、裙褶、髮束）</td><td>☁ TRELLIS 雲端（要 Hugging Face 帳號的 token，有每日額度）</td></tr>
+    <tr><td>完全免費、離線</td><td>💻 混元標準／精細（顯示卡越大越快）；沒有 NVIDIA 顯示卡就用最快的那張</td></tr>
+    <tr><td>簡單造型（動物、Q 版小物）</td><td>本機快速版就很乾淨，不必用最慢的</td></tr>
+  </table>
+  <p>同一張圖可以本機、雲端各轉一份，兩份都會保留；3D 縮圖下方的 <b>💻 本機｜☁ 雲端</b> 切換要看哪一份。</p>
+  <div class="note">TRELLIS 卡片會即時顯示雲端狀態（token 是否有效、服務是否在跑），這個檢查不會用掉額度。</div>
+</section>
+
+<section id="works" data-title="📚 作品清單">
+  <h2>📚 作品清單</h2>
+  <ul>
+    <li><b>選作品</b>：點一下；用 <kbd>↑</kbd> <kbd>↓</kbd> 快速切換。</li>
+    <li><b>搜尋／只看收藏</b>：清單上方。右鍵 <b>★ 加入收藏</b>。</li>
+    <li><b>多選一起轉 3D</b>：點縮圖左上的勾勾，或 <kbd>Ctrl</kbd>＋點、<kbd>Shift</kbd>＋點連續選，再按上方的轉換按鈕。轉換中也能再勾別的排進佇列。</li>
+    <li><b>🧊 一次轉換未轉列表圖</b>：有圖但還沒轉 3D 的作品，一次全部排進去。</li>
+    <li>卡片右側的小圖示：平面圖從哪來（☁ 雲端／💻 本機／📥 上傳）、🎨 有混色檔、🧊 有哪幾份 3D。</li>
+  </ul>
+  <h3>右鍵選單</h3>
+  <table>
+    <tr><th>項目</th><th>說明</th></tr>
+    <tr><td>📂 開啟作品資料夾 · ℹ 內容</td><td>內容會列出產生方式、用了哪個引擎、每一步花多久。</td></tr>
+    <tr><td>🧊 轉成 3D · 🔀 改看雲端／本機</td><td>用目前選的引擎轉；有兩份 3D 時可以切換。</td></tr>
+    <tr><td>🎨 AMS 重新分色</td><td>分色數跟設定不同時出現，只重做分色（沿用形狀與貼圖，很快）。</td></tr>
+    <tr><td>🎨 用混色調色盤開啟 3MF</td><td>切到混色檢視（見「混色調色盤」）。</td></tr>
+    <tr><td>📦 匯出作品包 ZIP</td><td>見「匯出與檔案」。</td></tr>
+    <tr><td>🟠 📸 🎬 🧩 Blender 功能</td><td>見「Blender」。</td></tr>
+    <tr><td>✕ 從清單移除 · 🗑 刪除作品與檔案</td><td>移除只是從清單拿掉，檔案還在；刪除會連檔案一起刪（會先確認）。</td></tr>
+  </table>
+</section>
+
+<section id="handy" data-title="🧰 好用的小功能">
+  <h2>🧰 好用的小功能</h2>
+  <table>
+    <tr><th>功能</th><th>怎麼用</th></tr>
+    <tr><td>✏ 改名</td><td>右鍵「改名」、按 <kbd>F2</kbd>，或雙擊清單上的標題。只改顯示的名字，資料夾和檔名不變。</td></tr>
+    <tr><td>↶ 移除可以復原</td><td>從清單移除後，畫面下方的提示有「↶ 復原」按鈕；10 分鐘內都能放回原位。（「刪除作品與檔案」不能復原，會先確認。）</td></tr>
+    <tr><td>🔀 排序、篩選</td><td>清單搜尋框下面：最新／最舊／名稱／收藏優先／還沒 3D 的優先；只看有 3D、還沒 3D、失敗的、處理中的。會記住上次的選擇。</td></tr>
+    <tr><td>📋 貼上圖片</td><td>在任何地方按 <kbd>Ctrl</kbd>+<kbd>V</kbd>：剪貼簿裡的圖片直接帶進「平面圖片 → 3D」，選做法後按按鈕就能轉。</td></tr>
+    <tr><td>📷 3D 截圖</td><td>3D 檢視工具列的「📷 截圖」或 <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd>：存成 PNG 放在作品資料夾，同時複製到剪貼簿，可以直接貼到 LINE、Discord。</td></tr>
+    <tr><td>🩺 列印前健檢</td><td>右鍵、3D 資訊列的「🩺 列印前健檢」或 <kbd>Ctrl</kbd>+<kbd>P</kbd>，約 5 秒。檢查尺寸放不放得進平台、表面有沒有破洞、有沒有飄在空中的零件、懸空多不多（要不要支撐）、站不站得穩；每項 🟢🟡🔴 加上建議。站不穩時可以一鍵加底座。有加底座就檢查含底座的版本。</td></tr>
+    <tr><td>🔊 音效</td><td>狀態列的 🔊：開關、音量、試聽。完成、3D 做好（小號角）、失敗、排入佇列、收藏、移除、復原、截圖快門、健檢紅黃綠燈、關機倒數都有不同的聲音；可以另外打開「一般操作的小聲滴」。視窗在背景時，工作完成會跳出 Windows 通知（也可以關）。</td></tr>
+    <tr><td>📝 備註與標籤</td><td>右鍵「備註與標籤」：寫列印設定、客人、要改的地方；加 #標籤。清單卡片上會顯示標籤和 📝，篩選選單可以只看某個標籤，搜尋也會找備註和標籤。</td></tr>
+    <tr><td>☑ 多選批次</td><td><kbd>Ctrl</kbd>／<kbd>Shift</kbd>＋點選好幾個作品，清單上方出現：★ 收藏、🩺 健檢（一次看全部結果）、📦 匯出、🖼 作品集、✕ 移除。</td></tr>
+    <tr><td>🖼 作品集網站</td><td>狀態列「🖼 作品集」或多選後的按鈕：用收藏 ★ 或選取的作品做一個網站，首頁是 3D 模型照卡片，點進去可以 360° 轉著看。存在作品庫的「作品集」資料夾（含 ZIP），可以整包放上 GitHub Pages、Netlify 等免費網站空間。第一次每個作品約 30 秒（需要 Blender）。</td></tr>
+    <tr><td>⏻ 做完後睡眠／關機</td><td>狀態列「⏻ 做完後」：佇列全部做完後讓電腦睡眠或關機（先倒數 60 秒，畫面上方可以取消；做一次就恢復「不動作」）。另外<b>有工作在跑時會自動防止電腦睡著</b>（按鈕上出現 ☕），晚上掛著跑不會被中斷。</td></tr>
+    <tr><td>💾 硬碟空間警告</td><td>作品存放的磁碟剩不到 3 GB 時，狀態列會出現黃字提醒。</td></tr>
+    <tr><td>👀 3D 檢視工具</td><td>3D 畫面右側：⟳ 自動旋轉、📏 尺寸（外框＋寬深高 mm）、🌗 背景（深色／淺灰／白，截圖很好用）、正／側／背／上一鍵視角。會記住上次的設定。</td></tr>
+    <tr><td>🧹 空間與備份</td><td>狀態列的「🧹 空間與備份」：看作品、預覽快取、日誌各佔多少空間；一鍵清掉沒有作品在用的快取、3 天前的日誌（丟資源回收筒，後悔還能救）。作品清單<b>每天自動備份</b>，保留 7 天，不小心弄亂可以「還原這一天」。</td></tr>
+    <tr><td>⌨ 快捷鍵一覽</td><td>按 <kbd>?</kbd> 或狀態列的 ⌨。</td></tr>
+  </table>
+</section>
+
+<section id="viewer" data-title="👀 3D 檢視">
+  <h2>👀 3D 檢視</h2>
+  <ul>
+    <li><b>操作</b>：左鍵拖曳旋轉、右鍵拖曳平移、滾輪縮放；<b>重設視角</b> 回到正面。</li>
+    <li><b>全彩原貌／AMS 分色／線框</b>：全彩是 AI 貼圖的樣子；AMS 分色是真正會印出來的印材顏色；線框看網格。</li>
+    <li><b>🧱 含底座</b>：加過底座或掛環後，切換顯示有沒有底座的版本。</li>
+    <li><b>⛶ 全螢幕</b>：連同工具列一起全螢幕，<kbd>Esc</kbd> 離開。</li>
+    <li>下方資訊列：尺寸、面數、是否水密可列印、印材色塊、<b>預估耗材</b>（克數、價格；不含支撐與換色清料）。</li>
+  </ul>
+</section>
+
+<section id="print" data-title="🖨 列印設定">
+  <h2>🖨 列印設定（右欄 ④）</h2>
+  <ul>
+    <li><b>成品高度</b> 20～200 mm：轉 3D 時就照這個高度輸出。</li>
+    <li><b>分色數</b>：一般 AMS 最多 8 色；打開「我的印表機有混色功能（例如 Bambu P3C）」可以到 16 色。</li>
+    <li><b>🔁 全部重轉分色數</b>：改了分色數後，把所有作品一次更新（沿用形狀和貼圖，不會再用雲端額度）。</li>
+    <li><b>底座形狀</b>（圓形／方形）與 <b>鑰匙圈掛環</b>，按 <b>🧱 加底座</b>。另存成 <code>_底座</code>／<code>_掛環</code> 檔案，原本的不變。</li>
+  </ul>
+  <h3>輸出的檔案</h3>
+  <table>
+    <tr><th>檔案</th><th>用途</th></tr>
+    <tr><td><code>作品.stl</code></td><td>單色列印、任何切片軟體。</td></tr>
+    <tr><td><code>作品_分色後.3mf</code></td><td>多色列印：每個三角形已經指定好印材（Bambu Studio、OrcaSlicer 直接打開）。</td></tr>
+    <tr><td><code>作品_分色前.3mf</code></td><td>保留全彩頂點顏色，想自己在切片軟體分色時用。</td></tr>
+  </table>
+</section>
+
+<section id="edit" data-title="✏ 3D 編輯（換色、塗色）">
+  <h2>✏ 3D 編輯（換色、塗色）</h2>
+  <p>3D 檢視時按工具列 <b>✏ 編輯</b>，上方會出現粉紅色的編輯列。</p>
+  <ul>
+    <li><b>🖌 筆刷</b>：按住拖曳塗色，<kbd>[</kbd> <kbd>]</kbd> 調大小（0.5～15 mm）。</li>
+    <li><b>🪣 填色</b>：點一下，相連的同色區域整塊換掉。</li>
+    <li><b>💧 滴管取代</b>：點一個顏色，選要換成哪個印材，全部一起換。</li>
+    <li>印材清單：點色塊選顏色、<b>✎</b> 整個印材換色、<b>＋ 新增</b>（最多 16 個）。</li>
+    <li><kbd>Ctrl</kbd>+<kbd>Z</kbd> 復原；<b>✔ 套用</b> 才會真的寫進檔案。</li>
+    <li><b>⟲ 還原原始結果</b>：隨時回到 AI 剛轉好的樣子（第一次編輯前自動備份）。</li>
+  </ul>
+  <div class="tip">💡 點在模型上是塗色，點在空白處照常旋轉。</div>
+</section>
+
+<section id="mixer" data-title="🎨 混色調色盤">
+  <h2>🎨 混色調色盤</h2>
+  <p>中間第三個檢視。可以編輯 Bambu Studio 專案（3MF）的耗材顏色與混色比例，並有即時 3D 預覽。</p>
+  <ul>
+    <li><b>改顏色</b>：實體耗材改成你實際裝的線材顏色。</li>
+    <li><b>3D 塗色</b>：筆刷、填色、擦除，直接改哪些地方用哪個耗材。</li>
+    <li><b>轉成混色…</b>：把任何多色 3MF 改成用少數線材（例如 CMYKW）混出所有顏色的 Bambu Lab P3C 專案。先設定一次「我的噴頭」，之後轉換和發送列印都不用重新對應。</li>
+    <li><b>匯出</b>：存成 <code>xxx-edited.3mf</code>，放在作品資料夾，可直接用 Bambu Studio 打開。「匯出 3mf」旁的 ▾ 可勾選開啟支撐、省料模式。</li>
+    <li>也可以開不屬於作品的 3MF 或 <code>.blend</code>（載入 → 選檔或最近開啟）。</li>
+    <li>雙擊模型：以那一點為中心拉近；雙擊空白處：整個模型放回畫面。<kbd>Ctrl</kbd>+<kbd>Z</kbd>／<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd> 復原、重做。</li>
+  </ul>
+  <div class="warn">混色結果是估算值，實際顏色會受線材透光度影響（黑色特別明顯）。</div>
+</section>
+
+<section id="blender" data-title="🟠 Blender">
+  <h2>🟠 Blender：專案、3D 模型照、3D 模型 360° 影片、匯出</h2>
+  <p>電腦裝了 <a href="#" data-url="https://www.blender.org/download/">Blender</a>（免費）就能用。程式會自動在 Program Files 找版本最新的；找不到時，右鍵選單會出現 <b>指定 blender.exe</b>。所有 Blender 工作都在背景跑，不佔 3D 佇列，作品卡片會顯示進度，做完會跳出提示並自動打開結果。</p>
+  <table>
+    <tr><th>右鍵選單</th><th>做什麼</th><th>大約時間</th></tr>
+    <tr><td>🟠 轉成 Blender 專案並開啟</td><td>存成 <code>作品.blend</code> 並用 Blender 打開。再轉一次會存成 <code>作品_2.blend</code>，不會蓋掉你改過的。</td><td>十幾秒</td></tr>
+    <tr><td>📸 拍 3D 模型照</td><td>拍的是<b>轉出來的 3D 模型</b>（AMS 分色、實際會印出來的樣子），不是 AI 生的平面圖。把模型放進虛擬攝影棚（三盞燈、地板陰影）拍成一張 1600×1600 的 PNG：<code>作品_3D模型照.png</code>。還沒印就能先給人看、放商品頁、比較配色。</td><td>約 20 秒</td></tr>
+    <tr><td>🎬 拍 3D 模型 360° 影片</td><td>同樣是<b>轉出來的 3D 模型</b>，鏡頭繞著它轉一圈、5 秒、可無縫循環的 MP4：<code>作品_3D模型360.mp4</code>。</td><td>約 2 分鐘</td></tr>
+    <tr><td>🛒 做上架素材包 · 🌐 做 3D 分享網頁</td><td>見「拿去賣」一節。</td><td>1～3 分鐘 · 約 10 秒</td></tr>
+    <tr><td>🧩 匯出給其他軟體</td><td>完整解析度、每種印材一個材質：<br>📱 <b>USDZ</b>：傳到 iPhone／iPad，點開就能用 AR 把公仔擺在桌上看<br>🌐 <b>GLB</b>：網頁、遊戲引擎、線上 3D 平台<br>🎮 <b>FBX</b>：Unity、Unreal、Maya<br>📐 <b>OBJ</b>：大部分 3D 軟體</td><td>約 20 秒</td></tr>
+  </table>
+  <h3>.blend 裡面有什麼</h3>
+  <ul>
+    <li><b>「作品_分色」</b>：完整解析度模型，每種印材一個材質（名稱像「印材1 #A91C24」）。<b>在 Blender 改材質顏色，就等於試印材顏色。</b></li>
+    <li><b>「作品_全彩」</b>：AI 貼圖的全彩版本（預設隱藏，在右上大綱視窗點眼睛顯示）。</li>
+    <li><b>「作品_底座」</b>：有加底座或掛環才有（預設隱藏）。</li>
+    <li>地板、三盞燈（主光、補光、輪廓光）、相機。相機掛在「轉盤中心」底下，時間軸 1～120 格會繞一圈，在 Blender 選單 <b>Render（算圖）→ Render Animation</b> 就會輸出 360° 影片。</li>
+    <li>單位是 mm（1 格 = 1 mm），打開就是材質預覽畫面。</li>
+  </ul>
+  <h3>在 Blender 裡常用的操作</h3>
+  <ul>
+    <li><b>輸出一張圖片</b>（Blender 叫 Render，中文常譯「算圖」）：<kbd>F12</kbd>；輸出影片：<kbd>Ctrl</kbd>+<kbd>F12</kbd>。</li>
+    <li><b>改印材顏色</b>：選模型 → 右邊「材質」分頁 → 點材質 → 改 Base Color。</li>
+    <li><b>依印材拆成獨立物件</b>：選模型 → <kbd>Tab</kbd> 進編輯模式 → <kbd>P</kbd> → <b>By Material</b>。</li>
+    <li><b>讓圖片光影更真實</b>：右邊「Render」分頁把引擎改成 Cycles（比較慢，但光影更真）。</li>
+  </ul>
+  <div class="tip">💡 匯出作品包 ZIP 時也會自動附上 .blend（還沒轉過會先轉一份），拍過的 3D 模型照和 3D 模型 360° 影片也會一起打包。</div>
+</section>
+
+<section id="sell" data-title="🛒 拿去賣：上架素材、分享、定價">
+  <h2>🛒 拿去賣：上架素材包、分享網頁、定價</h2>
+  <p>做好的公仔要上架到蝦皮、露天、Etsy、IG 或接客製單，需要的東西右鍵一次做好（要先安裝 Blender，見「Blender」一節）。</p>
+  <h3>🛒 做上架素材包（約 1～3 分鐘）</h3>
+  <p>在作品資料夾產生 <code>作品_上架素材\</code> 和同名 ZIP，內容：</p>
+  <table>
+    <tr><th>檔案</th><th>用途</th></tr>
+    <tr><td><code>00_商品文案.txt</code></td><td>商品名稱、尺寸、顏色數、材質、重量、特色、注意事項，複製貼到商品頁就好。下半部是給你自己看的成本、建議售價、商用授權提醒。</td></tr>
+    <tr><td><code>01_主圖_斜前方.png</code>～<code>04_背面.png</code></td><td>四個角度的 3D 模型照（1200×1200），01 當主圖。</td></tr>
+    <tr><td><code>05_四格拼圖.png</code></td><td>一張看完四個角度，適合 IG、商品頁第二張。</td></tr>
+    <tr><td><code>06_360度旋轉.mp4</code></td><td>5 秒循環影片，放商品頁影片欄、Reels、限動。</td></tr>
+    <tr><td><code>07_互動3D（瀏覽器打開）.html</code></td><td>客人用瀏覽器打開就能自己轉著看。</td></tr>
+    <tr><td><code>CREDITS.txt</code></td><td>用到的 AI 模型與授權標示。</td></tr>
+  </table>
+  <h3>🌐 做 3D 分享網頁</h3>
+  <p>只做一個 HTML 檔（約 4 MB）：手機、電腦用瀏覽器打開就能旋轉、縮放，有印材色票、自動旋轉。<b>不用網路、不用安裝</b>，用 LINE、Email、雲端硬碟傳給客人確認造型和配色，比傳截圖清楚得多。</p>
+  <h3>💰 成本與建議售價</h3>
+  <ul>
+    <li>3D 檢視下方的資訊列會顯示 <b>預估耗材</b> 和 <b>建議售價</b>（有加底座就用含底座的版本算）。</li>
+    <li>建議售價 = 材料費 × 4 ＋ 手工費 NT$150，取到 10 元。倍率和手工費可以在設定檔 <code>config.json</code> 的 <code>pricing</code> 改。</li>
+    <li><b>沒算進去</b>：多色換料清料、支撐、電費、機台折舊、運費。多色列印的清料可能比模型本身還重，定價請留空間。</li>
+  </ul>
+  <h3>⚖ 能不能賣？</h3>
+  <p>商品文案最後會自動檢查這個作品用到的模型：<b>✓ 都可以商用</b>／<b>⚠ 有條件可商用</b>（例如混元 3D 有地區與規模限制、Muse 以 Meta 條款為準）／<b>⚠ 不可商用</b>（不能拿來賣，請換模型重做）。另見「授權與商用」。</p>
+</section>
+
+<section id="export" data-title="📦 匯出與檔案">
+  <h2>📦 匯出與檔案</h2>
+  <h3>作品包 ZIP</h3>
+  <p>工具列 <b>📦 匯出作品包</b> 或右鍵選單。內容：選中的平面圖、STL、兩個 3MF、提示詞、<code>CREDITS.txt</code>（授權標示）、底座檔、Blender 專案、3D 模型照與 3D 模型 360° 影片（有拍過才有）、混色調色盤最新存的 3MF。做好會在檔案總管選取它。</p>
+  <h3>檔案存在哪裡</h3>
+  <p>分頁列 <b>📁 儲存位置</b> 選一個資料夾，就是你的作品庫：</p>
+  <ul>
+    <li><code>AI生圖\日期時間_名稱\</code>：每個作品一個資料夾（圖片、STL、3MF、.blend…）。</li>
+    <li><code>直接捏塑\</code>、<code>圖片轉3D\</code>：其他分頁的作品。</li>
+    <li><code>系統資料\</code>：作品清單、預覽快取（別手動改）。</li>
+  </ul>
+  <p>換位置時可以選「整個搬過去」或「複製過去」，程式會自動修好所有路徑。</p>
+</section>
+
+<section id="queue" data-title="⏳ 佇列與背景執行">
+  <h2>⏳ 佇列與背景執行</h2>
+  <ul>
+    <li><b>兩條軌同時跑</b>：本機（顯示卡）和雲端各一條，本機在轉 3D 時雲端可以同時生圖，反之亦然。</li>
+    <li>狀態列的 <b>📊 佇列</b>：看正在跑、等待中、已完成的工作；可以 <b>移到最前面</b> 或 <b>取消排隊</b>。</li>
+    <li><b>關掉視窗不會中斷</b>：還有工作時程式留在背景，右下角出現小進度條；再打開 Chibi3D 會接回同一個進度。</li>
+    <li><b>⏹ 停雲端生圖／⏹ 停 3D 佇列</b>：停止目前的工作並清空該軌的排隊。</li>
+  </ul>
+</section>
+
+<section id="keys" data-title="⌨ 快捷鍵">
+  <h2>⌨ 快捷鍵</h2>
+  <table>
+    <tr><th>按鍵</th><th>作用</th><th>在哪裡</th></tr>
+    <tr><td><kbd>F1</kbd></td><td>打開這份說明</td><td>任何畫面</td></tr>
+    <tr><td><kbd>?</kbd></td><td>快捷鍵一覽</td><td>超精緻 3D</td></tr>
+    <tr><td><kbd>↑</kbd> <kbd>↓</kbd></td><td>切換作品</td><td>作品清單</td></tr>
+    <tr><td><kbd>Ctrl</kbd>+<kbd>F</kbd></td><td>搜尋作品</td><td>超精緻 3D</td></tr>
+    <tr><td><kbd>F2</kbd></td><td>改名</td><td>選中的作品</td></tr>
+    <tr><td><kbd>Delete</kbd></td><td>從清單移除（可以復原）</td><td>選中的作品</td></tr>
+    <tr><td><kbd>Ctrl</kbd>+<kbd>E</kbd></td><td>匯出作品包 ZIP</td><td>選中的作品</td></tr>
+    <tr><td><kbd>Ctrl</kbd>+<kbd>P</kbd></td><td>列印前健檢</td><td>選中的作品</td></tr>
+    <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd></td><td>3D 截圖（存檔＋複製）</td><td>3D 檢視</td></tr>
+    <tr><td><kbd>Ctrl</kbd>+<kbd>V</kbd></td><td>貼上圖片 → 平面圖片轉 3D</td><td>超精緻 3D</td></tr>
+    <tr><td><kbd>Ctrl</kbd>／<kbd>Shift</kbd>＋點</td><td>多選、連續選作品</td><td>作品清單</td></tr>
+    <tr><td><kbd>Esc</kbd></td><td>關閉選單、放大圖、離開全螢幕</td><td>任何畫面</td></tr>
+    <tr><td><kbd>[</kbd> <kbd>]</kbd></td><td>筆刷變小／變大</td><td>✏ 3D 編輯</td></tr>
+    <tr><td><kbd>Ctrl</kbd>+<kbd>Z</kbd></td><td>復原</td><td>3D 編輯、混色</td></tr>
+    <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd></td><td>重做</td><td>混色</td></tr>
+    <tr><td>雙擊</td><td>放大 2.5 倍／還原</td><td>平面圖</td></tr>
+    <tr><td><kbd>Ctrl</kbd>+滾輪、觸控板捏合</td><td>以游標為中心縮放</td><td>平面圖、放大看原圖</td></tr>
+  </table>
+</section>
+
+<section id="faq" data-title="🛟 常見問題">
+  <h2>🛟 常見問題與疑難排解</h2>
+  <h3>轉換按鈕按不下去</h3>
+  <p>滑鼠移到按鈕上或看下方提示：通常是「環境檢查中」（等幾秒）、環境還沒裝好（右下角 <b>環境設定 → 修復</b>）、或這個作品正在處理中。</p>
+  <h3>TRELLIS 說額度用完／不能用</h3>
+  <p>TRELLIS 用的是 Hugging Face 的免費 GPU，每個帳號每天有額度，不登入（沒有 token）連一次都不夠。到右欄 ③ 的 <b>🔑 金鑰設定</b> 填 HF token；額度用完就改用本機引擎或明天再試。</p>
+  <h3>失敗了，怎麼知道原因？</h3>
+  <p>失敗的作品點一下，中間上方紅框會寫白話原因和建議。更詳細的看狀態列 <b>📋 執行日誌</b>；需要協助時用 <b>回報問題</b> 打包日誌（會自動遮掉個人資料和金鑰）。</p>
+  <h3>出現「⚠ 程式已更新」</h3>
+  <p>按分頁列右邊的 <b>🔄 重啟</b> 套用新版程式，排隊中的工作會保留。</p>
+  <h3>找不到 Blender／Blender 功能失敗</h3>
+  <p>先從 blender.org 安裝 Blender。裝在非預設位置的話，右鍵選單選 <b>指定 blender.exe</b>。失敗原因會跳在畫面下方，詳細內容在執行日誌。</p>
+  <h3>印出來的顏色跟螢幕不一樣</h3>
+  <p>螢幕顯示的是印材的標準色，實際顏色受線材品牌、透光度、層高影響。建議在 ✏ 編輯或混色調色盤裡把印材改成你實際裝的線材顏色。</p>
+  <h3>模型太細或太粗糙</h3>
+  <p>複雜角色建議用 TRELLIS 或混元「超精細」；簡單造型用快速版就很乾淨。轉好後也可以改成品高度再 <b>🔁 用目前設定重新輸出</b>。</p>
+</section>
+
+<section id="license" data-title="⚖ 授權與商用">
+  <h2>⚖ 授權與商用</h2>
+  <p>每個 AI 模型的授權條件不同。開啟商用模式時，不能商用的模型卡片會停用並寫出原因；地區限制（例如混元 3D 不適用歐盟、英國、韓國）一律遵守。每次產生完，作品資料夾會寫一份 <code>CREDITS.txt</code>，列出用到的元件與必須附上的標示，分享或販售時請一起附上。</p>
+</section>
+
+</div></main>
+<button class="top" id="toTop" title="回到最上面">↑ 頂端</button>
+
+<script type="module">
+const $ = (id) => document.getElementById(id);
+const main = $("main");
+const sections = [...document.querySelectorAll("section")];
+
+// 目錄
+$("toc").innerHTML = sections.map((s) => `<li data-for="${s.id}"><a href="#${s.id}">${s.dataset.title}</a></li>`).join("");
+const links = [...document.querySelectorAll("#toc a")];
+function go(id) {
+  const s = document.getElementById(id);
+  if (s) s.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+links.forEach((a) => (a.onclick = (e) => { e.preventDefault(); go(a.hash.slice(1)); history.replaceState(null, "", a.hash); }));
+
+// 捲動時標出目前章節
+function markActive() {
+  let cur = sections.find((s) => !s.classList.contains("hide"));
+  for (const s of sections) {
+    if (s.classList.contains("hide")) continue;
+    if (s.getBoundingClientRect().top < 120) cur = s;
+  }
+  links.forEach((a) => a.classList.toggle("on", cur && a.hash === "#" + cur.id));
+}
+main.addEventListener("scroll", markActive);
+
+// 搜尋: 只留下有關鍵字的章節, 並標出關鍵字
+const orig = new Map(sections.map((s) => [s, s.innerHTML]));
+function search(q) {
+  q = q.trim();
+  let n = 0;
+  for (const s of sections) {
+    s.innerHTML = orig.get(s);
+    const hit = !q || s.textContent.toLowerCase().includes(q.toLowerCase());
+    s.classList.toggle("hide", !hit);
+    document.querySelector(`#toc li[data-for="${s.id}"]`).classList.toggle("hide", !hit);
+    if (hit && q) { n++; highlight(s, q); }
+  }
+  $("qInfo").textContent = q ? (n ? `${n} 個章節有「${q}」` : `找不到「${q}」，換個說法試試`) : "";
+  bindUrls();
+  main.scrollTop = 0;
+  markActive();
+}
+function highlight(root, q) {
+  const re = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");  // 不加 g: test() 才不會記住上次的位置
+  const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const nodes = [];
+  while (walk.nextNode()) if (re.test(walk.currentNode.nodeValue)) nodes.push(walk.currentNode);
+  for (const t of nodes) {
+    const span = document.createElement("span");
+    span.innerHTML = t.nodeValue.replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]))
+      .replace(new RegExp(re.source, "gi"), (m) => `<mark>${m}</mark>`);
+    t.replaceWith(...span.childNodes);
+  }
+}
+let qTimer = 0;
+$("q").addEventListener("input", (e) => { clearTimeout(qTimer); qTimer = setTimeout(() => search(e.target.value), 150); });
+document.addEventListener("keydown", (e) => {
+  if ((e.ctrlKey && e.key === "f") || (e.key === "/" && document.activeElement !== $("q"))) { e.preventDefault(); $("q").focus(); $("q").select(); }
+  if (e.key === "Escape" && $("q").value) { $("q").value = ""; search(""); }
+});
+$("toTop").onclick = () => main.scrollTo({ top: 0, behavior: "smooth" });
+
+// 外部網址用瀏覽器開 (App 視窗裡不直接換頁)
+async function openUrl(url) {
+  try { const api = await import("./api.js"); await api.openUrl(url); } catch { window.open(url, "_blank"); }
+}
+function bindUrls() {
+  document.querySelectorAll("[data-url]").forEach((a) => (a.onclick = (e) => { e.preventDefault(); openUrl(a.dataset.url); }));
+}
+bindUrls();
+document.getElementById("lnkTour").onclick = (e) => { e.preventDefault(); parent.postMessage({ type: "chibi3d:tour" }, location.origin); };
+
+// 從外框跳到指定章節: #blender 或 postMessage {type: "chibi3d:help-go", section}
+window.addEventListener("message", (e) => {
+  if (e.origin === location.origin && e.data && e.data.type === "chibi3d:help-go" && e.data.section) go(e.data.section);
+});
+if (location.hash) setTimeout(() => go(location.hash.slice(1)), 50);
+markActive();
+
+// 版本、Blender 狀態
+(async () => {
+  try {
+    const api = await import("./api.js");
+    const st = await api.getState(0);
+    if (st && st.app) $("ver").textContent = `${st.app.name || "Chibi3D Studio"} ${st.app.version || ""}`;
+    const b = await api.blenderInfo();
+    $("blDot").className = "dot " + (b.path ? "ok" : "no");
+    $("blText").textContent = b.path ? `已找到 Blender：${b.path}` : "沒有找到 Blender：Blender 功能要先安裝（見「Blender」一節）";
+  } catch {
+    $("blText").textContent = "（沒有連上 Chibi3D 服務，Blender 狀態不明）";
+  }
+})();
+</script>
+</body>
+</html>

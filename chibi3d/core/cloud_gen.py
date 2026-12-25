@@ -143,6 +143,72 @@ def _read_gemini_key() -> str:
     return ""
 
 
+def _read_meta_key() -> str:
+    if os.path.isfile(cc.META_KEY_FILE):
+        try:
+            with open(cc.META_KEY_FILE, encoding="utf-8") as f:
+                k = f.read().strip()
+            if k:
+                return k
+        except OSError:
+            pass
+    return (os.environ.get("META_MODEL_API_KEY") or os.environ.get("MODEL_API_KEY") or "").strip()
+
+
+def _call_muse_image(model_id: str, prompt: str, api_key: str, ref_image: str = None) -> bytes:
+    """Meta Model API (OpenAI Images 相容): 有參考圖走 /images/edits (data URL), 沒有走 /images/generations。
+    回傳 PNG bytes。官方文件: https://dev.meta.ai/docs/muse-image"""
+    if not api_key:
+        raise CloudGenError("雲端生圖：尚未設定 Meta Model API 金鑰（右欄「🔑 設定雲端 API 金鑰」貼上 LLM_ 開頭的金鑰）")
+    body = {"model": model_id, "prompt": prompt, "size": "1024x1024", "n": 1, "output_format": "png"}
+    path = "generations"
+    if ref_image and os.path.isfile(ref_image):
+        mime, b64 = _encode_ref_image(ref_image)
+        body["images"] = [{"image_url": f"data:{mime};base64,{b64}"}]
+        body["prompt"] = "Use @Image1 as the reference. " + prompt
+        path = "edits"
+    last = ""
+    for attempt in range(4):  # 429: 指數退避 (官方建議從 0.5 秒開始, 照 Retry-After)
+        req = urllib.request.Request(
+            f"https://api.meta.ai/v1/images/{path}", data=json.dumps(body).encode("utf-8"), method="POST",
+            headers={"Content-Type": "application/json", "Authorization": f"Bearer {api_key}",
+                     "User-Agent": f"Chibi3DStudio/{cc.VERSION}"})
+        try:
+            with urllib.request.urlopen(req, timeout=180) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            txt = ""
+            try:
+                txt = e.read().decode("utf-8", errors="replace")[:400]
+            except Exception:
+                pass
+            low = txt.lower()
+            if e.code in (401, 403):
+                raise CloudGenError("雲端生圖：Meta 金鑰無效或沒有權限，請到 dev.meta.ai 的 API keys 重新建立一把") from e
+            if e.code == 429 and attempt < 3:
+                wait = float(e.headers.get("Retry-After") or 0) or 0.5 * (2 ** attempt) + random.random() * 0.3
+                time.sleep(min(wait, 20))
+                continue
+            if e.code == 429:
+                raise CloudGenError("雲端生圖：Meta 每分鐘請求次數達上限，請等一下再試") from e
+            if "content_policy" in low:
+                raise CloudGenError("雲端生圖：Meta 內容政策擋下了這段描述（名人、知名角色等不能畫），請換個原創角色描述") from e
+            if e.code == 402 or "billing" in low or "insufficient" in low:
+                raise CloudGenError("雲端生圖：Meta 帳號餘額不足或還沒設定付款，請到 dev.meta.ai 儲值") from e
+            last = f"HTTP {e.code}: {txt[:220]}"
+            raise CloudGenError(f"雲端生圖（Muse Image 2）：{last}") from e
+        except CloudGenError:
+            raise
+        except Exception as e:
+            raise CloudGenError(f"雲端生圖：網路連線失敗（{e}）") from e
+        for item in data.get("data") or []:
+            if item.get("b64_json"):
+                return base64.b64decode(item["b64_json"])
+        last = "Meta 沒有回傳圖片"
+        break
+    raise CloudGenError(f"雲端生圖：{last or '沒有收到圖片'}")
+
+
 def _read_hf_token() -> str:
     hf_home = os.environ.get("HF_HOME") or ""
     candidates = [
@@ -583,7 +649,8 @@ def main():
         except Exception:
             score_fn = None
 
-    api_key = _read_gemini_key() if eng["provider"] == "gemini" else ""
+    api_key = (_read_gemini_key() if eng["provider"] == "gemini"
+               else _read_meta_key() if eng["provider"] == "meta" else "")
     hf_token = _read_hf_token() if eng["provider"] == "hf" else ""
     local_pipe, local_cuda, local_staged = (None, False, False)
     if eng["provider"] == "local":
@@ -620,6 +687,10 @@ def main():
         elif eng["provider"] == "gemini":
             report_detail(f"【雲端運算】正在繪製第 {i + 1}/{count} 張超精緻 3D 圖（{eng['name']}，通常 5～15 秒）…")
             raw = _call_gemini_image(eng["model_id"], p_now, api_key, ref_image=a.ref_image if has_ref else None)
+            _save_as_png(raw, img_path)
+        elif eng["provider"] == "meta":
+            report_detail(f"【雲端運算】正在繪製第 {i + 1}/{count} 張超精緻 3D 圖（Muse Image 2，通常 5～20 秒）…")
+            raw = _call_muse_image(eng["model_id"], p_now, api_key, ref_image=a.ref_image if has_ref else None)
             _save_as_png(raw, img_path)
         else:
             report_detail(f"【雲端運算】正在繪製第 {i + 1}/{count} 張超精緻 3D 圖（{eng['name']}，通常 5～15 秒）…")

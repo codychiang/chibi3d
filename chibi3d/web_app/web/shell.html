@@ -67,6 +67,7 @@
   <button class="tab" data-tab="image" title="自己的圖 → 3D、浮雕、塗色">圖片 → 3D<small>轉 3D、浮雕、塗色</small></button>
   <button class="tab" data-tab="cloud" title="TRELLIS、混元、Tripo 等線上服務">雲端轉 3D<small>TRELLIS、混元…</small></button>
   <button class="tab" data-tab="hello" title="學習筆記：把網頁上傳到 claude.ai、手動認證">👋 Hello<small>上傳網頁筆記</small></button>
+  <button class="tab" data-tab="help" title="使用說明（任何畫面按 F1）">❓ 說明<small>F1</small></button>
   <a class="ext" href="#" id="lnkTrellis" title="用瀏覽器開啟 TRELLIS 線上版">TRELLIS 線上版 ↗</a>
   <button class="ext" id="btnStorage" style="border:0;background:none;cursor:pointer;margin-left:4px" title="選擇或切換 3MF、STL 存在哪個資料夾">📁 儲存位置</button>
   <button class="ext" id="btnRestartApp" style="border:0;background:none;cursor:pointer;margin-left:4px" title="重新啟動 Chibi3D Studio（保留 Antigravity 連線）">🔄 重啟</button>
@@ -77,6 +78,7 @@
   <div id="page-direct" class="wait">直接捏塑啟動中…</div>
   <div id="page-image" class="wait">圖片 → 3D 啟動中…</div>
   <iframe id="page-hello" title="Hello：上傳網頁到 claude.ai" allow="clipboard-write"></iframe>
+  <iframe id="page-help" title="使用說明"></iframe>
   <div id="page-cloud">
     <div class="svc-list" id="svcList">
       <div class="hd">雲端服務都<b>不是完全免費</b>：都有額度限制，數字是參考值，以各官網為準。
@@ -97,10 +99,10 @@ import { openStorage, maybeAskStorage } from "./storage.js";
 const tabs = [...document.querySelectorAll(".tab")];
 // 原本 index.html 的網址參數 (#3d&sel=…、#about) 照樣傳給「AI 生圖」分頁; #direct / #image 直接開那個分頁
 const SIDE = ["direct", "image"];
-const TABS = ["ultra", "ai", ...SIDE, "cloud", "hello"];
+const TABS = ["ultra", "ai", ...SIDE, "cloud", "hello", "help"];
 const hash = location.hash.replace(/^#/, "").replace(/^trellis$/, "cloud");
 document.getElementById("page-ultra").src = "ultra.html";
-document.getElementById("page-ai").src = "index.html" + (hash && !["ultra", "direct", "image", "cloud", "hello"].includes(hash) ? "#" + hash : "");
+document.getElementById("page-ai").src = "index.html" + (hash && !["ultra", "direct", "image", "cloud", "hello", "help"].includes(hash) ? "#" + hash : "");
 
 // ---------------------------------------------------------------- 雲端轉 3D 分頁
 // embed: 可以內嵌的網址 (網站沒有禁止被內嵌); 沒有 embed 的只能用瀏覽器開 (Tripo、Meshy 禁止內嵌)
@@ -176,6 +178,24 @@ document.getElementById("btnRestartApp").onclick = async () => {
   if (!(await askConfirm("要立即重新啟動 Chibi3D Studio 嗎？\n進行中的工作會先停止，約 2 秒後自動開新視窗並保留 Antigravity 連線。", { ok: "🔄 重啟" }))) return;
   doRestart();
 };
+// ---------------------------------------------------------------- ❓ 說明: 分頁、F1 (各分頁按 F1 會 postMessage chibi3d:help 過來)
+let helpSection = "";
+function openHelp(section = "") {
+  const help = document.getElementById("page-help");
+  helpSection = section;
+  if (help.src && section) help.contentWindow.postMessage({ type: "chibi3d:help-go", section }, location.origin);
+  show("help");
+}
+addEventListener("keydown", (e) => { if (e.key === "F1") { e.preventDefault(); openHelp(); } });
+window.addEventListener("message", (e) => {
+  // 說明: 本頁的分頁，或嵌在分頁裡的本機子服務（直接捏塑、圖片 → 3D 是別的埠）都可以開
+  if ((e.origin === location.origin || /^http:\/\/127\.0\.0\.1:\d+$/.test(e.origin)) && e.data && e.data.type === "chibi3d:help")
+    openHelp(String(e.data.section || "").replace(/[^a-z0-9_-]/gi, ""));
+  if (e.origin === location.origin && e.data && e.data.type === "chibi3d:tour") {  // 說明頁「再看一次導覽」→ 超精緻 3D 分頁
+    show("ultra");
+    document.getElementById("page-ultra").contentWindow.postMessage({ type: "chibi3d:tour" }, location.origin);
+  }
+});
 // 「超精緻 3D」分頁偵測到背景服務是舊版、使用者在提示框按了「重啟新服務」(已經問過，不再確認)
 window.addEventListener("message", (e) => {
   if (e.origin === location.origin && e.data && e.data.type === "chibi3d:restart") doRestart();
@@ -211,6 +231,8 @@ imp.addEventListener("drop", async (e) => {
 function show(name) {
   const hello = document.getElementById("page-hello");
   if (name === "hello" && !hello.src) hello.src = "hello/index.html";  // 第一次打開才載入
+  const help = document.getElementById("page-help");
+  if (name === "help" && !help.src) help.src = "help.html" + (helpSection ? "#" + helpSection : "");
   if (name === "cloud" && !curSvc) showSvc("trellis");  // 只顯示說明 + 按鈕 (現在全部都是用瀏覽器開)
   tabs.forEach((b) => b.classList.toggle("on", b.dataset.tab === name));
   document.querySelectorAll(".pages > *").forEach((p) => p.classList.toggle("on", p.id === "page-" + name));

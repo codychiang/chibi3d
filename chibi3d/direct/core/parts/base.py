@@ -23,12 +23,13 @@ GOLD = "#E3B341"
 
 class Part:
     """piece: 屬於哪一個可拆件 (figure 公仔本體 / base 底座 / hat 帽子)"""
-    __slots__ = ("name", "s", "color", "group", "bias", "only", "piece", "zone")
+    __slots__ = ("name", "s", "color", "group", "bias", "only", "piece", "zone", "tw")
 
     def __init__(self, name, s, color, group="hard", bias=0.0, only=None, piece="figure", zone="body"):
         self.name, self.s, self.color, self.group, self.bias, self.only = name, s, color, group, bias, only
         self.piece = piece
         self.zone = zone  # body: 跟著體型變形 / head: 整個平移 / fixed: 不動 (底座)
+        self.tw = None  # 「部位大小」的分組 (ears / tail / horn / hat / hold / extras), 造型編輯用
 
 
 # 體型: (腿長, 軀幹長, 寬 (下, 上), 厚 (下, 上), 手臂長)
@@ -101,7 +102,9 @@ class Base:
 
     def add(self, name, s, color, group="hard", bias=0.0, only=None):
         if s is not None:
-            self.parts.append(Part(name, s, color, group, bias, only, self.piece, self.zone))
+            p = Part(name, s, color, group, bias, only, self.piece, self.zone)
+            p.tw = getattr(self, "tw", None)
+            self.parts.append(p)
 
     # ---------- 頭部座標
     def hp(self, az, el, out=0.0):

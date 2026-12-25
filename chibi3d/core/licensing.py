@@ -100,6 +100,15 @@ COMPONENTS = {
                        "遵守 Google Gemini API 服務條款與生成式 AI 禁止用途政策"],
         "credit": "Concept image generated with Google Gemini 3 Pro Image (Nano Banana Pro)",
     },
+    "muse-image-2": {
+        "name": "Muse Image 2 — Meta（雲端生圖）",
+        "license": "Meta Model API Terms of Service / Acceptable Use Policy",
+        "url": "https://dev.meta.ai/legal/terms-of-service", "commercial": "cond",
+        "conditions": ["透過使用者自己的 Meta Model API 金鑰在 Meta 雲端執行，描述與參考圖會傳送至 Meta（官方說明為零資料保留）",
+                       "遵守 Meta 內容政策：不能產生名人、政治人物、大型片商的知名角色等",
+                       "產出圖片的商用權利以 Meta Model API 服務條款為準，販售前請閱讀條款"],
+        "credit": "Concept image generated with Meta Muse Image 2",
+    },
     "flux-hf": {
         "name": "FLUX.1 [schnell]（Black Forest Labs，Hugging Face 雲端推論）",
         "license": "Apache-2.0", "url": "https://huggingface.co/black-forest-labs/FLUX.1-schnell",

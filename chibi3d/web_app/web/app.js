@@ -265,7 +265,10 @@ $("rngH").oninput = (e) => { $("hVal").textContent = `${e.target.value} mm`; };
 $("rngH").onchange = (e) => setSetting({ height: +e.target.value });
 $("rngC").oninput = (e) => { $("cVal").textContent = `${e.target.value} 色`; };
 $("rngC").onchange = (e) => setSetting({ colors: +e.target.value });
-$("btnOut").onclick = () => parent.postMessage({ type: "chibi3d:storage" }, location.origin);  // 統一在 shell.html 的「儲存位置」設定
+$("btnOut").onclick = () => parent.postMessage({ type: "chibi3d:storage" }, location.origin);
+document.addEventListener("keydown", (e) => {  // F1 = 使用說明 (shell.html 的「❓ 說明」分頁)
+  if (e.key === "F1") { e.preventDefault(); parent.postMessage({ type: "chibi3d:help" }, location.origin); }
+});  // 統一在 shell.html 的「儲存位置」設定
 
 // 描述: 隨機角色同時填中文描述和英文 (不用翻譯); 改了中文就清掉英文 (改用翻譯)
 $("btnRandom").onclick = () => act(randomCharacter()).then((r) => {
@@ -473,15 +476,22 @@ function renderWorks() {
   $("workCount").textContent = S.works.length;
   const hit = (w) => !findText || [w.desc, w.subject, w.name].some((x) => (x || "").toLowerCase().includes(findText));
   const list = S.works.filter((w) => (!favOnly || w.fav) && hit(w));
-  const unconv = list.filter((w) => w.images && w.images.length && !w.result && w.status !== "running" && w.status !== "queued");
+  // 本機、雲端兩份 3D 分開算: 還沒有目前引擎那一份 (選雲端 TRELLIS 時只有本機 3D 的也算)
+  const lane = S.settings && S.settings.preset3d === "trellis" ? "cloud" : "local";
+  const laneTxt = lane === "cloud" ? "☁ 雲端" : "💻 本機";
+  const hasLane = (w) => ((w.lanes3d && w.lanes3d.length) ? w.lanes3d : (w.result && w.src3d ? [w.src3d] : [])).includes(lane);
+  const unconv = list.filter((w) => w.images && w.images.length && !hasLane(w) && w.status !== "running" && w.status !== "queued");
   const active3d = S.works.filter((w) => w.status === "running" || w.status === "queued");
-  $("batch3dBar").classList.toggle("hidden", !(unconv.length || active3d.length));
+  $("batch3dBar").classList.remove("hidden");  // 一律顯示: 沒有要轉的也留著 (停用、寫原因)，不然看起來像功能不見了
   if (unconv.length) {
     $("btnBatchUnconverted").disabled = !S.env.ok;
-    $("btnBatchUnconverted").textContent = `🧊 一次轉換未轉列表圖（${unconv.length} 個 · 可關視窗續跑）`;
+    $("btnBatchUnconverted").textContent = `🧊 一次轉換未轉列表圖（${unconv.length} 個還沒有${laneTxt} 3D · 可關視窗續跑）`;
   } else if (active3d.length) {
     $("btnBatchUnconverted").disabled = true;
     $("btnBatchUnconverted").textContent = `⏳ 佇列轉換中（剩餘 ${active3d.length} 個 · 可關視窗續跑）`;
+  } else {
+    $("btnBatchUnconverted").disabled = true;
+    $("btnBatchUnconverted").textContent = list.length ? `✓ 列表裡的圖都已經有${laneTxt} 3D` : "🧊 一次轉換未轉列表圖（清單是空的）";
   }
   const data = list.map((w) => [w.id, w.chosen, w.images.length, w.status, w.progress, w.msg, w.desc, !!w.result, w.fav]);
   if (!changed("works", data, selId, favOnly, findText)) return;
