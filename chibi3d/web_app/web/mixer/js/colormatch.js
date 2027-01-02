@@ -1,18 +1,18 @@
 /* CMYKW 自動配色：ΔE2000 色差、光譜混色反推搜尋、專色噴頭分配。需要 color.js。 */
-/* Bambu PLA Palette（CMYKW 新組合） */
+/* Bambu PLA Palette（CMYWK 新組合） */
 const CMYKW_P3C=[
  {hex:'#0090DA',code:'18600',nm:'青 Cyan',pal:true},
  {hex:'#E24585',code:'18200',nm:'洋紅 Magenta',pal:true},
  {hex:'#FCE300',code:'18400',nm:'黃 Yellow',pal:true},
- {hex:'#000000',code:'18101',nm:'黑 Key',pal:true},
- {hex:'#FFFFFF',code:'18100',nm:'白 White',pal:true}
+ {hex:'#FFFFFF',code:'18100',nm:'白 White',pal:true},
+ {hex:'#000000',code:'18101',nm:'黑 Key',pal:true}
 ];
-/* Bambu PLA Basic（CMYK 舊組合） */
+/* Bambu PLA Basic（CMYW 舊組合） */
 const CMYK_BASIC=[
  {hex:'#0086D6',code:'',nm:'青 Cyan'},
  {hex:'#EC008C',code:'',nm:'洋紅 Magenta'},
  {hex:'#FEC600',code:'',nm:'黃 Yellow'},
- {hex:'#000000',code:'',nm:'黑 Key'}
+ {hex:'#FFFFFF',code:'',nm:'白 White'}
 ];
 
 const ColorMatch=(()=>{
@@ -223,6 +223,7 @@ const ColorMatch=(()=>{
   return {mixed:true,comps:best.idxs,ratios,hex,dE};
  }
 
+ const isBlack=h=>hex2lab(h)[0]<12;  /* 接近純黑 */
  // Plan full P3C palette for a list of materials [{name, hex, triCount}]
  function planPalette(materials,basePhys,opts={}){
   const maxNozzles=opts.maxNozzles??7;
@@ -231,11 +232,15 @@ const ColorMatch=(()=>{
 
   // Deduplicate input materials by hex for matching
   const phys=basePhys.map(p=>({hex:normHex(p.hex),code:p.code||'',nm:p.nm||hname(p.hex),spot:false,key:p.key,pal:p.pal??!!opts.pal}));
+  /* solo：不透明的黑 (不是 PLA Palette) 混進去會蓋掉其他顏色，只能直接用、不進配方 */
+  const solo=p=>!p.pal&&isBlack(p.hex);
   /* 保留原色 (opts.keep = 材質 index)：直接當一個實體線材，自己對到自己，其他顏色混色時也能用 */
   for(const k of opts.keep||[]){const m=materials[k];if(m)phys.push({hex:normHex(m.hex),code:'',nm:m.name||hname(m.hex),spot:false,kept:true,key:'k:'+k,pal:false})}
   /* opts.isolate：加一卷的顏色 (保留原色) 只給自己用，不拿去混別的顏色 → 勾了以後其他配方不變 */
-  const matchAll=()=>{const use=phys.map((p,i)=>i).filter(i=>!(opts.isolate&&phys[i].kept)),Pu=prepPhys(use.map(i=>phys[i].hex),use.map(i=>phys[i].pal));
-   return materials.map(m=>{const r=matchColor(m.hex,Pu,opts);return {...r,comps:r.comps.map(c=>use[c])}})};
+  const matchAll=()=>{const use=phys.map((p,i)=>i).filter(i=>!(opts.isolate&&phys[i].kept)&&!solo(phys[i])),so=phys.map((p,i)=>i).filter(i=>solo(phys[i])&&!(opts.isolate&&phys[i].kept)),Pu=prepPhys(use.map(i=>phys[i].hex),use.map(i=>phys[i].pal));
+   return materials.map(m=>{const r=use.length||!so.length?matchColor(m.hex,Pu,opts):null;let b=null;
+    for(const i of so){const dE=deltaE2000(hex2lab(m.hex),hex2lab(phys[i].hex));if(!b||dE<b.dE)b={mixed:false,comps:[i],ratios:[1],hex:phys[i].hex,dE}}
+    if(b&&(!r||b.dE<=r.dE+.5))return b;return {...r,comps:r.comps.map(c=>use[c])}})};
   let res=matchAll();
 
   const spotsAdded=[];
@@ -286,10 +291,10 @@ const ColorMatch=(()=>{
   const inv=new Array(plan.slots.length);perm.forEach((o,n)=>{if(o!=null&&o!=='sup'&&typeof o!=='object')inv[o]=n});
   const slots=perm.map(o=>{if(o==null)return {hex:'#808080',mixed:false,comps:[],ratios:[],nm:'空槽',empty:true,key:null};
    if(o&&typeof o==='object')return {...o};  /* 直接給的槽位 (例如透明線材，不參與配色) */
-   if(o==='sup')return {hex:'#FFFFFF',alpha:'00',mixed:false,comps:[],ratios:[],nm:'支撐（PETG Translucent）',support:true,key:null};  /* 留給支撐用，透明色 */const s=plan.slots[o];return {...s,comps:s.comps.map(c=>inv[c])}});
+   if(o==='sup')return {hex:'#FFFFFF',mixed:false,comps:[],ratios:[],nm:'支撐面（PETG 白）',support:true,key:null};  /* 留給支撐用 */const s=plan.slots[o];return {...s,comps:s.comps.map(c=>inv[c])}});
   const matches=plan.matches.map(m=>({...m,slotIndex:inv[m.slotIndex],comps:m.comps.map(c=>inv[c])}));
   return {slots,matches,spotsAdded:plan.spotsAdded};
  }
 
- return {deltaE2000,hex2lab,matchColor,planPalette,reorderPlan,prepPhys,roundRatios};
+ return {isBlack,deltaE2000,hex2lab,matchColor,planPalette,reorderPlan,prepPhys,roundRatios};
 })();

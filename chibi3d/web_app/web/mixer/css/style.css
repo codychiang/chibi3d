@@ -150,6 +150,7 @@ dialog.cvt-dlg{width:min(780px,calc(100vw - 24px));max-width:calc(100vw - 24px);
 .cvt-sh{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;justify-content:space-between;margin-bottom:8px}
 .cvt-sh h4{margin:0;font-size:15px}
 .cvt-opt{display:flex;flex-wrap:wrap;gap:8px;align-items:center;max-width:100%}
+.cvt-mesh{gap:8px 18px}.cvt-mesh[hidden],.cvt-mesh [hidden],.cvt-cols[hidden]{display:none}.cvt-mesh label{display:inline-flex;align-items:center;gap:6px;font-size:13px}.cvt-mesh input{width:84px;min-height:38px;border:1px solid var(--line);border-radius:10px;background:var(--surf2);padding:0 8px;font-size:13px}
 .cvt-opt select{min-height:38px;max-width:100%;border:1px solid var(--line);border-radius:10px;background:var(--surf2);padding:0 10px;font-size:13px}
 .cvt-cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px}
 .cvt-col{display:flex;align-items:flex-start;gap:8px;padding:9px 12px;border:1px solid var(--line);border-radius:12px;background:var(--surf2);cursor:pointer;font-size:14px}
@@ -225,7 +226,7 @@ dialog.cvt-dlg{width:min(780px,calc(100vw - 24px));max-width:calc(100vw - 24px);
 #mxBase .mxnum{flex:none;width:42px;min-height:28px;border:1px solid var(--line);border-radius:7px;background:var(--surf);font-size:13px;padding:0 2px}
 #mxBase .mxbtns{flex-direction:row;gap:3px}#mxBase .mxbtns .btn.ic{width:26px;min-height:26px;padding:0;font-size:13px}
 #mxBase .mxempty{opacity:.55;border-style:dashed;cursor:pointer}#mxBase .mxempty:hover,#mxBase .mxempty:focus-visible{opacity:.9;border-color:var(--ink)}#mxBase .mxempty .mxemptyn{grid-row:1;grid-column:1;width:42px;text-align:center;font-size:14px}
-#mxBase .mxfixn{font-weight:700}.mxmyfrom{min-height:34px;border:1px solid var(--line);border-radius:10px;background:var(--surf2);color:var(--ink);padding:0 8px;font-size:13px}
+#mxBase .mxc>.mxfixn{grid-row:1;grid-column:1;font-weight:700;font-size:14px;min-width:14px;text-align:center;overflow:visible}.mxmyfrom{min-height:34px;border:1px solid var(--line);border-radius:10px;background:var(--surf2);color:var(--ink);padding:0 8px;font-size:13px}
 .mxrc{white-space:nowrap}.mxrc .dot{margin:0 3px 0 4px!important}
 #mxBase .mxunused{opacity:.32;filter:grayscale(.85);border-style:dashed}  /* 這張圖沒用到的線材：明顯變暗、變灰 */
 #mxBase .mxunused:hover,#mxBase .mxunused:focus-within{opacity:.75;filter:none}#mxBase .mxunused small{font-weight:700}

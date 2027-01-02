@@ -18,7 +18,7 @@ function toast(msg, ms = 2600) {
 
 let S = null;           // 最新狀態
 let selId = null;       // 選中的任務
-let viewMode = "full";  // full (預設: 全彩原貌) / ams / wire
+let viewMode = "full";  // full (預設: 全彩原貌) / ams / clay (未上色) / wire
 let loadedKey = "";     // 目前載入的模型 (路徑 + 模式)
 let logTotal = 0;
 let insetShow = "orig"; // orig / nobg
@@ -148,6 +148,8 @@ function showModel(task) {
         mat = new THREE.MeshBasicMaterial({ color: 0x7dd3fc, wireframe: true, transparent: true, opacity: 0.35 });
         const solid = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.9, polygonOffset: true, polygonOffsetFactor: 1 }));
         model.add(solid);
+      } else if (viewMode === "clay") {  // 未上色: 同一個模型, 不用頂點顏色
+        mat = new THREE.MeshStandardMaterial({ color: 0xb9bdc6, roughness: 0.85, metalness: 0 });
       } else {
         mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.72, metalness: 0.0, flatShading: viewMode === "ams" ? false : false });
       }
@@ -551,7 +553,7 @@ const laneIco = (cloud) => `<span class="lane-ico${cloud ? " cloud" : ""}" title
 function renderSettings() {
   const s = S.settings;
   $("presets").innerHTML = S.presets.map((p) => `<button class="preset ${s.preset === p.key ? "on" : ""}" data-p="${p.key}">
-      <div class="pn"><span>${esc(p.name)}</span>${laneIco(p.key === "trellis" || (p.key === "custom" && s.preset === "custom" && s.mode === "trellis"))}</div><div class="pd">${esc(p.desc)}</div>
+      <div class="pn"><span>${esc(p.name)}</span>${laneIco(p.key === "trellis" || p.key === "direct3d" || (p.key === "custom" && s.preset === "custom" && s.mode === "trellis"))}</div><div class="pd">${esc(p.desc)}</div>
       ${p.sec ? `<div class="pt">約 ${fmtMin(p.sec)} / 張</div>` : `<div class="pt">依設定</div>`}</button>`).join("");
   if (s.preset === "custom") $("adv").open = true;
   [...$("segMode").children].forEach((b) => b.classList.toggle("on", b.dataset.m === s.mode));
@@ -564,6 +566,7 @@ function renderSettings() {
 }
 $("presets").onclick = (e) => {
   const b = e.target.closest(".preset"); if (!b) return;
+  if (b.dataset.p === "direct3d" && S.settings.preset !== "direct3d" && !confirm("Direct3D-V3 會把概念圖上傳到作者架設的 Hugging Face 網站，由它做出形狀，再下載回來由本機上色。\n\n免費、匿名上傳，不會送出你的 HF token；但那是別人的網站，請不要用含個人資料的圖片。\n網站不能用時，會自動改用本機模型（比較久）。\n\n要使用嗎？")) return;
   pushSettings({ preset: b.dataset.p }); if (b.dataset.p === "custom") $("adv").open = true;
 };
 const custom = (part) => pushSettings({ ...part, preset: "custom" });

@@ -22,8 +22,8 @@ function ssrc(t,v,act){const S=doc.mesh.src,oi=S.obj[t],li=S.idx[t],st=sst(doc),
 const pinkHex=()=>PNT.sup?SUPHEX[PNT.supK]:doc.slots[sel].hex;  /* 筆刷圈、框選、套索的顏色 */
 function pmodeSet(sup){PNT.sup=sup;MX.root.querySelectorAll('#pmode [data-m]').forEach(b=>b.setAttribute('aria-pressed',String((b.dataset.m==='sup')===sup)));
  $('#psupbar').hidden=!sup;MX.root.querySelectorAll('#pbar .pcolonly').forEach(e=>e.hidden=sup);
- MX.root.querySelectorAll('#ptool [data-t="fill"],#ptool [data-t="swap"]').forEach(b=>b.disabled=sup);
- if(sup&&(PNT.tool==='fill'||PNT.tool==='swap'))ptool('brush');psupk(PNT.supK,true);{const sm=$('#psupmode');if(sm)sm.value=spvMode()}upd3D();pinfo();spvSoon()}
+ MX.root.querySelectorAll('#ptool [data-t="fill"],#ptool [data-t="swap"],#ptool [data-t="pick"]').forEach(b=>b.disabled=sup);
+ if(sup&&(PNT.tool==='fill'||PNT.tool==='swap'||PNT.tool==='pick'))ptool('brush');psupk(PNT.supK,true);{const sm=$('#psupmode');if(sm)sm.value=spvMode()}upd3D();pinfo();spvSoon()}
 function psupk(k,keepTool){PNT.supK=k;MX.root.querySelectorAll('#psupk [data-k]').forEach(b=>b.setAttribute('aria-pressed',String(+b.dataset.k===k)));if(!keepTool&&PNT.tool==='erase')ptool('brush');pring(null)}
 /* ---------- 支撐即時預覽 (近似)：要長支撐的面 = 強制支撐 + (自動模式) 懸空面，禁止支撐的不算、貼著底板的不算。
    每個面從中心往正下方射一條線，碰到模型 (朝上的面) 就停，沒碰到就到底板；同一小格 (水平 s、高度 1 mm) 只放一根。
@@ -68,8 +68,12 @@ function paintMode(on){
 function pwarm(){if(!doc||!doc.mesh||doc.mesh.count<2e5||(PNT.gdoc===doc&&PNT.adoc===doc))return;
  busy('準備塗色（大模型，第一次要算一下）…',.3);
  setTimeout(()=>{try{pgrid();busy('準備塗色…',.6);pnorm();padj()}finally{busy(false)}},30)}
-function ptool(t){if(PNT.sup&&(t==='fill'||t==='swap')){toast('畫支撐時不能用填色、取代；用筆刷、框選、套索或整個零件');return}PNT.tool=t;const hb=$('#phidebtn');if(hb)hb.setAttribute('aria-pressed',t==='hide');MX.root.querySelectorAll('#ptool [data-t]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.t===t));
- $('#psizeBox').hidden=t==='fill'||t==='swap'||t==='box'||t==='part'||t==='lasso';pring(null)}
+/* 吸色：點模型上某處，改用那裡的耗材，再回到先前的工具 (擦除、隱藏零件用不到顏色，改回筆刷)。模型不變，不算一步 */
+function ppickBack(){const p=PNT.prev;ptool(!p||p==='erase'||p==='hide'||p==='pick'?'brush':p)}
+function ppickCancel(){ptool(PNT.prev&&PNT.prev!=='pick'?PNT.prev:'brush')}
+function ppickAt(t){const s=doc.mesh.tri[t];pick(s);if(PNT.tool==='pick')ppickBack();toast(`吸色：改用 ${s+1} · ${nameOf(s)} 塗色`)}
+function ptool(t){if(PNT.sup&&(t==='fill'||t==='swap'||t==='pick')){toast('畫支撐時不能用吸色、填色、取代；用筆刷、框選、套索或整個零件');return}if(t==='pick'&&PNT.tool!=='pick')PNT.prev=PNT.tool;PNT.tool=t;const hb=$('#phidebtn');if(hb)hb.setAttribute('aria-pressed',t==='hide');MX.root.querySelectorAll('#ptool [data-t]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.t===t));
+ $('#psizeBox').hidden=t==='pick'||t==='fill'||t==='swap'||t==='box'||t==='part'||t==='lasso';pring(null)}
 /* 塗色列上的耗材色塊：點一下就換塗色的耗材 */
 /* 每個耗材佔模型表面積的比例 (doc.usage 是面積) */
 function pshare(i){const u=doc&&doc.usage;if(!u)return null;let t=0;for(const v of u)t+=v;return t?u[i]/t:null}
@@ -326,7 +330,7 @@ function phide(oi){(doc.paintHidden=doc.paintHidden||new Set()).add(oi);phideApp
 function pshowAll(){if(doc&&doc.paintHidden)doc.paintHidden.clear();phideApply();phideInfo()}
 function phideInfo(){const n=phid()?phid().size:0,b=$('#pshowall');if(b){b.disabled=!n;b.textContent=n?`全部顯示（藏了 ${n} 個）`:'全部顯示'}}
 /* ---------- 筆刷大小的圈圈 */
-function pring(h){if(!V.scene)return;const show=!!h&&PNT.on&&PNT.tool!=='fill'&&PNT.tool!=='box'&&PNT.tool!=='part'&&PNT.tool!=='lasso'&&!PNT.box&&!PNT.lasso;
+function pring(h){if(!V.scene)return;const show=!!h&&PNT.on&&PNT.tool!=='pick'&&PNT.tool!=='fill'&&PNT.tool!=='box'&&PNT.tool!=='part'&&PNT.tool!=='lasso'&&!PNT.box&&!PNT.lasso;
  if(show&&!PNT.ring){const T=THREE;PNT.ring=new T.Mesh(new T.RingGeometry(.86,1,48),new T.MeshBasicMaterial({color:0xffffff,transparent:true,opacity:.95,depthTest:false,side:T.DoubleSide}));
   PNT.ring.renderOrder=999;V.scene.add(PNT.ring);PNT.ring.scale.setScalar(PNT.r);pcur()}
  if(PNT.ring){PNT.ring.visible=show;if(show){PNT.ring.position.copy(h.w);PNT.ring.lookAt(h.w.clone().add(h.n));
@@ -363,7 +367,7 @@ function bindPaint(){if(PNT.bound||!V.r)return;PNT.bound=true;const el=V.r.domEl
   if(PNT.tool==='lasso'){e.stopImmediatePropagation();e.preventDefault();plassoStart(e);try{el.setPointerCapture(e.pointerId)}catch(_){};return}
   if(PNT.tool==='box'){e.stopImmediatePropagation();e.preventDefault();pboxStart(e);try{el.setPointerCapture(e.pointerId)}catch(_){};return}  /* 框選：空白處也可以開始拉 */
   const h=phit(e);if(!h)return;e.stopImmediatePropagation();e.preventDefault();
-  if(e.altKey&&!PNT.sup){const s=doc.mesh.tri[h.t];pick(s);toast(`滴管：改用 ${s+1} · ${nameOf(s)} 塗色`);return}  /* Alt+點 = 滴管：用點到的耗材 */
+  if((PNT.tool==='pick'||e.altKey)&&!PNT.sup){ppickAt(h.t);return}  /* 吸色工具，或任何工具按著 Alt 點：改用點到的耗材 */
   PNT.C=slotColors();const act=[];if(PNT.sup)act.sup=true;
   PNT.part=doc.mesh.src.obj[h.t];psymAt(h.t);
   if(PNT.tool==='hide'){phide(PNT.part);toast('已隱藏這個零件（「全部顯示」可以恢復；只影響畫面，不會改到檔案）');return}
@@ -512,7 +516,7 @@ $('#psupmode').onchange=e=>{if(typeof ExpOpts!=='undefined')ExpOpts.setStype(e.t
 {const pm0=paintMode;paintMode=function(){const r=pm0.apply(this,arguments);spvSoon();return r}}
 {const ph0=phideApply;phideApply=function(){const r=ph0.apply(this,arguments);if(PNT.sup)spvSoon();return r}}
 {const pi0=pinfo;pinfo=function(){pi0.apply(this,arguments);const k=scount(),el=$('#pinfo');if(el&&(k||PNT.sup))el.textContent=PNT.sup?(k?`支撐標記改了 ${k.toLocaleString()} 個三角形，匯出時寫進 3mf`:'畫支撐：綠 = 一定要支撐、紅 = 不要支撐；擦除工具可以擦掉'):el.textContent+`；支撐標記 ${k.toLocaleString()} 個`}}
-$('#ptool').addEventListener('click',e=>{const b=e.target.closest('[data-t]');if(b)ptool(b.dataset.t)});
+$('#ptool').addEventListener('click',e=>{const b=e.target.closest('[data-t]');if(!b)return;if(b.dataset.t==='pick'&&PNT.tool==='pick')ppickCancel();else ptool(b.dataset.t)});
 $('#psize').addEventListener('input',e=>{PNT.v=+e.target.value;psize()});
 $('#pundo').onclick=pundo;
 $('#predo').onclick=predo;
@@ -543,10 +547,10 @@ MX.won('keydown',e=>{if(!PNT.on||(e.target&&e.target.matches&&e.target.matches('
  if((e.ctrlKey||e.metaKey)&&!e.shiftKey&&e.key.toLowerCase()==='z'){e.preventDefault();e.stopImmediatePropagation();pundo()}
  else if((e.ctrlKey||e.metaKey)&&((e.shiftKey&&e.key.toLowerCase()==='z')||e.key.toLowerCase()==='y')){e.preventDefault();e.stopImmediatePropagation();predo()}
  else if(e.key==='['||e.key===']'){PNT.v=Math.max(0,Math.min(100,PNT.v+(e.key===']'?5:-5)));$('#psize').value=PNT.v;psize()}
- else if(e.key==='Escape'){if(PNT.lasso)plassoEnd(null);else if(PNT.box)pboxEnd(null);else if(typeof Decal!=='undefined'&&Decal.on)Decal.close();else paintMode(false)}
+ else if(e.key==='Escape'){if(PNT.lasso)plassoEnd(null);else if(PNT.box)pboxEnd(null);else if(typeof Decal!=='undefined'&&Decal.on)Decal.close();else if(PNT.tool==='pick')ppickCancel();else paintMode(false)}
  else if(PNT.sup&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&(e.key==='1'||e.key==='2')){e.preventDefault();psupk(+e.key)}  /* 畫支撐：1 強制、2 禁止 */
  else if(!PNT.sup&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&/^[1-9]$/.test(e.key)){const i=+e.key-1;if(i<doc.slots.length){e.preventDefault();pick(i)}}  /* 數字鍵 1~9 = 選耗材 */
- else if(!e.ctrlKey&&!e.metaKey&&!e.altKey){const t={b:'brush',f:'fill',e:'erase',r:'swap',x:'box',p:'part',l:'lasso'}[e.key.toLowerCase()];if(t){e.preventDefault();ptool(t)}
+ else if(!e.ctrlKey&&!e.metaKey&&!e.altKey){const t={b:'brush',f:'fill',e:'erase',r:'swap',x:'box',p:'part',l:'lasso',i:'pick'}[e.key.toLowerCase()];if(t){e.preventDefault();if(t==='pick'&&PNT.tool==='pick')ppickCancel();else ptool(t)}
   else if(e.key.toLowerCase()==='h'){e.preventDefault();$('#phistB').click()}else if(e.key==='?'){e.preventDefault();$('#phelp').click()}}},{capture:true});
 /* 離開前提醒：有塗色還沒匯出就要關掉 / 重新整理分頁時，先問一下 (塗色有暫存在瀏覽器，但還是提醒) */
 MX.won('beforeunload',e=>{if(doc&&doc.paint&&(pcount()||scount())&&!doc.paint.exported){e.preventDefault();e.returnValue=''}});

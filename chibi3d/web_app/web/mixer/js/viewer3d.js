@@ -88,8 +88,10 @@ $('#vmode').addEventListener('click',e=>{const b=e.target.closest('[data-m]');if
 $('#vhl').onclick=()=>{V.hl=!V.hl;$('#vhl').setAttribute('aria-pressed',V.hl);upd3D()};
 $('#vfit').onclick=fit3D;
 const cmpOn=v=>{if(V.cmp===v)return;V.cmp=v;$('#vfig').classList.toggle('cmp',v);upd3D()};
-$('#vcmp').addEventListener('pointerdown',e=>{e.preventDefault();cmpOn(true)});
+/* 沒改過耗材時, 原始和現在一樣, 按了看不出變化: 直接說明, 不要讓人以為壞掉 */
+const cmpSame=()=>{if(!doc||JSON.stringify(doc.slots)!==JSON.stringify(doc.orig))return false;toast('目前的耗材顏色和比例跟開啟檔案時一樣，沒有差別可以比較。改過顏色或比例後再按住看看（塗色不列入比較）');return true};
+$('#vcmp').addEventListener('pointerdown',e=>{e.preventDefault();if(!cmpSame())cmpOn(true)});
 ['pointerup','pointerleave','pointercancel','blur'].forEach(t=>$('#vcmp').addEventListener(t,()=>cmpOn(false)));
-$('#vcmp').addEventListener('keydown',e=>{if(e.key===' '||e.key==='Enter'){e.preventDefault();cmpOn(true)}});
+$('#vcmp').addEventListener('keydown',e=>{if(e.key===' '||e.key==='Enter'){e.preventDefault();if(!e.repeat&&!cmpSame())cmpOn(true)}});
 $('#vcmp').addEventListener('keyup',()=>cmpOn(false));
 $('#vcmp').addEventListener('contextmenu',e=>e.preventDefault());

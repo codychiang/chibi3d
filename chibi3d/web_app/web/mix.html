@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<script src="uistore.js"></script><!-- 先把硬碟上存的網頁設定灌回 localStorage (要在其他 script 之前) -->
+<title>3MF 混色</title>
+<script src="mixer/mx_host.js"></script><!-- 混色調色盤，跟「超精緻 3D」中間的混色檢視是同一套程式 -->
+<!-- 「🎨 3MF 混色」分頁: 不用先有作品，直接開電腦裡的 3MF / blend / GLB / OBJ 來改色、塗色、轉成混色。
+     跟「超精緻 3D」裡的混色檢視各開各的檔案，互不影響。 -->
+<script type="importmap">
+{ "imports": { "three": "./vendor/three.module.min.js", "three/addons/": "./vendor/addons/" } }
+</script><!-- 讀 GLB 用 (mixer/js/meshin.js) -->
+<style>
+  :root { color-scheme: dark; --bg: #0b0f1a; --panel: #111727; --panel-2: #172036; --line: #212b42; --line-2: #2d3a58; --text: #e8edf6;
+    --muted: #8e9ab0; --pink: #f472b6; --pink-bg: rgba(244, 114, 182, .12); }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--text);
+    font: 14px/1.5 "Segoe UI Variable Text", "Segoe UI", "Microsoft JhengHei UI", "Microsoft JhengHei", sans-serif; }
+  .hidden { display: none !important; }
+  #centerPane { position: relative; height: 100%; background: var(--bg); }
+  #mixView { height: 100%; position: relative; isolation: isolate; }
+  #start { height: 100%; box-sizing: border-box; overflow-y: auto; padding: 24px; display: flex; }
+  .box { margin: auto; width: min(620px, 100%); box-sizing: border-box; padding: 30px; text-align: center; background: var(--panel);
+    border: 2px dashed var(--line-2); border-radius: 16px; }
+  #start.drag .box { border-color: var(--pink); background: var(--pink-bg); }
+  h1 { margin: 0 0 6px; font-size: 22px; }
+  p { margin: 0 0 18px; color: var(--muted); }
+  button { font: inherit; cursor: pointer; }
+  #btnOpen { border: 0; border-radius: 10px; padding: 11px 22px; font-size: 15px; font-weight: 600; background: var(--pink); color: #3b0a24; }
+  #btnOpen:disabled { opacity: .5; cursor: wait; }
+  #msg { min-height: 21px; margin: 12px 0 0; }
+  #msg.err { color: #fca5a5; }
+  #recent { margin-top: 14px; text-align: left; }
+  #recent h2 { margin: 0 0 6px; font-size: 13px; color: var(--muted); font-weight: 600; }
+  #recent button { display: flex; gap: 10px; width: 100%; padding: 8px 10px; border: 0; border-radius: 8px; background: none; color: var(--text); text-align: left; }
+  #recent button:hover { background: var(--pink-bg); }
+  #recent span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #recent small { color: var(--muted); flex: none; }
+  #menu { position: fixed; z-index: 120; min-width: 220px; max-height: calc(100vh - 12px); overflow-y: auto; padding: 6px; background: #141c30;
+    border: 1px solid var(--line-2); border-radius: 10px; box-shadow: 0 14px 40px rgba(0, 0, 0, .55); }
+  #menu button { display: block; width: 100%; padding: 7px 10px; border: 0; border-radius: 7px; background: none; color: var(--text); text-align: left; }
+  #menu button:hover { background: var(--pink-bg); }
+  #menu hr { border: 0; border-top: 1px solid var(--line); margin: 3px 4px; }
+</style>
+</head>
+<body>
+<div id="centerPane">
+  <div id="start">
+    <div class="box">
+      <h1>🎨 3MF 混色</h1>
+      <p>開啟電腦裡的 3MF、blend、GLB 或 OBJ，改耗材顏色、調混色比例、在模型上塗色，或轉成 CMYWK 混色專案。<br>改好按「匯出 3mf」會另存新檔，不會動到原檔。</p>
+      <button type="button" id="btnOpen">📂 開啟 3MF / blend / GLB / OBJ</button>
+      <p id="msg" role="status">也可以把檔案拖到這裡</p>
+      <div id="recent"></div>
+    </div>
+  </div>
+  <div id="mixView" class="hidden"></div>
+  <div id="menu" class="hidden"></div>
+</div>
+<script type="module">
+import { mixerRecent, openMixerFile, clearMixerRecent } from "./api.js";
+import { askChoice } from "./dialog.js";
+
+const $ = (id) => document.getElementById(id);
+const start = $("start"), host = $("mixView"), menu = $("menu");
+const sizeOf = (f) => `${(f.size / 1048576).toFixed(1)} MB`;
+let opened = false, working = false;  // opened: 已經在混色畫面；working: 選檔 / 載入中，不要再開第二個
+
+function say(text, err = false) {
+  if (opened) { if (err) askChoice(text, [{ label: "知道了", value: 1, kind: "primary" }]); return; }
+  $("msg").textContent = text;
+  $("msg").classList.toggle("err", err);
+}
+
+// 載入混色程式 (第一次要一兩秒) 並換到混色畫面
+async function showMixer() {
+  if (!MXHost.isMounted()) {
+    say("載入混色調色盤…");
+    await MXHost.mount(host);
+    host.addEventListener("mx-openfile", (e) => openMenu(e.detail.rect.left, e.detail.rect.bottom + 4));
+  }
+  start.classList.add("hidden");
+  host.classList.remove("hidden");
+}
+function backToStart() {
+  host.classList.add("hidden");
+  start.classList.remove("hidden");
+}
+
+// 換檔前: 有還沒匯出的修改就先問。回傳 false = 不換
+async function leaveOk() {
+  if (!opened || !MX.dirty()) return true;
+  const v = await askChoice("這個檔案有還沒匯出的修改。\n要先匯出再換檔案嗎？\n（不匯出也沒關係：下次開同一個 3MF 會問要不要套用這次的修改）", [
+    { label: "取消", value: null },
+    { label: "直接換", value: "go" },
+    { label: "💾 先匯出", value: "export", kind: "primary", focus: true },
+  ], { title: "換檔案" });
+  if (v === "export") MX.cmd("export");  // 匯出完再自己開下一個檔案: 匯出中途可能還有問題要回答
+  return v === "go";
+}
+
+// 開檔: path 空白 = 跳出選檔視窗；有給 = 最近開啟的檔案；file = 拖進來的
+async function open(path = "", file = null) {
+  if (working) return;
+  working = true;
+  $("btnOpen").disabled = true;
+  try {
+    if (!(await leaveOk())) return;
+    const f = file || (await openMixerFile(path));
+    if (!f) return;  // 取消選檔
+    await showMixer();
+    const before = doc, tip = MX.root.querySelector("#toastT");  // load、doc 是混色程式的全域
+    tip.textContent = "";
+    if (file) await load(file);
+    else await MX.open(f.path, f.name, f.dir, "");
+    if (doc !== before) opened = true;
+    else if (!opened) {  // 讀不了 (原因在混色畫面的提示裡)，或在轉換視窗按了取消
+      backToStart();
+      if (tip.textContent) say(tip.textContent, true);
+      else { $("msg").classList.remove("err"); say("也可以把檔案拖到這裡"); }
+    }
+  } catch (e) {
+    if (!opened) backToStart();
+    say(e.message || String(e), true);
+  } finally {
+    working = false;
+    $("btnOpen").disabled = false;
+    if (!opened) { if (!$("msg").classList.contains("err")) say("也可以把檔案拖到這裡"); showRecent(); }
+  }
+}
+
+async function showRecent() {
+  const box = $("recent");
+  let list = [];
+  try { list = await mixerRecent(); } catch (e) { /* 服務還沒好: 不顯示清單就好 */ }
+  box.replaceChildren();
+  if (!list.length) return;
+  const h = document.createElement("h2");
+  h.textContent = "最近開啟";
+  box.append(h, ...list.map((f) => {
+    const b = document.createElement("button"), n = document.createElement("span"), s = document.createElement("small");
+    b.type = "button"; b.title = f.path; n.textContent = f.name; s.textContent = sizeOf(f);
+    b.append(n, s);
+    b.onclick = () => open(f.path);
+    return b;
+  }));
+}
+
+// 混色畫面裡的「載入檔案」: 選檔 + 最近開啟
+async function openMenu(x, y) {
+  let list = [];
+  try { list = await mixerRecent(); } catch (e) { say(e.message || String(e), true); return; }
+  menu.replaceChildren();
+  const add = (label, fn, title = "") => {
+    const b = document.createElement("button");
+    b.type = "button"; b.textContent = label; b.title = title;
+    b.onclick = () => { menu.classList.add("hidden"); fn(); };
+    menu.append(b);
+  };
+  add("📂 選擇檔案…", () => open());
+  if (list.length) {
+    menu.append(document.createElement("hr"));
+    for (const f of list) add(`🕘 ${f.name.length > 34 ? f.name.slice(0, 20) + "…" + f.name.slice(-12) : f.name}（${sizeOf(f)}）`, () => open(f.path), f.path);
+    menu.append(document.createElement("hr"));
+    add("✕ 清除最近開啟清單（不會刪檔案）", () => clearMixerRecent().catch((e) => say(e.message, true)));
+  }
+  menu.classList.remove("hidden");
+  menu.style.left = Math.max(6, Math.min(x, innerWidth - menu.offsetWidth - 6)) + "px";
+  menu.style.top = Math.max(6, Math.min(y, innerHeight - menu.offsetHeight - 6)) + "px";
+}
+addEventListener("pointerdown", (e) => { if (!menu.contains(e.target)) menu.classList.add("hidden"); }, true);
+addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && !menu.classList.contains("hidden")) { menu.classList.add("hidden"); e.stopImmediatePropagation(); }
+  if (e.key === "F1") { e.preventDefault(); parent.postMessage({ type: "chibi3d:help", section: "mixer" }, location.origin); }
+}, true);
+
+$("btnOpen").onclick = () => open();
+// 開檔畫面的拖放 (進到混色畫面後由混色程式自己處理)
+addEventListener("dragover", (e) => { e.preventDefault(); if (!opened) start.classList.add("drag"); });
+addEventListener("dragleave", (e) => { if (!e.relatedTarget) start.classList.remove("drag"); });
+addEventListener("drop", (e) => {
+  e.preventDefault();
+  start.classList.remove("drag");
+  const files = [...e.dataTransfer.files];
+  if (opened || working || !files.length) return;
+  const file = files.find((f) => /\.(3mf|blend|glb|obj)$/i.test(f.name));
+  if (!file) { say("只能開 .3mf、.blend、.glb、.obj", true); return; }
+  // OBJ 的顏色在 .mtl 和貼圖: 一起拖進來的就給它用
+  if (/\.obj$/i.test(file.name)) file.side = async (n) => files.find((f) => f.name.toLowerCase() === String(n).toLowerCase()) || null;
+  open("", file);
+});
+showRecent();
+</script>
+</body>
+</html>

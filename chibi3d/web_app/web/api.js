@@ -130,6 +130,7 @@ export const createReport = () => call("create_report");
 /** 主視窗縮小 / 還原 (縮小時右下角顯示小進度條) */
 export const setWindowVisible = (visible) => call("set_window_visible", { visible });
 /** 結束程式 */
+export const serverPing = () => call("server_ping");
 export const quitApp = () => call("quit_app");
 /** 重新啟動程式（保留目前的 Antigravity 連線環境） */
 export const restartApp = () => call("restart_app");

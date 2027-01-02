@@ -59,6 +59,18 @@ COMPONENTS = {
         "commercial": "yes", "conditions": ["可以商用，保留著作權聲明"],
         "credit": "TripoSR, Copyright (c) 2024 Tripo AI & Stability AI, MIT License",
     },
+    "direct3d": {
+        "name": "Direct3D-V3（雲端形狀，Hugging Face Space：wushuang98/Direct3D-V3）＋混元 3D 貼圖（本機）",
+        "license": "MIT（形狀）／Tencent Hunyuan 3D 2.0 Community License（貼圖）",
+        "url": "https://github.com/DreamTechAI/Direct3D-V3", "commercial": "cond",
+        "conditions": ["形狀在作者架設的 Hugging Face Space 執行：概念圖會匿名上傳，要遵守 Hugging Face 的服務條款",
+                       "顏色用混元 3D 貼圖：不適用於歐盟、英國、韓國；其他條件同混元 3D",
+                       "網站不能用時，形狀會改由本機的混元 3D 產生"],
+        "credit": "Direct3D-V3, MIT License (run on Hugging Face Spaces). Texture (and shape when the Space is unavailable): "
+                  "Tencent Hunyuan 3D 2.0 is licensed under the Tencent Hunyuan 3D 2.0 Community License Agreement, "
+                  "Copyright © 2025 Tencent. All Rights Reserved.",
+        "blocked_regions": ["EU", "UK", "KR"],
+    },
     "trellis": {
         "name": "TRELLIS（Microsoft，Hugging Face 雲端 Space：trellis-community/TRELLIS）", "license": "MIT",
         "url": "https://github.com/microsoft/TRELLIS", "commercial": "yes",
@@ -130,7 +142,7 @@ COMPONENTS = {
 
 REGIONS = {"TW": "台灣", "US": "美國", "JP": "日本", "CN": "中國大陸", "HK": "香港", "OTHER": "其他地區",
            "EU": "歐盟", "UK": "英國", "KR": "韓國"}
-PRESET_COMPONENT = {"flagship": "hunyuan", "fine": "hunyuan", "ultra": "hunyuan", "standard": "hunyuan", "preview": "hunyuan", "triposr": "triposr", "trellis": "trellis"}
+PRESET_COMPONENT = {"direct3d": "direct3d", "flagship": "hunyuan", "fine": "hunyuan", "ultra": "hunyuan", "standard": "hunyuan", "preview": "hunyuan", "triposr": "triposr", "trellis": "trellis"}
 COMMERCIAL_LABEL = {"yes": "可商用", "cond": "有條件可商用", "no": "不可商用"}
 
 

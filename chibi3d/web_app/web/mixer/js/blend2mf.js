@@ -1,6 +1,6 @@
 /* .blend 轉換對話框與 Bambu Lab P3C 3MF 產生器。需要 JSZip、color.js、colormatch.js、blend.js、tpl_p3c.js、app.js。 */
 const Blend2MF=(()=>{
- const CMYKW_KEY=KEY+'cmykw.p3c';
+ const CMYKW_KEY=KEY+'cmywk.p3c';  /* 順序 C M Y W K */
  const xmlEsc=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
  const uuid=()=>{
   const h=n=>Math.floor(Math.random()*0x100000000).toString(16).padStart(8,'0');
@@ -10,7 +10,8 @@ const Blend2MF=(()=>{
 
  function loadPhys(){
   try{
-   const s=JSON.parse(localStorage.getItem(CMYKW_KEY)||'null');
+   let s=JSON.parse(localStorage.getItem(CMYKW_KEY)||'null');
+   if(!s){s=JSON.parse(localStorage.getItem(KEY+'cmykw.p3c')||'null');if(Array.isArray(s)&&s.length===5)s=[s[0],s[1],s[2],s[4],s[3]]}  /* 舊設定的順序是 C M Y K W */
    if(Array.isArray(s)&&s.length===CMYKW_P3C.length)
     return CMYKW_P3C.map((d,i)=>({...d,hex:validHex(s[i])?normHex(s[i]):d.hex}));
   }catch(e){}
@@ -27,10 +28,12 @@ const Blend2MF=(()=>{
    if(!c.checked)continue;
    for(const o of c.objects){
     for(const p of o.parts){
-     const hex=p.mat.hex,tc=p.tris.length/3;
-     let e=byHex.get(hex);
-     if(!e){e={hex,name:p.mat.name,triCount:0,names:new Set()};byHex.set(hex,e)}
-     e.triCount+=tc;e.names.add(p.mat.name);
+     (p.mats||[p.mat]).forEach((m,k)=>{  /* mats：一個零件好幾個顏色 (GLB / OBJ) */
+      const hex=m.hex,tc=p.mats?p.counts[k]:p.tris.length/3;
+      let e=byHex.get(hex);
+      if(!e){e={hex,name:m.name,triCount:0,names:new Set()};byHex.set(hex,e)}
+      e.triCount+=tc;e.names.add(m.name);
+     });
     }
    }
   }
@@ -57,20 +60,20 @@ const Blend2MF=(()=>{
  /* Bambu PLA Lite @BBL P3C 跟 Palette 範本不同的線材參數 (Bambu Studio 2.09.02.65 存的值，從使用者的專案檔取) */
  const LITE_P3C={"additional_cooling_fan_speed":["55"],"filament_cost":["18.99"],"filament_density":["1.4"],"filament_flow_ratio":["1","1"],"filament_max_volumetric_speed":["20","30"],"filament_retraction_length":["0.6","0.6"],"filament_scarf_height":["5%"],"impact_strength_z":["6.6"],"min_temperature_when_ec":["80"],"nozzle_temperature_range_high":["240"],"optional_cooling_fan_speed":["55"],"slow_down_layer_time":["6"]};
  /* 列印選項 (轉成混色、匯出共用)。只有勾的才改，不勾就保持原本的值：
-    support：開支撐；supSlot (1 起算) = 支撐介面用的線材 (透明的支撐槽)。saving：換料清洗量用「省料」。
+    support：開支撐；supSlot (1 起算) = 支撐面用的線材 (透明的支撐槽)。saving：換料清洗量用「省料」。
     跟系統預設不同的列印設定要記在 different_settings_to_system[0]，Bambu 才會顯示成「已修改」 */
- /* Bambu PETG Translucent @BBL P3C 跟 PLA 範本不同的線材參數 (從使用者的 P3C 專案「Axolotl_CMYK」取，Bambu Studio 02.09.02.65)。支撐槽用：PLA 模型的支撐介面用 PETG，兩種材料黏不牢，比較好拆 */
- const PETGT_P3C={"additional_cooling_fan_speed":["10"],"close_additional_fan_first_x_layers":["3"],"close_fan_the_first_x_layers":["3"],"close_optional_fan_first_x_layers":["3"],"cool_plate_temp":["0"],"cool_plate_temp_initial_layer":["0"],"effect_plate_temp":["70"],"effect_plate_temp_initial_layer":["70"],"eng_plate_temp":["70"],"eng_plate_temp_initial_layer":["70"],"fan_cooling_layer_time":["30"],"fan_max_speed":["30"],"fan_min_speed":["10"],"filament_adhesiveness_category":["300"],"filament_colour_type":["1"],"filament_density":["1.25"],"filament_dev_ams_drying_heat_distortion_temperature":["75","75","70","70"],"filament_dev_ams_drying_temperature":["65","65","55","55","65","65","65","65"],"filament_dev_chamber_drying_bed_temperature":["80"],"filament_dev_drying_cooling_temperature":["55"],"filament_dev_drying_softening_temperature":["60","60","75","75"],"filament_flow_ratio":["0.95","0.95"],"filament_max_volumetric_speed":["6","6"],"filament_metal_stickiness":["High"],"filament_prime_volume":["45"],"filament_retraction_length":["0.4","0.4"],"filament_type":["PETG"],"fins_extrude_safe_temp":["74"],"hot_plate_temp":["70"],"hot_plate_temp_initial_layer":["70"],"impact_strength_z":["7.2"],"nozzle_temperature":["245","245"],"nozzle_temperature_initial_layer":["250","250"],"nozzle_temperature_range_high":["270"],"nozzle_temperature_range_low":["230"],"optional_cooling_fan_speed":["10"],"overhang_fan_speed":["90"],"overhang_fan_threshold":["10%"],"slow_down_layer_time":["8"],"slow_down_min_speed":["10","10"],"supertack_plate_temp":["60"],"supertack_plate_temp_initial_layer":["60"],"temperature_vitrification":["55"],"textured_plate_temp":["70"],"textured_plate_temp_initial_layer":["70"]};
+ /* Bambu PETG Basic @BBL P3C 跟 PLA 範本不同的線材參數 (取自 Bambu Studio 內建的線材設定)。支撐槽用 (白色)：PLA 模型的支撐面用 PETG，兩種材料黏不牢，比較好拆 */
+ const PETG_P3C={"additional_cooling_fan_speed":["10"],"close_additional_fan_first_x_layers":["3"],"close_fan_the_first_x_layers":["3"],"close_optional_fan_first_x_layers":["3"],"cool_plate_temp":["0"],"cool_plate_temp_initial_layer":["0"],"effect_plate_temp":["70"],"effect_plate_temp_initial_layer":["70"],"eng_plate_temp":["70"],"eng_plate_temp_initial_layer":["70"],"fan_cooling_layer_time":["30"],"fan_max_speed":["60"],"fan_min_speed":["20"],"filament_adhesiveness_category":["300"],"filament_change_length":["5"],"filament_density":["1.25"],"filament_dev_ams_drying_heat_distortion_temperature":["75","75","70","70"],"filament_dev_ams_drying_temperature":["65","65","55","55","65","65","65","65"],"filament_dev_chamber_drying_bed_temperature":["80"],"filament_dev_drying_cooling_temperature":["55"],"filament_dev_drying_softening_temperature":["60","60","75","75"],"filament_flow_ratio":["0.95","0.95"],"filament_long_retractions_when_cut":["0","0"],"filament_max_volumetric_speed":["18","21"],"filament_metal_stickiness":["High"],"filament_pre_cooling_temperature":["230","230"],"filament_retraction_distances_when_cut":["10","10"],"filament_type":["PETG"],"filament_wipe_distance":["2","2"],"fins_extrude_safe_temp":["71"],"hot_plate_temp":["70"],"hot_plate_temp_initial_layer":["70"],"impact_strength_z":["13.6"],"min_temperature_when_ec":["80"],"nozzle_temperature":["255","255"],"nozzle_temperature_initial_layer":["245","245"],"nozzle_temperature_range_high":["270"],"nozzle_temperature_range_low":["230"],"optional_cooling_fan_speed":["10"],"overhang_fan_speed":["90"],"overhang_fan_threshold":["10%"],"slow_down_layer_time":["12"],"slow_down_min_speed":["10","10"],"supertack_plate_temp":["60"],"supertack_plate_temp_initial_layer":["60"],"temperature_vitrification":["55"],"textured_plate_temp":["70"],"textured_plate_temp_initial_layer":["70"]};
  /* 線材型號 → 設定名稱、線材代碼、跟範本不同的參數。palette = 範本本身 */
- const FILS={basic:{id:'Bambu PLA Basic @BBL P3C',code:'GFA00',p:{}},lite:{id:'Bambu PLA Lite @BBL P3C',code:'GFA18',p:LITE_P3C},petg:{id:'Bambu PETG Translucent @BBL P3C',code:'GFG01',p:PETGT_P3C}};
+ const FILS={basic:{id:'Bambu PLA Basic @BBL P3C',code:'GFA00',p:{}},lite:{id:'Bambu PLA Lite @BBL P3C',code:'GFA18',p:LITE_P3C},petg:{id:'Bambu PETG Basic @BBL P3C',code:'GFG00',p:PETG_P3C}};
  function applyPrintOpts(cfg,o){if(!o)return cfg;const dif=Array.isArray(cfg.different_settings_to_system)?cfg.different_settings_to_system:null;
   let keys=dif&&typeof dif[0]==='string'?dif[0].split(';').filter(Boolean):[];const mark=k=>{if(!keys.includes(k))keys.push(k)};
   if(o.support){cfg.enable_support='1';mark('enable_support');if(o.stype){const t=/^normal/.test(cfg.support_type||'')?'normal':'tree';cfg.support_type=`${t}(${o.stype==='manual'?'manual':'auto'})`;mark('support_type')}if(o.supSlot){cfg.support_interface_filament=String(o.supSlot);mark('support_interface_filament');
-   /* 支撐介面用另一種材料 (PETG) 時，介面跟模型之間不留縫、介面密實 (照使用者 Axolotl_CMYK 的設定)：兩種材料本來就黏不牢，留縫反而表面粗 */
+   /* 支撐面用另一種材料 (PETG) 時，介面跟模型之間不留縫、介面密實 (照使用者 Axolotl_CMYK 的設定)：兩種材料本來就黏不牢，留縫反而表面粗 */
    Object.assign(cfg,{support_top_z_distance:'0',support_interface_spacing:'0',support_interface_pattern:'rectilinear_interlaced',independent_support_layer_height:'0'});['support_top_z_distance','support_interface_spacing','support_interface_pattern','independent_support_layer_height'].forEach(mark)}}
   if(o.saving)cfg.prime_volume_mode='Saving';
   if(dif&&dif.length)dif[0]=keys.join(';');return cfg}
- function buildProjectSettings(slots,printOpts){
+ function buildProjectSettings(slots,printOpts,towers){
   const cfg=clone(TPL_P3C.cfg),n=slots.length;
   for(const [k,mult] of Object.entries(TPL_P3C.per)){
    if(k==='filament_self_index'){
@@ -79,7 +82,7 @@ const Blend2MF=(()=>{
     cfg[k]=arr;
    }else{
     const unit=cfg[k],arr=[];
-    for(let i=0;i<n;i++){const o=slots[i]&&FILS[slots[i].fil]&&FILS[slots[i].fil].p[k];for(let m=0;m<mult;m++)arr.push(o?o[m]:unit[m])}  /* PLA Lite、PETG Translucent 的槽位用自己的參數 */
+    for(let i=0;i<n;i++){const o=slots[i]&&FILS[slots[i].fil]&&FILS[slots[i].fil].p[k];for(let m=0;m<mult;m++)arr.push(o?o[m]:unit[m])}  /* PLA Lite、PETG Basic 的槽位用自己的參數 */
     cfg[k]=arr;
    }
   }
@@ -89,9 +92,9 @@ const Blend2MF=(()=>{
    cfg[k]=arr;
   }
   cfg.different_settings_to_system=Array(n+2).fill('');
-  cfg.filament_colour=slots.map(s=>s.hex+(s.alpha||''));  /* 有透明度就寫 8 碼 (支撐槽 #FFFFFF00) */
+  cfg.filament_colour=slots.map(s=>s.hex+(s.alpha||''));  /* 有透明度就寫 8 碼 */
   cfg.filament_multi_colour=cfg.filament_colour.slice();
-  /* 線材型號：Bambu PLA Basic (CMYK 舊組合、自訂) 或範本的 Bambu PLA Palette (CMYKW 新組合)。Bambu 依型號決定混色預測方式 */
+  /* 線材型號：Bambu PLA Basic (CMYW 舊組合、自訂) 或範本的 Bambu PLA Palette (CMYWK 新組合)。Bambu 依型號決定混色預測方式 */
   if(Array.isArray(cfg.filament_settings_id)&&cfg.filament_settings_id.length===n)cfg.filament_settings_id=slots.map((s,i)=>FILS[s.fil]?FILS[s.fil].id:cfg.filament_settings_id[i]);
   if(Array.isArray(cfg.filament_ids)&&cfg.filament_ids.length===n)cfg.filament_ids=slots.map((s,i)=>FILS[s.fil]?FILS[s.fil].code:cfg.filament_ids[i]);
   cfg.filament_is_mixed=slots.map(s=>s.mixed?'1':'0');
@@ -100,9 +103,35 @@ const Blend2MF=(()=>{
   cfg.filament_volume_map=slots.map(()=>'0');
   cfg.filament_map=slots.map(()=>'1');
   cfg.filament_nozzle_map=slots.map(()=>'0');
+  if(towers){cfg.wipe_tower_x=towers.map(t=>String(+t[0].toFixed(3)));cfg.wipe_tower_y=towers.map(t=>String(+t[1].toFixed(3)))}  /* 每一盤一個 */
   applyPrintOpts(cfg,printOpts);
   return JSON.stringify(cfg,null,4)+'\n';
  }
+
+ /* 把零件排進 256×256 的列印板。照順序試：
+    1. 原本就在板子上 (atBed = 座標是列印板座標，從 3mf 來的)：位置完全不動，換料塔也沿用原檔的 (tower)
+    2. 相對位置放得下：整組移到板子中間
+    3. 一排一排排，排滿就開下一盤；每一盤左下角留給換料塔
+    以前第 3 種是不管板子大小排成一長排，零件會超出列印板 */
+ const BED=256,TW=62;  /* Bambu Studio 內建的 P3C：256×256×260，沒有禁印區 */
+ function layout(infos,all,tower){
+  const rects=[],hit=(x,y)=>rects.some(r=>x<r[2]+3&&x+TW>r[0]-3&&y<r[3]+3&&y+TW>r[1]-3);
+  const freeTower=()=>{for(const [x,y] of [[26,165],[15,15],[180,15],[180,180],[15,180]])if(!hit(x,y))return [x,y];
+   for(let y=8;y<=BED-TW-8;y+=8)for(let x=8;x<=BED-TW-8;x+=8)if(!hit(x,y))return [x,y];return [26,165]};  /* 沒空位：放預設位置，Bambu Studio 會提醒 */
+  const one=ps=>{infos.forEach((c,i)=>rects.push([ps[i].tx-c.w/2,ps[i].ty-c.d/2,ps[i].tx+c.w/2,ps[i].ty+c.d/2]));return {placements:ps,plates:1,towers:[freeTower()]}};
+  const E=.01,onBed=all.min[0]>=-E&&all.min[1]>=-E&&all.max[0]<=BED+E&&all.max[1]<=BED+E;
+  if(onBed&&infos.every(c=>c.col.atBed)){const r=one(infos.map(c=>({tx:c.cx,ty:c.cy,tz:0,plate:0})));if(tower)r.towers=[tower];return r}
+  if(infos.length===1||(all.size[0]<=BED-2&&all.size[1]<=BED-2)){const gx=(all.min[0]+all.max[0])/2,gy=(all.min[1]+all.max[1])/2;
+   return one(infos.map(c=>({tx:BED/2+(c.cx-gx),ty:BED/2+(c.cy-gy),tz:0,plate:0})))}
+  const M=6,G=8,ps=Array(infos.length);let plate=0,x,y,rowD;const start=()=>{x=M+TW+G;y=M;rowD=TW};start();
+  for(const i of infos.map((_,i)=>i).sort((p,q)=>infos[q].d-infos[p].d||p-q)){const c=infos[i];let fresh=x===M+TW+G&&y===M;
+   if(x+c.w>BED-M&&!(x===M)){x=M;y+=rowD+G;rowD=0}  /* 這一排放不下：換下一排 */
+   if(y+c.d>BED-M&&!fresh){plate++;start();fresh=true;if(x+c.w>BED-M){x=M;y+=rowD+G;rowD=0}}  /* 這一盤放不下：換下一盤 */
+   if(y+c.d>BED-M||x+c.w>BED-M){const far=v=>v<=BED-2*M?BED-M-v/2:BED/2;ps[i]={tx:far(c.w),ty:far(c.d),tz:0,plate};plate++;start();continue}  /* 很大的零件：自己一盤，靠右上角讓開換料塔；比板子還大就放中間 */
+   ps[i]={tx:x+c.w/2,ty:y+c.d/2,tz:0,plate};x+=c.w+G;rowD=Math.max(rowD,c.d)}
+  const plates=Math.max(...ps.map(p=>p.plate))+1,q=Math.sqrt(plates),r=Math.round(q),cols=q>r?r+1:r,step=BED*1.2;  /* 跟 Bambu Studio 排多盤的格子一樣 */
+  for(const p of ps){p.tx+=(p.plate%cols)*step;p.ty-=Math.floor(p.plate/cols)*step}
+  return {placements:ps,plates,towers:Array.from({length:plates},()=>[M+3,M+3])}}
 
  // Build Bambu Studio P3C .3mf Blob
  async function build3mf(parsed,plan,baseName,onProg){
@@ -123,42 +152,25 @@ const Blend2MF=(()=>{
    return {col:c,min:[mnX,mnY,mnZ],max:[mxX,mxY,mxZ],cx:(mnX+mxX)/2,cy:(mnY+mxY)/2,w:mxX-mnX,d:mxY-mnY,h:mxZ-mnZ};
   });
 
-  // Preserve relative XY if all fit within 240x240, otherwise arrange side-by-side
-  const allB=calcBounds(parsed.collections);
-  const keepRel=colInfos.length===1||(allB.size[0]<=240&&allB.size[1]<=240);
-  const gCx=(allB.min[0]+allB.max[0])/2,gCy=(allB.min[1]+allB.max[1])/2;
-  const placements=[];
-  if(keepRel){
-   for(const ci of colInfos){
-    placements.push({tx:128+(ci.cx-gCx),ty:128+(ci.cy-gCy),tz:0});
-   }
-  }else{
-   const gap=8;
-   const totW=colInfos.reduce((a,c)=>a+c.w,0)+gap*(colInfos.length-1);
-   let curX=128-totW/2;
-   for(const ci of colInfos){
-    placements.push({tx:curX+ci.w/2,ty:128,tz:0});
-    curX+=ci.w+gap;
-   }
-  }
+  // 擺放: 每個零件在哪一盤、哪裡 (tx, ty = 零件中心)，和每一盤換料塔的位置
+  const {placements,plates,towers}=layout(colInfos,calcBounds(parsed.collections),plan.tower);
 
   // Generate object files
-  const rootObjs=[],buildItems=[],modelRels=[],msObjs=[],plateInsts=[],asmItems=[];
+  const rootObjs=[],buildItems=[],modelRels=[],msObjs=[],plateInsts=Array.from({length:plates},()=>[]),asmItems=[];
   let nextObjId=1;
   for(let ci=0;ci<colInfos.length;ci++){
    const info=colInfos[ci],pl=placements[ci];
-   const parentId=nextObjId++;
-   const filePath=`3D/Objects/object_${parentId}.model`;
+   const filePath=`3D/Objects/object_${ci+1}.model`;
    const relPath=`/${filePath}`;
    modelRels.push(` <Relationship Target="${relPath}" Id="rel-${ci+1}" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/>`);
 
    const partXmls=[],compXmls=[],msParts=[];
-   let partId=1,objFaces=0,firstExt=1;
+   let first=true,objFaces=0,firstExt=1;
    for(const ob of info.col.objects){
     for(const pt of ob.parts){
-     const ext=pt.ext||hexToSlot.get(pt.mat.hex)||1,ts=pt.slots,sp=pt.sup;  /* sp：每個三角形的支撐標記 (1 強制、2 禁止) */  /* ts：每個三角形的槽位 (0 起算)，跟 part 不同的寫 paint_color */
-     if(partId===1)firstExt=ext;
-     const pid=partId++,pu=uuid();
+     const ext=pt.ext||hexToSlot.get(pt.mat.hex)||1,cs=pt.ci&&pt.mats.map(m=>(hexToSlot.get(m.hex)||1)-1),ts=cs?Int16Array.from(pt.ci,k=>cs[k]):pt.slots,sp=pt.sup;  /* sp：每個三角形的支撐標記 (1 強制、2 禁止) */  /* ts：每個三角形的槽位 (0 起算)，跟 part 不同的寫 paint_color */
+     if(first){firstExt=ext;first=false}
+     const pid=nextObjId++,pu=uuid();  /* 編號整個檔案不能重複：每個零件檔都從 1 編的話，兩個以上的零件 Bambu Studio 會讀錯、說超出列印板 */
      const tris=pt.tris,verts=pt.verts,nf=tris.length/3;
      objFaces+=nf;
      // Compact vertices used by this part (handles multi-material split without unused verts)
@@ -201,7 +213,7 @@ const Blend2MF=(()=>{
     ` <resources>\n${partXmls.join('\n')}\n </resources>\n</model>\n`;
    z.file(filePath,objFileXml);
 
-   const ou=uuid();
+   const parentId=nextObjId++,ou=uuid();
    rootObjs.push(`  <object id="${parentId}" p:UUID="${ou}" type="model">\n   <components>\n${compXmls.join('\n')}\n   </components>\n  </object>`);
    const tfStr=`1 0 0 0 1 0 0 0 1 ${pl.tx.toFixed(4)} ${pl.ty.toFixed(4)} ${pl.tz.toFixed(4)}`;
    buildItems.push(`  <item objectid="${parentId}" p:UUID="${uuid()}" transform="${tfStr}" printable="1"/>`);
@@ -213,7 +225,7 @@ const Blend2MF=(()=>{
     `${msParts.join('\n')}\n`+
     `  </object>`
    );
-   plateInsts.push(
+   plateInsts[pl.plate].push(
     `    <model_instance>\n`+
     `      <metadata key="object_id" value="${parentId}"/>\n`+
     `      <metadata key="instance_id" value="0"/>\n`+
@@ -239,15 +251,16 @@ const Blend2MF=(()=>{
 
   const modelSettings=
    `<?xml version="1.0" encoding="UTF-8"?>\n<config>\n${msObjs.join('\n')}\n`+
+   plateInsts.map((L,k)=>
    `  <plate>\n`+
-   `    <metadata key="plater_id" value="1"/>\n`+
+   `    <metadata key="plater_id" value="${k+1}"/>\n`+
    `    <metadata key="plater_name" value=""/>\n`+
    `    <metadata key="locked" value="false"/>\n`+
    `    <metadata key="filament_map_mode" value="Auto For Match"/>\n`+
    `    <metadata key="filament_maps" value="${plan.slots.map(()=>'1').join(' ')}"/>\n`+
    `    <metadata key="filament_volume_maps" value="${plan.slots.map(()=>'0').join(' ')}"/>\n`+
-   `${plateInsts.join('\n')}\n`+
-   `  </plate>\n`+
+   `${L.join('\n')}\n`+
+   `  </plate>\n`).join('')+
    `  <assemble>\n${asmItems.join('\n')}\n  </assemble>\n</config>\n`;
 
   z.file('[Content_Types].xml',
@@ -270,7 +283,7 @@ const Blend2MF=(()=>{
    `</Relationships>\n`);
   z.file('3D/3dmodel.model',mainModel);
   z.file('Metadata/model_settings.config',modelSettings);
-  z.file('Metadata/project_settings.config',buildProjectSettings(plan.slots,plan.printOpts));
+  z.file('Metadata/project_settings.config',buildProjectSettings(plan.slots,plan.printOpts,towers));
   z.file('Metadata/slice_info.config','<?xml version="1.0" encoding="UTF-8"?>\n<config></config>\n');
 
   return z.generateAsync(
@@ -284,14 +297,21 @@ const Blend2MF=(()=>{
 
  function renderDialog(){
   const st=curState;if(!st)return;
+  const mesh=!!st.raw;
+  if(mesh)st.parsed=MeshIn.build(st.raw,st.opt);
+  $('#cvtT').textContent=mesh?`轉換 .${st.parsed.version.toLowerCase()} 成 3mf`:'轉換 .blend 成 3mf';
+  $('#cvtLead').textContent=(mesh?'.'+st.parsed.version.toLowerCase():'.blend')+' 會先在瀏覽器裡轉成 Bambu Lab P3C 的 3mf 專案檔，再用混色調色盤開啟。所有編輯和匯出都是針對轉換後的 3mf，不會動到原檔。';
+  $('#cvtH1').textContent=mesh?'1. 大小、方向和顏色數量':'1. 要轉換的集合';
+  $('#cvtMesh').hidden=!mesh;$('#cvtCols').hidden=mesh;
+  if(mesh){const h=$('#cvtHt');if(h!==MX.root.activeElement)h.value=st.opt.height;$('#cvtUp').value=st.opt.up;$('#cvtN').value=st.opt.colors;$('#cvtNL').hidden=st.raw.distinct<=4}
   const b=calcBounds(st.parsed.collections);
   const mats=collectMaterials(st.parsed.collections);
   const plan=mats.length?ColorMatch.planPalette(mats,st.phys,{autoSpot:st.autoSpot,maxNozzles:7}):{slots:[],matches:[],spotsAdded:[]};
   st.plan=plan;
 
-  $('#cvtSub').textContent=`${st.file.name}（Blender ${st.parsed.version}）· 目標機型：Bambu Lab P3C（7 噴頭 · 0.08mm）`;
-  $('#cvtStat').textContent=b.objs?`已選 ${b.objs} 個物件、${b.tris.toLocaleString()} 個三角形 · 尺寸 ${b.size.map(v=>v.toFixed(1)).join(' × ')} mm`:'請至少勾選一個集合';
-  $('#cvtGo').disabled=!b.objs;
+  $('#cvtSub').textContent=`${st.file.name}（${st.raw?st.parsed.version:'Blender '+st.parsed.version}）· 目標機型：Bambu Lab P3C（7 噴頭 · 0.08mm）`;
+  $('#cvtStat').textContent=b.objs?`${mesh?'':`已選 ${b.objs} 個物件、`}${b.tris.toLocaleString()} 個三角形 · 尺寸 ${b.size.map(v=>v.toFixed(1)).join(' × ')} mm`:'請至少勾選一個集合';
+  $('#cvtGo').disabled=$('#cvtGoB').disabled=!b.objs;
 
   // Collections list
   $('#cvtCols').innerHTML=st.parsed.collections.map((c,i)=>{
@@ -344,48 +364,75 @@ const Blend2MF=(()=>{
    curState.autoSpot=e.target.value==='auto';
    renderDialog();
   });
+  /* GLB / OBJ 的大小、方向、顏色數量 */
+  $('#cvtHt').addEventListener('change',e=>{
+   if(!curState||!curState.raw)return;const v=+e.target.value;
+   if(v>=1&&v<=2000)curState.opt.height=v;else toast('高度請填 1～2000 mm');
+   e.target.value=curState.opt.height;renderDialog();
+  });
+  $('#cvtUp').addEventListener('change',e=>{
+   if(!curState||!curState.raw)return;const o=curState.opt,k=o.height/MeshIn.defHeight(curState.raw,o.up);  /* 換方向時模型大小不變，只有高度的數字換 */
+   o.up=e.target.value;o.height=Math.round(MeshIn.defHeight(curState.raw,o.up)*k*10)/10;renderDialog();
+  });
+  $('#cvtN').addEventListener('change',e=>{if(curState&&curState.raw){curState.opt.colors=+e.target.value;renderDialog()}});
   $('#cvtResetPhys').onclick=()=>{
    if(!curState)return;
    curState.phys=CMYKW_P3C.map(d=>({...d}));
    savePhys(curState.phys);
    renderDialog();
   };
-  $('#cvtNo').onclick=()=>{dlg.close();curState=null};
+  const cancel=()=>{const st=curState;if(st&&!st.going){curState=null;st.done()}};
+  $('#cvtNo').onclick=()=>{dlg.close();cancel()};
+  dlg.addEventListener('close',cancel);  /* 取消或 Esc */
+  $('#cvtGoB').onclick=()=>{if(curState){curState.toBambu=true;$('#cvtGo').onclick()}};
   $('#cvtGo').onclick=async()=>{
    const st=curState;if(!st||!st.plan||!st.plan.slots.length)return;
-   dlg.close();curState=null;
+   st.going=true;dlg.close();curState=null;const toBambu=st.toBambu;
    busy('正在轉換成 P3C 3mf…',.08);
    try{
-    const base=st.file.name.replace(/\.blend$/i,'');
+    const base=st.file.name.replace(/\.(blend|glb|obj)$/i,'');
     const blob=await build3mf(st.parsed,st.plan,base,p=>busy('正在轉換成 P3C 3mf…',p));
     const mfFile=new File([blob],base+'.3mf',{type:'application/vnd.ms-package.3dmanufacturing-3dmodel+xml'});
     busy(false);
     await load(mfFile,{convertedFrom:st.file.name,convertedBlob:blob,convertedBase:base});
+    if(toBambu)await MX.saveToBambu(blob,base);
    }catch(err){
     busy(false);
     toast('轉換失敗：'+(err.message||err));
-   }
+   }finally{st.done()}
   };
  }
 
+ /* .blend / .glb / .obj → 對話框。對話框關掉 (取消) 或轉換完才算結束 */
  async function convertBlend(file){
+  const mesh=MeshIn.is(file),kind=mesh?'.'+file.name.split('.').pop().toLowerCase():'.blend';
   if(!window.JSZip)return toast('讀檔工具還沒載入，請確認有網路後重新整理');
   wireDialog();
-  busy('正在解析 .blend 檔案…',.1);
+  busy('正在解析 '+kind+' 檔案…',.1);
   try{
-   const ab=await file.arrayBuffer();
-   busy('正在讀取網格與材質…',.45);
-   await tick();
-   const parsed=await parseBlend(ab);
+   let parsed=null,raw=null,opt=null;
+   if(mesh){
+    await tick();
+    raw=await MeshIn.read(file,p=>busy('正在讀取網格與顏色…',p));
+    opt={up:'y',height:MeshIn.defHeight(raw,'y'),colors:8};
+   }else{
+    const ab=await file.arrayBuffer();
+    busy('正在讀取網格與材質…',.45);
+    await tick();
+    parsed=await parseBlend(ab);
+   }
    busy(false);
-   curState={file,parsed,phys:loadPhys(),autoSpot:$('#cvtSpot').value==='auto',plan:null};
+   let done;const fin=new Promise(r=>done=r);
+   curState={file,parsed,raw,opt,done,phys:loadPhys(),autoSpot:$('#cvtSpot').value==='auto',plan:null};
    renderDialog();
    $('#cvt').showModal();
+   await fin;
   }catch(err){
    busy(false);
-   toast('無法讀取 .blend：'+(err.message||err));
+   curState=null;
+   toast('無法讀取 '+kind+'：'+(/memory|allocation/i.test(err.message||'')?'檔案太大，記憶體不夠。請先簡化模型再試一次':err.message||err));
   }
  }
 
- return {convertBlend,build3mf,collectMaterials,calcBounds,buildProjectSettings,loadPhys,applyPrintOpts,LITE_P3C,PETGT_P3C};
+ return {convertBlend,build3mf,collectMaterials,calcBounds,buildProjectSettings,loadPhys,applyPrintOpts,LITE_P3C,PETG_P3C};
 })();

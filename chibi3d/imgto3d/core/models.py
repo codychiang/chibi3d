@@ -23,6 +23,7 @@ HY_FLASHVDM_ULTRA = [("tencent/Hunyuan3D-2", "hunyuan3d-vae-v2-0-turbo", _HY2_FI
 # 旗艦超精細 v2.1: 最新一代 Hunyuan3D-2.1 MoE 架構 (3.3B 總參數, ckpt 已內建 VAE, 僅約 7.4 GB fp16)
 _HY21_FILES = ["config.yaml", "model.fp16.ckpt"]
 HY_SHAPE["v21"] = [("tencent/Hunyuan3D-2.1", "hunyuan3d-dit-v2-1", _HY21_FILES)]
+HY_SHAPE["d3d"] = []  # Direct3D-V3: 形狀在雲端做, 本機不用下載形狀模型
 HY_PAINT = [("tencent/Hunyuan3D-2", "hunyuan3d-delight-v2-0"),
             ("tencent/Hunyuan3D-2", "hunyuan3d-paint-v2-0-turbo")]
 TRIPOSR = [("stabilityai/TripoSR", None)]  # 另外會抓 facebook/dino-vitb16 的設定檔 (很小, 轉換時抓就好)
@@ -30,7 +31,7 @@ DEPTH = [("depth-anything/Depth-Anything-V2-Small-hf", None)]
 
 
 def hy_flashvdm(quality="fast"):
-    if quality == "v21":
+    if quality in ("v21", "d3d"):
         return []  # Hunyuan3D-2.1 的 dit ckpt 已內建專用 ShapeVAE 權重, 不用另外下載 turbo VAE
     return HY_FLASHVDM_ULTRA if quality == "ultra" else HY_FLASHVDM
 

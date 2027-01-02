@@ -700,7 +700,34 @@ def _hy_shape(rgba, use_cuda, quality):
             torch.cuda.empty_cache()
 
 
-def build_hy(rgba, use_cuda, res, k, paint=True, tmp_dir=None, quality="fast", prog=None):
+def _d3d_shape(image, prog, tmp_dir):
+    """Direct3D-V3 雲端形狀 -> (網格, 續跑用的 key); 雲端不能用時回傳 (None, None), 由呼叫端改用本機"""
+    import trimesh
+    import direct3d_cloud as d3d
+    saved = prog.get("shape", d3d.KEY) if prog else None
+    if saved:
+        detail("形狀【重用】上次 Direct3D-V3 產生的形狀 (不用再上傳)…")
+        return trimesh.load(saved, process=False, force="mesh"), d3d.KEY
+    glb = os.path.join(tmp_dir or HERE, f"_d3d_{os.getpid()}.glb")
+    try:
+        d3d.generate_glb(image, glb, report=detail)
+        raw = trimesh.load(glb, process=False, force="mesh")
+        raw = trimesh.Trimesh(raw.vertices, raw.faces, process=False)
+        raw.merge_vertices()
+        raw = largest_part(raw)  # 旁邊會有幾十個小碎屑
+    except d3d.Direct3DError as e:
+        print(f"  ⚠ Direct3D-V3 雲端不能用（{e}）", flush=True)
+        return None, None
+    finally:
+        if os.path.isfile(glb):
+            os.remove(glb)
+    if prog:
+        raw.export(prog.file("shape", ".ply"))
+        prog.put("shape", d3d.KEY, prog.file("shape", ".ply"))
+    return raw, d3d.KEY
+
+
+def build_hy(rgba, use_cuda, res, k, paint=True, tmp_dir=None, quality="fast", prog=None, image=None):
     """混元 3D 2mini 從照片產生形狀, 再用混元貼圖畫出 360 度貼圖 -> 走匯入流程 (封口、帶顏色)。
     貼圖失敗 (或 paint=False) 時退回照片投影上色。回傳 (mesh, 調色盤或 None)。"""
     import torch
@@ -709,12 +736,23 @@ def build_hy(rgba, use_cuda, res, k, paint=True, tmp_dir=None, quality="fast", p
     from tsr.utils import resize_foreground
 
     dbg = os.environ.get("IMG2PRINT_HY_RAW")  # 開發測試用: 重用上次產生的形狀, 不重跑模型
-    if quality not in HY_SHAPE:
+    raw = None
+    hi_shape = False  # True = 封口用原始形狀 (貼圖前會減面, 雲端做出來的細節不要跟著不見)
+    if quality == "d3d":
+        raw, shape_key = _d3d_shape(image, prog, tmp_dir)
+        hi_shape = raw is not None
+        if raw is None:  # 雲端不能用: 改用本機已經下載好、品質最好的形狀模型
+            import models
+            quality = next((q for q in ("v21", "ultra") if models.all_cached(models.hy_models(q, paint=False))), "fine")
+            print(f"  → 改用本機的混元形狀模型：{HY_QUALITY_NAME[quality]}（比較久）", flush=True)
+    if raw is None and quality not in HY_SHAPE:
         quality = "fast"
-    model_name = HY_SHAPE[quality][0].split("/")[-1]
-    shape_key = {"model": model_name, "quality": quality, "seed": 0}
-    saved = prog.get("shape", shape_key) if prog else None
-    if dbg and os.path.isfile(dbg):
+    if raw is None:
+        shape_key = {"model": HY_SHAPE[quality][0].split("/")[-1], "quality": quality, "seed": 0}
+    saved = prog.get("shape", shape_key) if prog and raw is None else None
+    if raw is not None:
+        pass
+    elif dbg and os.path.isfile(dbg):
         raw = trimesh.load(dbg, process=False)
     elif saved:
         detail("形狀【重用】上次產生的形狀 (不用重跑 AI)…")
@@ -754,7 +792,7 @@ def build_hy(rgba, use_cuda, res, k, paint=True, tmp_dir=None, quality="fast", p
                 if prog:
                     prog.put("paint", paint_key, glb)
             detail("貼圖完成，封口成實心、轉換貼圖顏色…")
-            return build_import(glb, res, up="y"), None  # 混元座標 = glTF 慣例 (Y 朝上、正面 +Z)
+            return build_import(glb, res, up="y", shape=raw if hi_shape else None), None  # 混元座標 = glTF 慣例 (Y 朝上、正面 +Z)
         except Exception as e:  # 貼圖失敗就退回照片投影, 不要整個轉換失敗
             import traceback
             traceback.print_exc()
@@ -772,8 +810,9 @@ def build_hy(rgba, use_cuda, res, k, paint=True, tmp_dir=None, quality="fast", p
     return mesh, palette
 
 
-def build_import(path, res, up="auto"):
-    """讀入外部 3D 模型 (例如 Tripo / Meshy / 混元 3D 產生的 GLB), 轉正、封口成實心、帶上貼圖顏色。
+def build_import(path, res, up="auto", shape=None):
+    """shape: 另外給的高面數形狀 (同一個模型、同樣的座標軸): 封口用它, path 只拿來取顏色。
+    讀入外部 3D 模型 (例如 Tripo / Meshy / 混元 3D 產生的 GLB), 轉正、封口成實心、帶上貼圖顏色。
     回傳 (mesh, 原始外觀的預覽用 mesh)。"""
     import trimesh
     from scipy import ndimage
@@ -797,7 +836,17 @@ def build_import(path, res, up="auto"):
     whole = trimesh.util.concatenate([trimesh.Trimesh(g.vertices, g.faces, process=False) for g in geoms])
     whole.merge_vertices()
 
-    if whole.is_watertight and whole.is_volume and len(whole.split(only_watertight=False)) == 1:
+    if shape is not None:
+        s = trimesh.Trimesh(shape.vertices, shape.faces, process=False)
+        if up == "y":
+            s.apply_transform(R)
+        # 貼圖流程可能改過大小和位置: 用外框對齊
+        s.apply_translation(-s.bounds.mean(axis=0))
+        s.apply_scale(whole.extents.max() / s.extents.max())
+        s.apply_translation(whole.bounds.mean(axis=0))
+        print(f"  用原始形狀 ({len(s.faces):,} 面) 以 {res} 格體素重建成實心…", flush=True)
+        mesh = voxel_solid(trimesh.sample.sample_surface(s, 3_000_000, seed=0)[0], s.bounds, res)
+    elif whole.is_watertight and whole.is_volume and len(whole.split(only_watertight=False)) == 1:
         print("  模型本身已是封閉實體，直接使用", flush=True)
         mesh = whole
         subdivided = False
@@ -1710,10 +1759,11 @@ def _main():
                     help="輸入是圖片時用哪種方式 (trellis = Hugging Face 雲端 TRELLIS, 要網路); "
                          "輸入是 3D 模型檔 (GLB/OBJ/PLY/STL) 時自動改用匯入")
     ap.add_argument("--up", choices=["auto", "y", "z"], default="auto", help="匯入模型的朝上軸 (auto: GLB/OBJ=Y, 其他=Z)")
-    ap.add_argument("--hy-quality", choices=["fast", "fine", "ultra", "v21"], default="fast",
+    ap.add_argument("--hy-quality", choices=["fast", "fine", "ultra", "v21", "d3d"], default="fast",
                     help="混元形狀品質: fast = Turbo 5 步 (快), fine = 完整 30 步、解析度 384 (細節較多), "
                          "ultra = 完整版 Hunyuan3D-2 (1.1B)、解析度 512, "
-                         "v21 = 最新旗艦版 Hunyuan3D-2.1 (3.05B MoE)、40 步、解析度 512 (五官與細節最強)")
+                         "v21 = 最新旗艦版 Hunyuan3D-2.1 (3.05B MoE)、40 步、解析度 512, "
+                         "d3d = 形狀用 Direct3D-V3 雲端 (圖片會上傳; 不能用時自動改本機), 貼圖在本機畫")
     ap.add_argument("--paint-steps", type=int, default=30, help="混元 AI 貼圖多視角繪圖步數 (原版 30; 15 約快一倍)")
     ap.add_argument("--paint-faces", type=int, default=40000, help="貼圖前保留的最大面數 (預設 40000; 旗艦可用 80000)")
     ap.add_argument("--fuse-front", action="store_true",
@@ -1738,7 +1788,7 @@ def _main():
                     help="重新開始: 不用上次留下的去背 / 形狀 / 貼圖 (預設會從中斷處繼續)")
     a = ap.parse_args()
     global PAINT_STEPS, NO_DELIGHT, FUSE_FRONT, PAINT_MAX_FACES
-    is_v21 = (a.mode == "hy" and a.hy_quality == "v21")
+    is_v21 = (a.mode == "hy" and a.hy_quality in ("v21", "d3d"))  # 旗艦等級的貼圖與封口設定
     PAINT_STEPS, NO_DELIGHT = max(30 if is_v21 else 4, min(50, a.paint_steps)), a.no_delight
     FUSE_FRONT = bool(a.fuse_front or is_v21)
     PAINT_MAX_FACES = max(20000, min(120000, max(80000 if is_v21 else 0, int(a.paint_faces))))
@@ -1746,7 +1796,7 @@ def _main():
     if is_model:
         a.mode = "import"
     # 封口成實心時的體素解析度: v21 旗艦用 480 高密保特徵體素; 精細/超精細/TRELLIS 用 384; 快速版維持 256
-    res = a.res or {"hy": (480 if a.hy_quality == "v21" else 384 if a.hy_quality in ("fine", "ultra") else 256),
+    res = a.res or {"hy": (480 if a.hy_quality in ("v21", "d3d") else 384 if a.hy_quality in ("fine", "ultra") else 256),
                     "ai": 256, "relief": 220, "import": 384, "trellis": 384}[a.mode]
     k = max(1, min(16, a.colors))  # 8 色以上給有混色功能的印表機 (之後用「轉成混色」以少數線材混出)
 
@@ -1816,7 +1866,7 @@ def _main():
         step(3, f"{what} ({dev}，要幾分鐘)" if models.all_cached(need)
              else f"{what} ({dev}，第一次要下載模型，會比較久)")
         mesh, seg_palette = build_hy(rgba, use_cuda, res, k, paint=not a.no_paint, tmp_dir=prev,
-                                     quality=a.hy_quality, prog=PROG)
+                                     quality=a.hy_quality, prog=PROG, image=a.image)
     elif a.mode == "ai":
         sys.path.insert(0, HERE)
         import models

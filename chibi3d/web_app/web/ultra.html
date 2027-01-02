@@ -366,7 +366,7 @@
             <button type="button" data-l="cloud">☁ 雲端</button>
           </div>
         </div>
-        <button type="button" data-t="mix" class="thumb-btn" title="3MF 混色調色盤：改耗材顏色、調混色比例、3D 塗色、轉成 CMYKW 混色專案（P3C）">
+        <button type="button" data-t="mix" class="thumb-btn" title="3MF 混色調色盤：改耗材顏色、調混色比例、3D 塗色、轉成 CMYWK 混色專案（P3C）">
           <img id="tabThumbMix" class="thumb-3d hidden" alt="">
           <span id="tabThumbMixPh" class="thumb-ph">🎨 混色</span>
           <span class="thumb-tag">混色</span>
@@ -375,6 +375,7 @@
       <div class="seg hidden" id="segView">
         <button data-v="full" class="on">全彩原貌</button>
         <button data-v="ams" id="btnViewAms">AMS 分色（16色）</button>
+        <button data-v="clay" title="只看形狀：不上色的灰模，方便檢查五官、皺摺有沒有做出來">未上色</button>
         <button data-v="wire">線框</button>
       </div>
       <button id="btnBaseView" class="btn btn-ghost hidden" title="切換顯示含底座 / 不含底座版本">🧱 含底座</button>
@@ -423,7 +424,7 @@
       <div class="spinner"></div>
       <div class="empty-title">連線中…</div>
       <div class="empty-sub">正在同步作品與環境狀態</div>
-      <button id="btnMixOpen" class="btn btn-primary hidden" style="margin-top:14px;pointer-events:auto" title="不用先有作品：選一個 3MF / blend，或重開最近的檔案">📂 開啟 3MF 來混色</button>
+      <button id="btnMixOpen" class="btn btn-primary hidden" style="margin-top:14px;pointer-events:auto" title="不用先有作品：選一個 3MF / blend / GLB / OBJ，或重開最近的檔案">📂 開啟檔案來混色</button>
     </div>
 
     <div id="errBox" class="err-box hidden"><button id="errClose" class="link" style="float:right;margin-left:10px" title="關閉這則訊息">✕</button><b id="errMsg"></b><div id="errFix" style="white-space:pre-line"></div></div>
@@ -622,9 +623,9 @@
         <input type="range" id="rngHeight" min="20" max="200" step="5" value="60">
         <div class="slider-row"><label id="lblColorsName">多色列印分色數（AMS 槽位）</label><b id="lblColors">16 色</b></div>
         <input type="range" id="rngColors" min="1" max="16" step="1" value="16">
-        <label class="switch" style="margin-top:4px" title="有混色功能的印表機可以用少數幾卷線（CMYKW）混出很多顏色：分色數可以超過 AMS 槽位，做好後用「🎨 3MF 混色」轉成混色專案">
+        <label class="switch" style="margin-top:4px" title="有混色功能的印表機可以用少數幾卷線（CMYWK）混出很多顏色：分色數可以超過 AMS 槽位，做好後用「🎨 3MF 混色」轉成混色專案">
           <input type="checkbox" id="chkMix"><span></span>我的印表機有混色功能（例如 Bambu P3C）：最多分 16 色</label>
-        <div id="mixHint" class="hint hidden" style="margin-top:2px">轉好 3D 後按「🎨 用混色調色盤開啟」→「轉成混色…」，就會用 CMYKW 等少數線材混出這些顏色。</div>
+        <div id="mixHint" class="hint hidden" style="margin-top:2px">轉好 3D 後按「🎨 用混色調色盤開啟」→「轉成混色…」，就會用 CMYWK 等少數線材混出這些顏色。</div>
         <button type="button" id="btnReconvertColors" class="btn btn-ghost btn-block hidden" style="margin-top:6px;font-size:12.5px;padding:7px 10px"
           title="已經轉好的 3D 模型裡，分色數跟目前設定不同的全部重轉。去背、形狀、AI 貼圖、TRELLIS 雲端模型都沿用，只重做封口、分色、輸出 STL / 3MF（不會再用雲端額度）"></button>
 

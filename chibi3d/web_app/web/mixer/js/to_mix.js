@@ -1,33 +1,35 @@
 /* 轉成混色專案：把目前開著的 3MF（包含還沒匯出的 3D 塗色）改成用少數實體線材混出所有顏色，產生 Bambu Lab P3C 的新專案檔再開啟。
-   組合：CMYKW = Bambu PLA Palette（新組合）、CMYKW+膚色（加 PLA Lite 膚色）、CMYK = Bambu PLA Basic（舊組合），預設都含一個 PETG Translucent 透明支撐；
+   組合 (順序一律 C M Y W K)：CMYWK = Bambu PLA Palette（新組合）、CMYWK+膚色（加 PLA Lite 膚色）、CMYW = Bambu PLA Basic（舊組合）、CMYW+黑（舊組合再加一卷黑，只直接用），預設都含一個白色 PETG Basic 支撐面；
    每個組合都能任意新增、刪除線材 (含支撐)、點色塊選顏色和線材種類，也能存成自訂1、自訂2…。
-   每個線材 {id, hex, alpha?, fil}，fil = palette | basic | lite | petg。透明的和 PETG Translucent 不參與混色 (Bambu 只混同一種材料)，照樣佔一個實體槽位；
-   第一個 PETG Translucent 當支撐介面。配方用跟 Bambu 一樣的混色預測 (fmixer.js)，轉出來的檔案寫各自的 Bambu 線材型號。
-   可以「保留原色」（直接當實體線材、不混色），可以指定每個實體線材的編號 (預設照字母在名稱裡的順序：C M Y K W)，混色接在後面。
+   每個線材 {id, hex, alpha?, fil}，fil = palette | basic | lite | petg。透明的和 PETG Basic 不參與混色 (Bambu 只混同一種材料)，照樣佔一個實體槽位；
+   PLA Basic／Lite 的黑色不透明、混進去會蓋色：只直接用，不進配方 (solo)。第一個 PETG Basic 當支撐面。配方用跟 Bambu 一樣的混色預測 (fmixer.js)，轉出來的檔案寫各自的 Bambu 線材型號。
+   可以「保留原色」（直接當實體線材、不混色），可以指定每個實體線材的編號 (預設照字母在名稱裡的順序：C M Y W K)，混色接在後面。
    需要 color.js、colormatch.js、blend2mf.js、paintcore.js、file3mf.js、app.js、colorpick.js。 */
 const ToMix=(()=>{
  const SK=KEY+'mixcvt',MAXN=7;
  const NM={C:'青 Cyan',M:'洋紅 Magenta',Y:'黃 Yellow',K:'黑 Key',W:'白 White',S:'膚色 Skin'};
  const PALHEX={C:'#0090DA',M:'#E24585',Y:'#FCE300',K:'#000000',W:'#FFFFFF'},PALCODE={C:'18600',M:'18200',Y:'18400',K:'18101',W:'18100'};
- const BASHEX={C:'#0086D6',M:'#EC008C',Y:'#FEC600',K:'#000000'};
- const SUP=()=>({id:'b:SUP',hex:'#FFFFFF',alpha:'00',fil:'petg'});  /* PETG Translucent 透明支撐 */
+ const BASHEX={C:'#0086D6',M:'#EC008C',Y:'#FEC600',K:'#000000',W:'#FFFFFF'};
+ const SUP=()=>({id:'b:SUP',hex:'#FFFFFF',fil:'petg'});  /* 支撐：PETG Basic 白 */
  const pe=L=>({id:'b:'+L,hex:PALHEX[L],fil:'palette',L});
  /* 內建組合 (預設清單)。順序 = 預設編號 */
- const SER={cmykw:{name:'CMYKW',sub:'Bambu PLA Palette・新組合',desc:'Bambu PLA Palette（新組合）',def:()=>[...'CMYKW'].map(pe).concat(SUP())},
-  cmykws:{name:'CMYKW+膚色',sub:'Palette + PLA Lite 膚色',desc:'Bambu PLA Palette + 第 6 色 PLA Lite 淺膚色',def:()=>[...'CMYKW'].map(pe).concat({id:'b:S',hex:'#ECC3B2',fil:'lite',L:'S'},SUP())},
-  cmyk:{name:'CMYK',sub:'Bambu PLA Basic・舊組合',desc:'Bambu PLA Basic（舊組合）',def:()=>[...'CMYK'].map(L=>({id:'b:'+L,hex:BASHEX[L],fil:'basic',L})).concat(SUP())}};
- const FILNM={palette:'Bambu PLA Palette',basic:'Bambu PLA Basic',lite:'Bambu PLA Lite',petg:'Bambu PETG Translucent'};
+ const SER={cmykw:{name:'CMYWK',sub:'Bambu PLA Palette・新組合',desc:'Bambu PLA Palette（新組合）',def:()=>[...'CMYWK'].map(pe).concat(SUP())},
+  cmykws:{name:'CMYWK+膚色',sub:'Palette + PLA Lite 膚色',desc:'Bambu PLA Palette + 第 6 色 PLA Lite 淺膚色',def:()=>[...'CMYWK'].map(pe).concat({id:'b:S',hex:'#ECC3B2',fil:'lite',L:'S'},SUP())},
+  cmyk:{name:'CMYW',sub:'Bambu PLA Basic・舊組合',desc:'Bambu PLA Basic（舊組合）',def:()=>[...'CMYW'].map(L=>({id:'b:'+L,hex:BASHEX[L],fil:'basic',L})).concat(SUP())},
+  cmykwb:{name:'CMYW+黑',sub:'Bambu PLA Basic・黑不混色',desc:'Bambu PLA Basic（舊組合）+ 黑（只直接用，不混色）',def:()=>[...'CMYWK'].map(L=>({id:'b:'+L,hex:BASHEX[L],fil:'basic',L})).concat(SUP())}};
+ const FILNM={palette:'Bambu PLA Palette',basic:'Bambu PLA Basic',lite:'Bambu PLA Lite',petg:'Bambu PETG Basic'};
  const PALC={};for(const L in PALHEX)PALC[PALHEX[L]]=L;
  const filOf=(h,a)=>a?'petg':PALC[h]?'palette':h==='#ECC3B2'?'lite':'basic';  /* 舊資料沒有種類時，依顏色猜 */
- const mixable=e=>!e.alpha&&e.fil!=='petg';  /* 透明、PETG Translucent 不參與混色 */
- const nmOf=e=>e.fil==='petg'?(e.alpha?'支撐（PETG Translucent）':'PETG Translucent '+hname(e.hex)):e.alpha?'透明':e.L&&NM[e.L]&&(e.hex===PALHEX[e.L]||e.hex===BASHEX[e.L]||e.L==='S'&&e.hex==='#ECC3B2')?NM[e.L]:PALC[e.hex]?NM[PALC[e.hex]]:e.hex==='#ECC3B2'?NM.S:hname(e.hex);
+ const isSolo=e=>!e.alpha&&e.fil!=='palette'&&e.fil!=='petg'&&ColorMatch.isBlack(e.hex);  /* 不透明的黑：只直接用 */
+ const mixable=e=>!e.alpha&&e.fil!=='petg'&&!isSolo(e);  /* 透明、PETG Basic 不參與混色 */
+ const nmOf=e=>e.fil==='petg'?`支撐面（PETG ${hname(e.hex)}）`:e.alpha?'透明':e.L&&NM[e.L]&&(e.hex===PALHEX[e.L]||e.hex===BASHEX[e.L]||e.L==='S'&&e.hex==='#ECC3B2')?NM[e.L]:PALC[e.hex]?NM[PALC[e.hex]]:e.hex==='#ECC3B2'?NM.S:hname(e.hex);
  const rid=()=>'u'+Math.random().toString(36).slice(2,8);
  const clone=o=>JSON.parse(JSON.stringify(o));
  let S=null,st=null;  /* S：記住的設定；st：這次對話框 */
  const preOf=()=>/^p:/.test(S.set)?S.presets.find(p=>'p:'+p.id===S.set):null;  /* 存好的自訂組合 */
  /* P3C 噴頭：S.nozzles[0..6] = 機器 1～7 號噴頭裝的線材 (null = 空噴頭)；專案編號 = 噴頭位置，固定 */
  const isMy=()=>S.set==='my';
- const NOZ0=()=>[pe('C'),pe('M'),pe('Y'),pe('K'),pe('W'),null,SUP()];  /* 預設：1 青…5 白、6 空、7 PETG 支撐 */
+ const NOZ0=()=>[pe('C'),pe('M'),pe('Y'),pe('W'),pe('K'),null,SUP()];  /* 預設：1 青、2 洋紅、3 黃、4 白、5 黑、6 空、7 PETG 支撐 */
  const padOn=()=>isMy()||S.pad;  /* P3C 噴頭一定是混色從 8 號開始 */
  const listFor=k=>{if(k==='my')return S.nozzles.filter(Boolean);if(/^p:/.test(k)){const p=S.presets.find(x=>'p:'+x.id===k);return p?p.list:[]}return SER[k]?SER[k].def():[]};
  const listOf=()=>listFor(S.set);  /* 內建組合永遠是預設清單 */
@@ -44,21 +46,23 @@ const ToMix=(()=>{
  const maxF=()=>MAXN;
  /* 舊版設定轉成新格式：cols (內建組合改過的顏色)、sup:false (沒有支撐)、custom / presets 的 cols (只有色碼) */
  function conv(h,i){const H=String(h).slice(0,7).toUpperCase(),a=String(h).slice(7).toUpperCase()||undefined;return {id:'u'+i,hex:H,...(a?{alpha:a}:{}),fil:filOf(H,a)}}
- function cleanList(L){return (Array.isArray(L)?L:[]).filter(e=>e&&validHex(String(e.hex||''))).map(e=>({id:String(e.id||rid()),hex:normHex(e.hex),...(e.alpha?{alpha:String(e.alpha).toUpperCase()}:{}),fil:e.fil==='petghf'?'petg':FILNM[e.fil]?e.fil:filOf(normHex(e.hex),e.alpha),...(e.L?{L:e.L}:{})})).slice(0,MAXN)}
+ /* 透明 PETG 支撐一律換成白色 (1.46.0 起) */
+ const petgW=e=>{if(e.fil==='petg'&&e.alpha){delete e.alpha;e.hex='#FFFFFF'}return e};
+ function cleanList(L){return (Array.isArray(L)?L:[]).filter(e=>e&&validHex(String(e.hex||''))).map(e=>({id:String(e.id||rid()),hex:normHex(e.hex),...(e.alpha?{alpha:String(e.alpha).toUpperCase()}:{}),fil:e.fil==='petghf'?'petg':FILNM[e.fil]?e.fil:filOf(normHex(e.hex),e.alpha),...(e.L?{L:e.L}:{})})).map(petgW).slice(0,MAXN)}
  function loadS(){let s=null;try{s=JSON.parse(localStorage.getItem(SK)||'null')}catch(e){}
   s=s&&typeof s==='object'?s:{};const lists={};
   if(s.lists&&typeof s.lists==='object'){for(const k in SER)if(Array.isArray(s.lists[k]))lists[k]=cleanList(s.lists[k])}
   else{for(const k of ['cmykw','cmykws','cmyk']){const c=(s.cols||{})[k];let L=SER[k].def();if(c)L.forEach(e=>{if(e.L&&validHex(c[e.L]||''))e.hex=normHex(c[e.L])});if(s.sup===false)L=L.filter(e=>e.fil!=='petg');
    if(c||s.sup===false)lists[k]=L}}
-  const presets=(Array.isArray(s.presets)?s.presets:[]).filter(p=>p&&(Array.isArray(p.list)||Array.isArray(p.cols))).map(p=>({id:String(p.id),name:String(p.name||'自訂'),...(SER[p.from]?{from:p.from}:{}),list:Array.isArray(p.list)?cleanList(p.list):p.cols.filter(h=>/^#?[0-9a-f]{6}([0-9a-f]{2})?$/i.test(h)).map(conv).slice(0,MAXN)})).filter(p=>p.list.length);
+  const presets=(Array.isArray(s.presets)?s.presets:[]).filter(p=>p&&(Array.isArray(p.list)||Array.isArray(p.cols))).map(p=>({id:String(p.id),name:String(p.name||'自訂'),...(SER[p.from]?{from:p.from}:{}),list:Array.isArray(p.list)?cleanList(p.list):p.cols.filter(h=>/^#?[0-9a-f]{6}([0-9a-f]{2})?$/i.test(h)).map(conv).map(petgW).slice(0,MAXN)})).filter(p=>p.list.length);
   let set=s.set==='my'||SER[s.set]?s.set:/^p:/.test(s.set||'')&&presets.some(p=>'p:'+p.id===s.set)?s.set:s.set==='custom'?'cmykws':'cmykw';
   set='my';  /* 1.43.7 起只有一套 P3C 噴頭；組合按鈕 = 套用到噴頭 */
   const nozzles=Array.isArray(s.nozzles)&&s.nozzles.length===MAXN?s.nozzles.map(e=>e?cleanList([e])[0]||null:null):null;
   for(const k in lists)if(JSON.stringify(lists[k])!==JSON.stringify(SER[k].def())){let n=1;while(presets.some(p=>p.name==='自訂'+n))n++;const id='m'+k;if(presets.some(p=>p.id===id))continue;presets.push({id,name:'自訂'+n,from:k,list:lists[k]});if(set===k)set='p:'+id}  /* 舊版改過的內建組合 → 自訂組合 */
-  return {set,myV:1,nozzles:nozzles||NOZ0(),presets,spot:s.spotV===2&&s.spot==='auto'?'auto':'none',spotV:2,pad:s.pad!==false,supOn:s.supOn!==false,saving:s.saving!==false,order:s.order&&typeof s.order==='object'?s.order:{},cur:typeof s.cur==='string'&&presets.some(p=>p.id===s.cur)?s.cur:null,lastNoz:typeof s.lastNoz==='string'?s.lastNoz:null}}
+  return {set,myV:1,nozzles:nozzles||NOZ0(),presets,spot:s.spotV===2&&s.spot==='auto'?'auto':'none',spotV:2,pad:s.pad!==false,supOn:s.supOn!==false,saving:s.saving!==false,order:s.order&&typeof s.order==='object'?s.order:{},cur:typeof s.cur==='string'&&presets.some(p=>p.id===s.cur)?s.cur:null,lastNoz:typeof s.lastNoz==='string'?s.lastNoz.replace(/\["#[0-9A-F]{6}","[0-9A-F]{2}","petg"\]/g,'["#FFFFFF","","petg"]'):null}}
  const saveS=()=>{try{localStorage.setItem(SK,JSON.stringify(S))}catch(e){}};
  /* 目前組合的實體線材 */
- function basePhys(){return listOf().map(e=>({hex:e.hex,alpha:e.alpha,nm:nmOf(e),code:e.fil==='palette'&&PALC[e.hex]?PALCODE[PALC[e.hex]]:'',key:e.id,L:e.L,pal:e.fil==='palette',fil:e.fil,mix:mixable(e)}))}
+ function basePhys(){return listOf().map(e=>({hex:e.hex,alpha:e.alpha,nm:nmOf(e),code:e.fil==='palette'&&PALC[e.hex]?PALCODE[PALC[e.hex]]:'',key:e.id,L:e.L,pal:e.fil==='palette',fil:e.fil,solo:isSolo(e),mix:mixable(e)}))}
  /* 原本的顏色：模型裡實際用到的耗材 (三角形數 > 0)，用量用表面積 */
  function materials(){const M=doc.mesh,n=doc.slots.length,cnt=new Float64Array(n),tc=new Uint32Array(n);
   for(let i=0;i<M.count;i++){const s=M.tri[i];if(s<n){tc[s]++;cnt[s]+=M.area?M.area[i]:1}}
@@ -69,9 +73,9 @@ const ToMix=(()=>{
  const effKeep=()=>[...st.keep].slice(0,Math.max(0,maxF()-listOf().length));
  /* 計算配方，再照編號排實體線材 (實體在前、混色在後)。
     st.layout：1～7 號各放哪個實體線材 (id，null = 空)。S.pad = 混色從 8 號開始，空的號碼留空槽；關掉就把實體擠在一起。
-    不參與混色的線材 (透明、PETG Translucent) 不交給配色，直接放進編號裡 */
+    不參與混色的線材 (透明、PETG Basic) 不交給配色，直接放進編號裡 */
  function plan(){const mats=st.mats,keep=effKeep().map(o=>mats.findIndex(m=>m.old===o)).filter(i=>i>=0);
-  const M=maxF(),all=basePhys(),clear=all.filter(p=>!p.mix),mixP=all.filter(p=>p.mix);
+  const M=maxF(),all=basePhys(),clear=all.filter(p=>!p.mix&&!p.solo),mixP=all.filter(p=>p.mix||p.solo);
   const force={};mats.forEach((m,k)=>{const key=st.force.get(m.old);if(key==null)return;const j=mixP.findIndex(p=>p.key===key);if(j>=0)force[k]=j});  /* 直接用某一卷原色 */
   const P=ColorMatch.planPalette(mats,mixP,{autoSpot:S.spot==='auto',maxNozzles:M-clear.length,keep,force,isolate:true,noMerge:true,pal:false});
   const nP=P.slots.filter(s=>!s.mixed).length,keys=[...P.slots.slice(0,nP).map(s=>s.key),...clear.map(p=>p.key)];
@@ -97,8 +101,8 @@ const ToMix=(()=>{
  function outPlan(P){const U=usage(P),sup=supSlot(P),keep=[],mix=[];
   P.slots.forEach((s,i)=>{if(s.mixed){mix.push(i);return}if(s.empty)return;if(U.dir[i]>=.0005||U.inm[i]>=.0005||S.supOn&&i+1===sup)keep.push(i)});
   const perm=[...keep,...mix],O=ColorMatch.reorderPlan(P,perm);O.slots.forEach((s,j)=>{if(!s.mixed)s.noz=perm[j]+1});return O}
- /* 支撐介面用的線材：第一個 PETG Translucent (透明的優先)，回傳 1 起算的編號 */
- const supSlot=P=>{let i=P.slots.findIndex(s=>!s.mixed&&s.fil==='petg'&&s.alpha);if(i<0)i=P.slots.findIndex(s=>!s.mixed&&s.fil==='petg');return i+1};
+ /* 支撐面用的線材：第一個 PETG Basic，回傳 1 起算的編號 */
+ const supSlot=P=>P.slots.findIndex(s=>!s.mixed&&s.fil==='petg')+1;
  const dot=(h,s=14,a)=>`<span class="dot" style="background:${swBg(h,a)};width:${s}px;height:${s}px;margin:0 5px 0 0;vertical-align:-3px"></span>`;
  /* 噴頭一修改就自動存成自訂組合：從內建組合改 → 新增「自訂N」；從自訂組合改 → 直接改那個自訂組合。
     S.cur = 目前對應的自訂組合 id；S.lastNoz = 上次的噴頭內容 (比對有沒有改) */
@@ -113,15 +117,17 @@ const ToMix=(()=>{
   const B=basePhys(),F=famOf(),MF=maxF(),pre=preOf();
   /* 套用組合按鈕：噴頭跟某組合一模一樣 (逐號比顏色、透明度、種類) 時那顆亮起 */
   const same=k=>{const L=layoutOf(k);return L.every((x,i)=>{const n=S.nozzles[i];return !x===!n&&(!x||x.hex===n.hex&&(x.alpha||'')===(n.alpha||'')&&x.fil===n.fil)})};
-  $('#mxSet').innerHTML=Object.keys(SER).map(k=>`<button type="button" data-set="${k}" aria-pressed="${same(k)}"><b>${SER[k].name}</b><small>${SER[k].sub}</small></button>`).join('')
-   +S.presets.map(p=>`<button type="button" data-set="p:${esc(p.id)}" aria-pressed="${same('p:'+p.id)}"><b>${esc(p.name)} <span class="mxdelset" data-delset="${esc(p.id)}" role="button" title="刪除這個自訂組合">✕</span></b><small>自訂 · ${p.list.length} 個線材</small></button>`).join('');
+  /* 只亮一顆：正在用的自訂組合優先，再來是內容一樣的內建組合 */
+  const cp='p:'+S.cur,on=S.cur&&S.presets.some(p=>p.id===S.cur)&&same(cp)?cp:Object.keys(SER).find(same)||S.presets.map(p=>'p:'+p.id).find(same);
+  $('#mxSet').innerHTML=Object.keys(SER).map(k=>`<button type="button" data-set="${k}" aria-pressed="${on===k}"><b>${SER[k].name}</b><small>${SER[k].sub}</small></button>`).join('')
+   +S.presets.map(p=>`<button type="button" data-set="p:${esc(p.id)}" aria-pressed="${on==='p:'+p.id}"><b>${esc(p.name)} <span class="mxdelset" data-delset="${esc(p.id)}" role="button" title="刪除這個自訂組合">✕</span></b><small>自訂 · ${p.list.length} 個線材</small></button>`).join('');
   $('#mxSave').hidden=false;
   $('#mxFam').textContent='✎ 換線、✕ 移除（變空噴頭）、空噴頭按 ＋ 放線；保留原色會放進空噴頭。';
   $('#mxSpot').value=S.spot;$('#mxPad').checked=padOn();$('#mxPad').disabled=isMy();$('#mxPad').title=isMy()?'P3C 噴頭一定是混色從 8 號開始（1～7 號 = 噴頭）':'';$('#mxSupOn').checked=S.supOn;$('#mxSaving').checked=S.saving;
   const EK=new Set(effKeep()),nKeep=EK.size,room=MF-B.length-nKeep;
   const nMix=B.filter(p=>p.mix).length;
-  const FS={palette:'Palette',basic:'Basic',lite:'Lite',petg:'PETG Translucent'};  /* 卡片上的材料簡稱 */
-  $('#mxBase').innerHTML=B.map((p,i)=>{const canDel=(isMy()||B.length>1)&&!(p.mix&&nMix<=1);return `<div class="cvt-ph mxc${p.mix?'':' mxsup'}" data-key="${esc(p.key)}" title="${esc(p.nm)} · ${esc(FILNM[p.fil]||'')}${esc(p.code?' '+p.code:'')} · ${p.hex}${p.alpha||''}${p.mix?'':' · 不參與混色'}${p.fil==='petg'?'（支撐介面）':''}">${p.alpha?`<span class="mxclr">${dot(p.hex,22,p.alpha)}</span>`:''}<input type="color" data-bi="${i}" value="${p.hex.toLowerCase()}" data-alpha-ok="1" data-fil-ok="1" data-fil="${p.fil}" aria-label="${esc(p.nm)}：選顏色和線材種類"><div><b>${esc(p.fil==='petg'&&p.alpha?'支撐':p.nm.replace(/ [A-Za-z][A-Za-z ]*$/,''))}</b><small>${FS[p.fil]||''}${p.mix?'':' · 不混色'}</small></div><span class="mxbtns"><button class="btn sm ic" type="button" data-edit="${i}" title="修改顏色和材料" aria-label="修改">✎</button>${canDel?`<button class="btn sm ic" type="button" data-del="${i}" title="刪除這個線材" aria-label="刪除">✕</button>`:''}</span></div>`}).join('');
+  const FS={palette:'Palette',basic:'Basic',lite:'Lite',petg:'PETG Basic'};  /* 卡片上的材料簡稱 */
+  $('#mxBase').innerHTML=B.map((p,i)=>{const canDel=(isMy()||B.length>1)&&!(p.mix&&nMix<=1);return `<div class="cvt-ph mxc${p.mix||p.solo?'':' mxsup'}" data-key="${esc(p.key)}" title="${esc(p.nm)} · ${esc(FILNM[p.fil]||'')}${esc(p.code?' '+p.code:'')} · ${p.hex}${p.alpha||''}${p.solo?' · 不透明的黑會蓋掉其他顏色：只直接用，不拿去混色':p.mix?'':' · 不參與混色'}${p.fil==='petg'?'（支撐面）':''}">${p.alpha?`<span class="mxclr">${dot(p.hex,22,p.alpha)}</span>`:''}<input type="color" data-bi="${i}" value="${p.hex.toLowerCase()}" data-alpha-ok="1" data-fil-ok="1" data-fil="${p.fil}" aria-label="${esc(p.nm)}：選顏色和線材種類"><div><b>${esc(p.fil==='petg'?'支撐面':p.nm.replace(/ [A-Za-z][A-Za-z ]*$/,''))}</b><small>${FS[p.fil]||''}${p.mix?'':' · 不混色'}</small></div><span class="mxbtns"><button class="btn sm ic" type="button" data-edit="${i}" title="修改顏色和材料" aria-label="修改">✎</button>${canDel?`<button class="btn sm ic" type="button" data-del="${i}" title="刪除這個線材" aria-label="刪除">✕</button>`:''}</span></div>`}).join('');
   const P=st.plan=plan(),nP=P.slots.filter(s=>!s.mixed).length,nM=P.slots.length-nP,nE=P.slots.filter(s=>s.empty).length,nC=P.slots.filter(s=>s.clear).length,nR=nP-nE,sup=supSlot(P);
   /* 保留原色、自動專色也顯示在「1. 線材組合」(虛線框)：勾 / 取消「保留」時同步增減；不會存進組合 */
   const extra=P.slots.map((s,i)=>{if(s.mixed||!(s.kept||s.spot))return '';
@@ -138,7 +144,7 @@ const ToMix=(()=>{
    [...box.children].sort((a,b)=>(+a.dataset.no||0)-(+b.dataset.no||0)).forEach(c=>box.append(c))}  /* 照編號排 */
   /* 第 2 區：轉出來的檔案 (有用到的原色從 1 號編，混色接續) */
   const O=st.out=outPlan(P),oP=O.slots.filter(s=>!s.mixed).length,oM=O.slots.length-oP;
-  const snm=s=>s.fil==='petg'&&s.alpha?'支撐':s.nm.replace(/^\d+ · /,'').replace(/ [A-Za-z][A-Za-z ]*$/,'');
+  const snm=s=>s.fil==='petg'?'支撐面':s.nm.replace(/^\d+ · /,'').replace(/ [A-Za-z][A-Za-z ]*$/,'');
   $('#mxOut').innerHTML='';
   /* 第 2 區表格：照轉出來的檔案排，一列 = 檔案的一個號碼 (1 號起是有用到的原色，接著是混色)。
      「原本的耗材」那格列出用這一號的原本顏色，每個旁邊一個「保留」勾選框 */
@@ -152,14 +158,14 @@ const ToMix=(()=>{
   /* 第 2 區表格：照轉出來的檔案排，一列 = 檔案的一個號碼 (1 號起是有用到的原色，列出直接用它的顏色；接著是混色) */
   $('#mxMats').innerHTML=O.slots.map((s,i)=>{const ks=byOut[i],de=ks.length?Math.max(...ks.map(k=>O.matches[k].dE)):null,cls=de==null?'':de<3?'ok':de<6?'mid':'hi';
    const what=s.mixed?s.comps.map((c,j)=>[c,s.ratios[j]]).sort((x,y)=>x[0]-y[0]).map(([c,w])=>`<span class="mxrc">${c+1} 號${dot(O.slots[c].hex,12,O.slots[c].alpha)}${Math.round(w*100)}%</span>`).join(' + ')
-    :`原色 → <b${s.noz!==i+1?' class="mxmoved" title="檔案號碼跟噴頭不同：發送列印時要對應"':''}>噴頭 ${s.noz}</b>${s.kept?' · 加的這卷':s.spot?' · 專色':s.fil==='petg'?' · 支撐（不混色）':''}`;
+    :`原色 → <b${s.noz!==i+1?' class="mxmoved" title="檔案號碼跟噴頭不同：發送列印時要對應"':''}>噴頭 ${s.noz}</b>${s.kept?' · 加的這卷':s.spot?' · 專色':s.fil==='petg'?' · 支撐面（不混色）':''}`;
    const use=s.mixed?pc(ks.reduce((a,k)=>a+st.mats[k].share,0)):[UO.dir[i]>=.0005?'直接 '+pc(UO.dir[i]):'',UO.inm[i]>=.0005?'混色 '+pc(UO.inm[i]):''].filter(Boolean).join(' · ')||'—';
    return `<tr class="${s.mixed?'mxrmix':'mxrphys'}"><td class="mxfno">${i+1} 號</td><td>${dot(s.hex,16,s.alpha)}<span class="mono">${s.hex}${s.alpha||''}</span></td><td>${what}</td><td>${ks.map(chip).join('')||'噴頭顏色'}</td><td>${use}</td><td>${de==null?'—':`<span class="de-b ${cls}">ΔE ${de.toFixed(1)}</span>`}</td></tr>`}).join('');
   $('#mxKeepHint').textContent=room<=0?`實體線材已滿（最多 ${MF} 個），要保留更多原色請先取消別的，或刪掉不用的線材`:room<=0?'沒有空噴頭了，不能再加線':'勾 = 用這個顏色加一卷線到空噴頭（不取代原本的噴頭，其他配方不變）';
   /* 實體線材與編號 (不參與混色的也能選編號) */
   const nPos=padOn()?MF:nR;
   const opt=i=>Array.from({length:nPos},(_,j)=>`<option value="${j}" ${j===i?'selected':''}>${j+1}${P.slots[j].empty?'（空）':''}</option>`).join('');
-  $('#mxPhys').innerHTML='';void P.slots.slice(0,nP).map((s,i)=>s.empty?'':`<div class="cvt-ph${s.spot?' spot':''}${s.clear?' mxsup':''}"><label class="mxno">編號 ${isMy()&&!s.kept&&!s.spot?`<b class="mxfix">${i+1}</b>`:`<select data-key="${esc(s.key)}" aria-label="${esc(s.nm)} 的編號">${opt(i)}</select>`}</label>${dot(s.hex,26,s.alpha)}<div><b>${esc(s.nm)}</b><small>${s.kept?'保留原色':s.spot?'專色':s.clear?(FILNM[s.fil]||'')+' · 不參與混色'+(i+1===sup?' · 支撐介面':''):(FILNM[s.fil]||'基本線材')} · ${s.hex}${s.alpha||''}</small></div></div>`).join('');
+  $('#mxPhys').innerHTML='';void P.slots.slice(0,nP).map((s,i)=>s.empty?'':`<div class="cvt-ph${s.spot?' spot':''}${s.clear?' mxsup':''}"><label class="mxno">編號 ${isMy()&&!s.kept&&!s.spot?`<b class="mxfix">${i+1}</b>`:`<select data-key="${esc(s.key)}" aria-label="${esc(s.nm)} 的編號">${opt(i)}</select>`}</label>${dot(s.hex,26,s.alpha)}<div><b>${esc(s.nm)}</b><small>${s.kept?'保留原色':s.spot?'專色':s.clear?(FILNM[s.fil]||'')+' · 不參與混色'+(i+1===sup?' · 支撐面':''):(FILNM[s.fil]||'基本線材')} · ${s.hex}${s.alpha||''}</small></div></div>`).join('');
   /* 每卷線的用量 (原本耗材的表面積比例)：直接用 (某個原本的顏色整個用這卷線印、保留原色) 和在混色裡 (照配方比例拆出來的) 分開算 */
   {const {dir,inm,dirW}=usage(P),oi=new Map();O.slots.forEach((s,j)=>{if(!s.mixed)oi.set(s.noz-1,j)});const mixW=[...Array(P.slots.length)].map(()=>new Set());O.matches.forEach(r=>{if(r&&r.mixed)r.comps.forEach(c=>{const s=O.slots[c];if(s&&s.noz)mixW[s.noz-1].add(r.slotIndex+1)})});
    const pc=u=>(u<.01?'<1':Math.round(u*100))+'%',used=[];
@@ -169,12 +175,12 @@ const ToMix=(()=>{
     if(!(none&&s.fil==='petg'))sm.textContent+=none?' · 沒用到':' · '+[d>=.0005?'直接 '+pc(d):'',x>=.0005?'混色 '+pc(x):''].filter(Boolean).join(' · ');
     card.title+=(none?'\n這張圖沒用到這卷線':'')+(dirW[i].length?`\n直接用：原本的 ${dirW[i].join('、')}`:'')+(mixW[i].size?`\n在混色裡：檔案 ${[...mixW[i]].sort((a,b)=>a-b).join('、')} 號的配方`:'')+(oi.has(i)?`\n轉出來是檔案 ${oi.get(i)+1} 號`:'\n不會放進檔案')});
    st.used=used.sort((a,b)=>a-b)}
-  if(sup){const sc=MX.root.querySelector(`#mxBase .cvt-ph[data-no="${sup-1}"] small`);if(sc&&!/支撐介面/.test(sc.textContent))sc.textContent+=' · 支撐介面'}
-  {const os=O.slots.findIndex(s=>!s.mixed&&s.noz===sup);$('#mxSupOnT').textContent=sup?`開啟支撐（支撐介面用第 1 區 ${sup} 號${os>=0?`＝檔案 ${os+1} 號`:''}）`:'開啟支撐（沒有 PETG Translucent 支撐線材，介面用預設線材）'}
-  if(0)$('#mxSupOnT').textContent=sup?`開啟支撐（支撐介面用 ${sup} 號）`:'開啟支撐（沒有 PETG Translucent 支撐線材，介面用預設線材）';
+  if(sup){const sc=MX.root.querySelector(`#mxBase .cvt-ph[data-no="${sup-1}"] small`);if(sc&&!/支撐面/.test(sc.textContent))sc.textContent+=' · 支撐面'}
+  {const os=O.slots.findIndex(s=>!s.mixed&&s.noz===sup);$('#mxSupOnT').textContent=sup?`開啟支撐（支撐面用第 1 區 ${sup} 號${os>=0?`＝檔案 ${os+1} 號`:''}）`:'開啟支撐（沒有 PETG 支撐面線材，用預設線材）'}
+  if(0)$('#mxSupOnT').textContent=sup?`開啟支撐（支撐面用 ${sup} 號）`:'開啟支撐（沒有 PETG 支撐面線材，用預設線材）';
   const worst=Math.max(0,...P.matches.map(m=>m.dE));
-  $('#mxStat').textContent=`這張圖用到 ${st.used.length} 卷線：${isMy()?'噴頭':'第 1 區'} ${st.used.join('、')||'—'} 號 → 檔案 1～${oP} 號（含支撐）· 混色 ${oM} 個（檔案 ${oP+1}～${oP+oM} 號）· 實體 ${nR}／${MAXN} · 最大色差 ΔE ${worst.toFixed(1)}`;
-  $('#mxGo').disabled=!P.slots.length||!B.some(p=>p.mix)||!!P.over;if(P.over)$('#mxStat').textContent='實體線材超過 7 個或排到 8 號以後，不能轉換：請刪掉線材或取消保留原色。'}
+  $('#mxStat').textContent=`這張圖用到 ${st.used.length} 卷線：${isMy()?'噴頭':'第 1 區'} ${st.used.join('、')||'—'} 號 → 檔案 1～${oP} 號（含支撐面）· 混色 ${oM} 個（檔案 ${oP+1}～${oP+oM} 號）· 實體 ${nR}／${MAXN} · 最大色差 ΔE ${worst.toFixed(1)}`;
+  $('#mxGo').disabled=$('#mxGoB').disabled=!P.slots.length||!B.some(p=>p.mix)||!!P.over;if(P.over)$('#mxStat').textContent='實體線材超過 7 個或排到 8 號以後，不能轉換：請刪掉線材或取消保留原色。'}
  /* 編號：選了別人的號碼就兩個互換；選了空的號碼就搬過去 */
  function setNo(key,j){if(isMy()){const L=st.layout.slice(),a=L.indexOf(key),b=j;if(a<0||!(b>=0)||S.nozzles[a]==null)return;  /* P3C 噴頭：搬線到別的噴頭 (互換) */
    [S.nozzles[a],S.nozzles[b]]=[S.nozzles[b],S.nozzles[a]];saveS();render();return}
@@ -191,8 +197,8 @@ const ToMix=(()=>{
    const nh=e.target.value.toUpperCase(),na=(e.target.dataset.alpha||'').toUpperCase(),nf=e.target.dataset.fil;if(o.hex===nh&&(o.alpha||'')===na&&(!nf||o.fil===nf))return;  /* 沒改就不動 */
    const L=isMy()?listOf():editList(),en=L[+i];if(!en)return;
    en.hex=e.target.value.toUpperCase();if(e.target.dataset.alpha)en.alpha=e.target.dataset.alpha.toUpperCase();else delete en.alpha;
-   en.fil=FILNM[e.target.dataset.fil]?e.target.dataset.fil:filOf(en.hex,en.alpha);
-   if(!L.some(mixable)){toast('至少要留一個參與混色的線材（不是透明、不是 PETG Translucent）');en.fil=en.fil==='petg'?'basic':en.fil;delete en.alpha}
+   en.fil=FILNM[e.target.dataset.fil]?e.target.dataset.fil:filOf(en.hex,en.alpha);petgW(en);
+   if(!L.some(mixable)){toast('至少要留一個參與混色的線材（不是透明、不是 PETG、不是 PLA Basic 的黑色）');en.fil=en.fil==='petg'?'basic':en.fil;delete en.alpha}
    saveS();clearTimeout(st.t);st.t=setTimeout(render,120)});
   $('#mxBase').addEventListener('click',e=>{const uk=e.target.closest('[data-unkeep]');if(uk){st.keep.delete(+uk.dataset.unkeep);render();return}
    if(e.target.closest('[data-nospot]')){S.spot='none';saveS();render();toast('已關掉自動補專色（第 3 區可以再打開）');return}
@@ -214,7 +220,7 @@ const ToMix=(()=>{
   /* 存成自訂組合：自訂1、自訂2… (取第一個沒用過的號碼)，存好就切過去 */
   /* 重設顏色：先算出恢復後的編號 (暫時換成預設清單跑一次 plan)，列在確認框裡，按「確認」才套用 */
   /* 存成自訂組合：把目前 1～7 號存成「自訂N」(記住位置，套用時照原編號放回) */
-  $('#mxSave').onclick=()=>{const p={id:Date.now().toString(36),name:nextName(),from:'cmykw'};putPre(p);S.presets.push(p);S.cur=p.id;S.lastNoz=nozKey();saveS();render();toast('已另存成「'+p.name+'」，之後點它就能套用到噴頭')};
+  $('#mxSave').onclick=()=>{const p={id:Date.now().toString(36),name:nextName(),from:'cmykw'};putPre(p);S.presets.push(p);S.cur=p.id;S.lastNoz=nozKey();saveS();render();toast('已新增「'+p.name+'」：直接改下面的噴頭就會存進去')};
   $('#mxOrderReset').onclick=()=>{delete S.order[S.set];saveS();render()};
   $('#mxSpot').onchange=e=>{S.spot=e.target.value;S.spotV=2;saveS();render()};
   $('#mxMats').addEventListener('change',e=>{const o=e.target.dataset.keep;if(o===undefined)return;const old=+o;st.force.delete(old);if(e.target.checked)st.keep.add(old);else st.keep.delete(old);render()});
@@ -223,7 +229,7 @@ const ToMix=(()=>{
   $('#mxPad').onchange=e=>{S.pad=e.target.checked;saveS();render()};
   $('#mxSupOn').onchange=e=>{S.supOn=e.target.checked;saveS()};$('#mxSaving').onchange=e=>{S.saving=e.target.checked;saveS()};
   $('#mxNo').onclick=()=>{d.close();st=null};
-  $('#mxGo').onclick=()=>go()}
+  $('#mxGo').onclick=()=>go();$('#mxGoB').onclick=()=>go(true)}
  function open(){if(!doc||!doc.mesh||!doc.mesh.count){toast('請先載入有模型的 3mf');return}
   wire();S=loadS();st={mats:materials(),keep:new Set(),force:new Map(),plan:null};
   $('#mxSub').textContent=`${doc.name} · ${st.mats.length} 個顏色 · ${doc.mesh.count.toLocaleString()} 個三角形 → Bambu Lab P3C（最多 7 個噴頭）`;
@@ -244,19 +250,24 @@ const ToMix=(()=>{
     if(++done%200000===0){busy('整理模型…',.05+.1*done/n);await tick()}}
    let ext=0;for(let s=1;s<256;s++)if(cnt[s]>cnt[ext])ext=s;
    const t0=list[0],nm=(S0&&S0.objs&&S0.objs[S0.obj[t0]]&&S0.objs[S0.obj[t0]].nm)||('物件 '+(cols.length+1));
-   cols.push({name:nm,checked:true,objects:[{name:nm,triCount:list.length,bbox:{min:mn,max:mx},parts:[{name:nm,mat:{hex:'#808080',name:nm},verts:Float32Array.from(verts),tris,slots,ext:ext+1,...(anyS?{sup}:{})}]}]})}
+   cols.push({name:nm,checked:true,atBed:true,objects:[{name:nm,triCount:list.length,bbox:{min:mn,max:mx},parts:[{name:nm,mat:{hex:'#808080',name:nm},verts:Float32Array.from(verts),tris,slots,ext:ext+1,...(anyS?{sup}:{})}]}]})}
   return cols}
- async function go(){const P=st.plan;if(!P)return;const d=$('#mixcvt');
-  const O=outPlan(P);O.printOpts={support:S.supOn,supSlot:S.supOn?supSlot(O):0,saving:S.saving};  /* 檔案只放有用到的原色；支撐介面用第一個 PETG Translucent、省料 */
+ /* 檔名：再轉一次時先拿掉前一次加的字尾，不會變成「-P3C 噴頭-P3C 噴頭」；跟來源同名就加 (2)、(3)… */
+ function outBase(name,tag){const src=name.replace(/\.3mf$/i,''),q=x=>x.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+  const core=src.replace(new RegExp(`(-(edited|Bambu專案|一般3MF|P3C 噴頭|${q(tag)})(\\(\\d+\\))?)+$`),'')||src;let b=core+'-'+tag;for(let n=2;b===src;n++)b=`${core}-${tag}(${n})`;return b}
+ async function go(toBambu){const P=st.plan;if(!P)return;const d=$('#mixcvt');
+  const O=outPlan(P);O.printOpts={support:S.supOn,supSlot:S.supOn?supSlot(O):0,saving:S.saving};  /* 檔案只放有用到的原色；支撐面用第一個 PETG Basic、省料 */
   const map=new Uint8Array(256);st.mats.forEach((m,k)=>map[m.old]=O.matches[k].slotIndex);
-  const tag=famOf().name.replace(/[\\/:*?"<>|]/g,''),base=doc.name.replace(/\.3mf$/i,'').replace(/-edited(\(\d+\))?$/,'')+'-'+tag,src=doc.name;
+  const tag=famOf().name.replace(/[\\/:*?"<>|]/g,''),base=outBase(doc.name,tag),src=doc.name;
+  {const c=!doc.gen&&cfgObj,x=c&&parseFloat([].concat(c.wipe_tower_x)[0]),y=c&&parseFloat([].concat(c.wipe_tower_y)[0]);if(x>=0&&y>=0&&x<256&&y<256&&/256x256/.test(String(c.printable_area)))O.tower=[x,y]}  /* 位置沒動時沿用原檔的換料塔 */
   d.close();st=null;busy('整理模型…',.03);
   try{const cols=await collections(map);
    const blob=await Blend2MF.build3mf({collections:cols},O,base,p=>busy('產生 3mf…',p));
    const f=new File([blob],base+'.3mf',{type:'application/vnd.ms-package.3dmanufacturing-3dmodel+xml'});busy(false);
-   await load(f,{convertedFrom:src,convertedBlob:blob,convertedBase:base})}
+   await load(f,{convertedFrom:src,convertedBlob:blob,convertedBase:base});
+   if(toBambu)await MX.saveToBambu(blob,base)}
   catch(err){busy(false);toast('轉換失敗：'+(err.message||err))}}
  $('#tomix').onclick=open;
  {const a0=afterLoad;afterLoad=function(){const r=a0.apply(this,arguments);$('#tomix').disabled=!(doc&&doc.mesh&&doc.mesh.count);return r}}
- return {open,plan:()=>st&&st.plan,out:()=>st&&st.out,state:()=>st,settings:()=>S,collections};
+ return {open,outBase,plan:()=>st&&st.plan,out:()=>st&&st.out,state:()=>st,settings:()=>S,collections};
 })();

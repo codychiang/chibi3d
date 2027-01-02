@@ -28,7 +28,7 @@ let S = null;
 let selId = null;
 let uiMode = "gen";          // "gen" = 描述生超精緻3D / "2d" = 平面圖轉3D
 let centerTab = "img";       // "img" = 圖片 / "3d" = 360° 3D 模型
-let viewMode = "full";       // "full" / "ams" / "wire"
+let viewMode = "full";       // "full" / "ams" / "clay" (未上色) / "wire"
 let showBase = true;
 let cloudStyle = "scale";
 const ENGINE_KEY = "chibi3d.engine2d";
@@ -199,6 +199,8 @@ function showModel(w) {
       if (viewMode === "wire") {
         model.add(new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.9, polygonOffset: true, polygonOffsetFactor: 1 })));
         model.add(new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: 0xf9a8d4, wireframe: true, transparent: true, opacity: 0.35 })));
+      } else if (viewMode === "clay") {  // 未上色: 同一個模型, 不用頂點顏色
+        model.add(new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: 0xb9bdc6, roughness: 0.85, metalness: 0 })));
       } else {
         model.add(new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.68, metalness: 0.0 })));
       }
@@ -1328,7 +1330,7 @@ function renderRightOptions() {
     }
     const box = $("preset3dCards");
     box.innerHTML = "";
-    const rankOrder = ["trellis", "flagship", "ultra", "fine", "standard", "preview", "triposr"];
+    const rankOrder = ["direct3d", "trellis", "flagship", "ultra", "fine", "standard", "preview", "triposr"];
     const sortedPresets = [...(S.presets3d || [])].sort((a, b) => {
       const ia = rankOrder.indexOf(a.key), ib = rankOrder.indexOf(b.key);
       return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
@@ -1338,15 +1340,17 @@ function renderRightOptions() {
       const div = document.createElement("div");
       div.className = "card" + (p.key === preset3d ? " sel" : "") + (off ? " off" : "");
       div.innerHTML = `<div class="card-top"><b>${esc(p.name)}</b>`
-        + `<span class="tag">約 ${fmtTime(p.sec)}</span>${laneIco(p.key === "trellis")}</div>`
+        + `<span class="tag">約 ${fmtTime(p.sec)}</span>${laneIco(p.key === "trellis" || p.key === "direct3d")}</div>`
         + `<div class="card-desc">${esc(off ? p.lic.why : p.desc)}</div>`
         + (p.key === "trellis"
             ? `<div id="trellisInlineStatus" style="margin-top:7px;padding:6px 8px;border-radius:7px;font-size:11.5px;line-height:1.45"></div>`
             : "");
       if (!off) {
-        div.onclick = () => {
+        div.onclick = async () => {
+          const ask = p.key === "direct3d" && !S.settings.direct3d_ok;  // 圖片會上傳到別人的網站: 第一次選先說清楚
+          if (ask && !(await askConfirm("Direct3D-V3 會把概念圖上傳到作者架設的 Hugging Face 網站，由它做出形狀，再下載回來由本機上色。\n\n免費、匿名上傳，不會送出你的 HF token；但那是別人的網站，請不要用含個人資料的圖片。\n網站不能用時，會自動改用本機模型（比較久）。\n\n要使用嗎？", { ok: "使用" }))) return;
           preset3d = p.key;
-          saveSettings({ preset3d: p.key });
+          saveSettings(ask ? { preset3d: p.key, direct3d_ok: true } : { preset3d: p.key });
           renderRightOptions();
           refreshTrellisStatus(true);
         };
@@ -1711,7 +1715,7 @@ function renderCenter() {
     if ($("btnViewAms").textContent !== t) $("btnViewAms").textContent = t;
   }
   const mixOn = centerTab === "mix" && !!(mixExt || (w && w.result));  // 混色檢視有檔案可以看 (作品的，或自己開的)
-  $("btnMixOpen").classList.toggle("hidden", centerTab !== "mix" || mixOn);  // 有檔案時用混色裡的「載入 3mf / blend」
+  $("btnMixOpen").classList.toggle("hidden", centerTab !== "mix" || mixOn);  // 有檔案時用混色裡的「載入檔案」
   $("btnFit").classList.toggle("hidden", centerTab !== "3d" || !(w && w.result));
   $("btnShot").classList.toggle("hidden", centerTab !== "3d" || !(w && w.result));
   $("btnFull3d").classList.toggle("hidden", !((centerTab === "3d" && w && w.result) || mixOn
@@ -1887,7 +1891,7 @@ function renderCenter() {
     showModel(null);
     $("meta").classList.add("hidden");
     if (!mixOn) {
-      setEmpty("尚未轉成 3D 模型", "轉好 3D 之後，這裡可以改耗材顏色、調混色比例，或轉成 CMYKW 混色專案。\n也可以直接開電腦裡的 3MF", false);
+      setEmpty("尚未轉成 3D 模型", "轉好 3D 之後，這裡可以改耗材顏色、調混色比例，或轉成 CMYWK 混色專案。\n也可以直接開電腦裡的 3MF", false);
     } else {
       hideEmpty();
       syncMixer(w);
@@ -1924,7 +1928,7 @@ function renderCenter() {
         + (w.check ? ` · <b>健檢</b> <a href="#" id="lnkMetaCheck" title="點一下看細節">${CHK_ICON[w.check.level]} ${esc(w.check.summary)}</a>` : "")
         + `<span class="grow"></span>`
         + `<button class="btn btn-ghost" id="btnMetaCheck" style="padding:5px 10px;font-size:12px;margin-right:6px" title="列印前健檢：尺寸、懸空、飄浮零件、站不站得穩（Ctrl+P）">🩺 ${w.check ? "重新健檢" : "列印前健檢"}</button>`
-        + `<button class="btn btn-ghost" id="btnMetaMixer" style="padding:5px 10px;font-size:12px;margin-right:6px" title="在「🎨 3MF 混色」分頁開啟這個多色 3MF：改耗材顏色、調混色，或轉成 CMYKW 混色專案">🎨 用混色調色盤開啟</button>`
+        + `<button class="btn btn-ghost" id="btnMetaMixer" style="padding:5px 10px;font-size:12px;margin-right:6px" title="在「🎨 3MF 混色」分頁開啟這個多色 3MF：改耗材顏色、調混色，或轉成 CMYWK 混色專案">🎨 用混色調色盤開啟</button>`
         + `<button class="btn btn-primary" id="btnMetaOpen3mf" style="padding:5px 10px;font-size:12px">📂 在資料夾顯示 STL / 多色 3MF</button>`;
       const bChk = $("btnMetaCheck");
       if (bChk) bChk.onclick = () => runPrintCheck(w);

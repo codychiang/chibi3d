@@ -165,7 +165,9 @@ CLOUD_SAMPLES = [
 FAST_PAINT = ["--paint-steps", "15", "--no-delight"]
 HQ_PAINT = ["--paint-steps", "30", "--no-delight", "--paint-faces", "80000", "--fuse-front"]
 PRESETS_3D = {  # 依品質由最好到最差排序: key: (名稱, 說明, img2print 參數, 預估用的 EST_SEC 項目)
-    "trellis": ("TRELLIS（雲端 · 最佳）", "Hugging Face 雲端大顯卡，形狀與貼圖品質最高；免費帳號每天有 ZeroGPU 額度（需填 HF token），用完可改用下方本機旗艦／超精細",
+    "direct3d": ("Direct3D-V3（雲端形狀＋本機上色）", "五官、髮束、衣褶最清楚。形狀在雲端做（圖片會匿名上傳到作者的 Hugging Face 網站，不用 token），顏色由本機混元畫。免費；網站不能用時自動改用本機模型",
+                 ["--mode", "hy", "--hy-quality", "d3d", *HQ_PAINT], ["hy_base", "hy_shape_d3d", "hy_paint_hq"]),
+    "trellis": ("TRELLIS（雲端 · 最快）", "Hugging Face 雲端大顯卡，形狀和顏色都在雲端做，細節較粗；免費帳號每天有 ZeroGPU 額度（需填 HF token），用完可改用下方本機旗艦／超精細",
                 ["--mode", "trellis"], ["trellis"]),
     "flagship": ("👑 旗艦超精細 2.1（本機最強）", "最新混元 Hunyuan3D-2.1 (3.05B MoE) 形狀＋8 萬面 30 步高精貼圖＋480 高密封口＋正面原圖 1024px 高清五官融合（本機免費不限次；首次下載約 7.4 GB）",
                  ["--mode", "hy", "--hy-quality", "v21", *HQ_PAINT], ["hy_base", "hy_shape_v21", "hy_paint_hq"]),
@@ -229,6 +231,29 @@ def _save_json(path, data):
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=1)
     os.replace(tmp, path)
+
+
+def detect_bambu(cfg):
+    """bambu-studio.exe 的位置: 設定裡指定的優先, 再查安裝紀錄 (登錄檔) 與預設資料夾; 找不到回傳 None。
+    不靠 .3mf 的預設程式: 常常被 Windows 的 3D 檢視器之類的 App 佔走"""
+    cands = [cfg.get("bambu") or ""]
+    try:
+        import winreg
+        key = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Bambu Studio"
+        for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+            for view in (winreg.KEY_WOW64_64KEY, winreg.KEY_WOW64_32KEY):
+                try:
+                    with winreg.OpenKey(hive, key, 0, winreg.KEY_READ | view) as k:
+                        cands.append(winreg.QueryValueEx(k, "DisplayIcon")[0].strip('"').split(",")[0])
+                except OSError:
+                    pass
+    except ImportError:
+        pass
+    for root in (os.environ.get("ProgramFiles", r"C:\Program Files"), os.environ.get("ProgramW6432", ""),
+                 os.path.join(os.environ.get("LOCALAPPDATA", ""), "Programs")):
+        if root:
+            cands.append(os.path.join(root, "Bambu Studio", "bambu-studio.exe"))
+    return next((p for p in cands if p.lower().endswith("bambu-studio.exe") and os.path.isfile(p)), None)
 
 
 def detect_blender(cfg=None):

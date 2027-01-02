@@ -28,7 +28,7 @@ let S = null;          // 最新狀態
 let selId = null;      // 選中的作品
 if (/sel=(\w+)/.test(location.hash)) selId = location.hash.match(/sel=(\w+)/)[1];  // 網址 #3d&sel=作品 id (截圖、捷徑用)
 let tab = location.hash.startsWith("#3d") ? "3d" : "img";  // img = 概念圖 / 3d = 3D 模型
-let viewMode = "full"; // full / ams / wire
+let viewMode = "full"; // full / ams / clay (未上色) / wire
 let showBase = true;
 let favOnly = false;   // 作品清單只看收藏   // 有底座版時預設顯示含底座的
 let loadedKey = "";
@@ -128,6 +128,8 @@ function showModel(w) {
       if (viewMode === "wire") {
         model.add(new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.9, polygonOffset: true, polygonOffsetFactor: 1 })));
         model.add(new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: 0xf9a8d4, wireframe: true, transparent: true, opacity: 0.35 })));
+      } else if (viewMode === "clay") {  // 未上色: 同一個模型, 不用頂點顏色
+        model.add(new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: 0xb9bdc6, roughness: 0.85, metalness: 0 })));
       } else {
         model.add(new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.7, metalness: 0 })));
       }
@@ -187,6 +189,10 @@ $("presets").onclick = (e) => {
       + "需要網路；不是完全免費：免費帳號每天只有幾分鐘 GPU 額度（要在「環境設定」填 Hugging Face token），\n用完要等隔天或升級付費的 HF PRO。\n\n要使用 TRELLIS 嗎？");
     if (!ok) return;
     return setSetting({ preset3d: "trellis", trellis_ok: true });
+  }
+  if (b.dataset.k === "direct3d" && !S.settings.direct3d_ok) {
+    if (!confirm("Direct3D-V3 會把概念圖上傳到作者架設的 Hugging Face 網站，由它做出形狀，再下載回來由本機上色。\n\n免費、匿名上傳，不會送出你的 HF token；但那是別人的網站，請不要用含個人資料的圖片。\n網站不能用時，會自動改用本機模型（比較久）。\n\n要使用嗎？")) return;
+    return setSetting({ preset3d: "direct3d", direct3d_ok: true });
   }
   setSetting({ preset3d: b.dataset.k });
 };
@@ -417,7 +423,7 @@ function renderSettings() {
   $("selCount").value = String(s.count);
   if (changed("presets", S.presets3d, s.preset3d, S.trellis_block))
     $("presets").innerHTML = S.presets3d.map((p) => `<button class="card ${p.key === s.preset3d ? "on" : ""} ${p.lic.ok ? "" : "blocked"}" data-k="${p.key}" data-why="${esc(p.lic.why)}">
-      <div class="n">${esc(p.name)}${licTag(p.lic)}<span class="tag sec">約 ${fmtTime(p.sec)}</span>${laneIco(p.key === "trellis")}</div><div class="d">${esc(p.desc)}${p.lic.ok ? "" : `　⛔ ${esc(p.lic.why)}`}</div>${p.key === "trellis" && S.trellis_block ? `<div class="d" style="color:#fca5a5;margin-top:4px">✕ ${esc(S.trellis_block.msg)}</div>` : ""}</button>`).join("");
+      <div class="n">${esc(p.name)}${licTag(p.lic)}<span class="tag sec">約 ${fmtTime(p.sec)}</span>${laneIco(p.key === "trellis" || p.key === "direct3d")}</div><div class="d">${esc(p.desc)}${p.lic.ok ? "" : `　⛔ ${esc(p.lic.why)}`}</div>${p.key === "trellis" && S.trellis_block ? `<div class="d" style="color:#fca5a5;margin-top:4px">✕ ${esc(S.trellis_block.msg)}</div>` : ""}</button>`).join("");
   $("chkPick").checked = !!s.auto_pick;
   if (document.activeElement !== $("rngStrength")) { $("rngStrength").value = s.strength; $("strVal").textContent = (+s.strength).toFixed(2); }
   $("selBaseShape").value = s.base_shape; $("selBaseH").value = String(s.base_height); $("chkLoop").checked = !!s.loop; $("chkPrintable").checked = s.printable !== false; $("chkClean3d").checked = s.clean3d !== false;

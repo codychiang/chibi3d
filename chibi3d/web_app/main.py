@@ -141,6 +141,8 @@ class Studio:
         self.after_deadline = 0  # > 0: 倒數中, 到這個時間就睡眠 / 關機
         self.awake = False  # 目前有沒有叫 Windows 不要睡
         self._disk = (0, None)  # (時間, 剩餘 bytes)
+        self.mixer_side = set()  # 混色開的 OBJ 旁邊的 .mtl 和貼圖 (小寫路徑): /file 可以給看
+        self.mixer_saved = set()  # 這次混色匯出的檔案 (小寫路徑): 只有這些可以叫 Bambu Studio 開
         self._blender_cache = None  # (時間, blender.exe 路徑): 介面每秒問狀態, 不要每次都掃資料夾
         self.queue = []  # 本機 GPU/3D 工作佇列: {"kind": "gen"/"3d"/"base", "wid", ...}
         self.worker = None
@@ -210,7 +212,7 @@ class Studio:
             "base_shape": p.get("base_shape", "round"), "base_height": p.get("base_height", 3),
             "theme": p.get("theme", "all"), "loop": p.get("loop", False), "head": p.get("head", "auto"),
             "printable": p.get("printable", True), "clean3d": p.get("clean3d", True),
-            "animal": p.get("animal", "natural"), "trellis_ok": p.get("trellis_ok", False),
+            "animal": p.get("animal", "natural"), "trellis_ok": p.get("trellis_ok", False), "direct3d_ok": p.get("direct3d_ok", False),
             "commercial": p.get("commercial", False), "region": p.get("region", "TW"),
             "out": self.cfg.get("out", "") or cc.DEFAULT_OUT,
         }
@@ -221,7 +223,7 @@ class Studio:
             for k in ("model", "size", "count", "style", "device", "preset3d", "height", "colors",
                       "auto_pick", "batch", "commercial", "region", "infill", "material", "price", "strength",
                       "base_shape", "base_height", "theme", "loop", "head", "printable", "clean3d", "animal",
-                  "trellis_ok", "mix"):
+                  "trellis_ok", "direct3d_ok", "mix"):
                 if k in s:
                     p[k] = s[k]
             if "steps" in s:  # 每個模型各自記住步數
@@ -2113,6 +2115,8 @@ def allowed_file(path):
     if any(_same_path(path, p) for p in S.cfg.get("mixer_recent") or []):
         return True
     path = os.path.normcase(os.path.abspath(path))
+    if path in S.mixer_side:
+        return True
     roots = [progress_state.preview_dir()] + [w["dir"] for w in S.works]
     return any(path.startswith(os.path.normcase(os.path.abspath(r)) + os.sep) for r in roots if r)
 
@@ -2670,7 +2674,7 @@ def mixer_recent() -> list:
 
 @app.expose
 def open_mixer_file(path: str = "") -> dict:
-    """選一個 3MF / blend 來混色 (path 空白 = 跳出選檔視窗; 有給 = 重開最近的檔案) => {path, name, dir, …}; 取消 = None"""
+    """選一個 3MF / blend / glb / obj 來混色 (path 空白 = 跳出選檔視窗; 有給 = 重開最近的檔案) => {path, name, dir, …}; 取消 = None"""
     recent = mixer_recent_paths()
     if path:
         if not any(_same_path(path, p) for p in S.cfg.get("mixer_recent") or []):
@@ -2678,15 +2682,56 @@ def open_mixer_file(path: str = "") -> dict:
         if not os.path.isfile(path):
             raise RpcError("檔案已經不在了：" + path)
     else:
-        path = choose_file("選擇要混色的 3MF", [("3MF / Blender", "*.3mf *.blend")], os.path.dirname(recent[0]) if recent else "")
+        path = choose_file("選擇要混色的檔案", [("3MF / Blender / GLB / OBJ", "*.3mf *.blend *.glb *.obj")], os.path.dirname(recent[0]) if recent else "")
         if not path:
             return None
     path = os.path.abspath(path)
-    if not path.lower().endswith((".3mf", ".blend")):
-        raise RpcError("只能開 .3mf 或 .blend")
+    if not path.lower().endswith((".3mf", ".blend", ".glb", ".obj")):
+        raise RpcError("只能開 .3mf、.blend、.glb、.obj")
     S.cfg["mixer_recent"] = ([path] + [p for p in recent if not _same_path(p, path)])[:10]
     cc.save_cfg(S.cfg)
     return _mixer_file(path)
+
+
+@app.expose
+def mixer_side_files(path: str) -> list:
+    """混色開的 OBJ 用到的 .mtl 和貼圖 => [{name, path}]。只找 OBJ 那個資料夾 (含子資料夾) 裡、檔案有寫到的"""
+    path = os.path.abspath(path)
+    if not path.lower().endswith(".obj") or not os.path.isfile(path) or not allowed_file(path):
+        raise RpcError("這個檔案不在最近開啟的清單裡")
+    root = os.path.dirname(path)
+    top = os.path.normcase(os.path.realpath(root)).rstrip(os.sep) + os.sep
+
+    def text(b):
+        try:
+            return b.decode("utf-8").strip().strip('"')
+        except UnicodeDecodeError:
+            return b.decode("mbcs" if os.name == "nt" else "latin-1", "replace").strip().strip('"')
+
+    def find(ref, base, exts):
+        ref = re.sub(r"^(-\w+(\s+(-?[\d.]+|on|off))+\s+)+", "", ref)  # 貼圖前面可能有 -s 1 1 1 這種選項
+        for r in dict.fromkeys((ref, re.split(r"[\\/]", ref)[-1])):
+            p = os.path.abspath(os.path.join(base, r)) if r else ""
+            if p.lower().endswith(exts) and os.path.isfile(p) and os.path.normcase(os.path.realpath(p)).startswith(top):
+                return p
+        return ""
+
+    out = {}
+    with open(path, "rb") as f:
+        libs = {text(ln.strip()[6:]) for ln in f if ln.lstrip()[:6].lower() == b"mtllib"}
+    for lib in libs:
+        m = find(lib, root, (".mtl",))
+        if not m or os.path.getsize(m) > 20e6:
+            continue
+        out[m] = os.path.basename(m)
+        with open(m, "rb") as f:
+            for ln in f:
+                if ln.lstrip()[:6].lower() == b"map_kd":
+                    p = find(text(ln.strip()[6:]), os.path.dirname(m), (".png", ".jpg", ".jpeg", ".webp", ".bmp"))
+                    if p:
+                        out[p] = os.path.basename(p)
+    S.mixer_side.update(os.path.normcase(p) for p in out)
+    return [{"name": n, "path": p} for p, n in out.items()]
 
 
 @app.expose
@@ -2726,9 +2771,34 @@ def save_mixer_file(name: str, data: str, dir: str = "", work_id: str = "", reve
         run.update(status="done", t_start=now, t_end=now, sec=0, result={"3mf": dst}, steps=[])
         S._add_run(w, run)
         S.save()
+    S.mixer_saved.add(os.path.normcase(dst))
     if reveal:
         cc.open_folder_focused(dst, select_file=True)
     return dst
+
+
+@app.expose
+def open_in_bambu(path: str) -> str:
+    """用 Bambu Studio 開啟混色剛匯出的 3MF; 沒裝在平常的位置就請使用者指定 bambu-studio.exe。回傳 exe 路徑, 取消 = 空字串"""
+    path = os.path.abspath(path)
+    if os.path.normcase(path) not in S.mixer_saved or not os.path.isfile(path):
+        raise RpcError("找不到剛匯出的檔案，請再匯出一次")
+    exe = cc.detect_bambu(S.cfg)
+    if not exe:
+        exe = choose_file("找不到 Bambu Studio，請選擇 bambu-studio.exe", [("Bambu Studio", "bambu-studio.exe")])
+        if not exe:
+            return ""
+        exe = os.path.abspath(exe)
+        if os.path.basename(exe).lower() != "bambu-studio.exe":
+            raise RpcError("選到的不是 bambu-studio.exe")
+        S.cfg["bambu"] = exe
+        cc.save_cfg(S.cfg)
+    try:
+        subprocess.Popen([exe, path], cwd=os.path.dirname(exe), close_fds=True)
+    except OSError as e:
+        raise RpcError(f"Bambu Studio 開不起來：{e}")
+    S.log(f"用 Bambu Studio 開啟：{path}")
+    return exe
 
 
 @app.expose
@@ -3827,6 +3897,33 @@ def find_edge():
     return None
 
 
+WAKE_GAP, WAKE_GRACE = 15, 30  # 監看迴圈 (每 2 秒) 停了超過 15 秒 = 電腦剛從睡眠 / 待命醒來; 醒來後給網頁 30 秒重新連線
+
+
+class WindowWatch:
+    """判斷主視窗是不是真的關了。只憑「多久沒收到網頁請求」不準: 電腦待命時網頁會停住, 但視窗還在"""
+
+    def __init__(self, no_window=False):
+        self.no_window, self.last_tick, self.grace_until = no_window, 0.0, 0.0
+        self.others = _main_windows()  # 開自己的視窗之前就在的 (上次留下、已經斷線的) 不算; 所以要在 launch_window 之前建立
+
+    def gone(self) -> str:
+        """視窗已關閉的原因 (寫進日誌用), 還開著 = 空字串。監看迴圈每次都要呼叫"""
+        now = time.time()
+        if self.last_tick and now - self.last_tick > WAKE_GAP:
+            self.grace_until = now + WAKE_GRACE
+            S.log(f"電腦剛從待命醒來（停了 {now - self.last_tick:.0f} 秒），等主視窗重新連線")
+        self.last_tick = now
+        p, quiet = getattr(S, "_win_proc", None), now - S.last_ping
+        if p is not None and p.poll() is not None and quiet > 6:
+            why = f"Edge 行程已結束，{quiet:.0f} 秒沒有網頁請求"
+        elif quiet > 20 and not self.no_window:
+            why = f"{quiet:.0f} 秒沒有網頁請求"
+        else:
+            return ""
+        return "" if now < self.grace_until or _main_windows() - self.others else why
+
+
 def main():
     no_window = "--no-window" in sys.argv  # 測試用: 只開服務
     print_url = "--print-url" in sys.argv
@@ -3849,6 +3946,7 @@ def main():
     if print_url:
         print(url, flush=True)
     S._win_proc = None
+    watch = WindowWatch(no_window)
     if not no_window:
         S._win_proc = launch_window(url)
     # 視窗關掉時:
@@ -3859,9 +3957,7 @@ def main():
     idle_since = None
     while True:
         time.sleep(2)
-        p = getattr(S, "_win_proc", None)
-        win_gone = ((p is not None and p.poll() is not None and time.time() - S.last_ping > 6)
-                    or (time.time() - S.last_ping > 20 and not no_window))
+        win_gone = watch.gone()
         if not win_gone:
             if S.hidden and time.time() - S.last_ping <= 5 and ran_headless:
                 S.hidden = False
@@ -3889,6 +3985,7 @@ def main():
                 S.log("✓ 背景佇列已全部轉換完成，等待下次開啟視窗重連檢視成果")
             if time.time() - idle_since < 12 * 3600:
                 continue
+        S.log(f"主視窗已關閉（{win_gone}），沒有工作在跑，服務結束")
         break
 
     S.stop()

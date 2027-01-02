@@ -24,10 +24,12 @@
   const emit = (type, detail) => MX.host.dispatchEvent(new CustomEvent(type, { detail }));
 
   // 匯出 / 存圖 / 轉成混色後匯出: 存進作品資料夾 (不是從作品開的就存到「下載」)，在檔案總管選取它
+  let lastSaved = "", toBambu = false;  // toBambu: 這次匯出後要用 Bambu Studio 開，不跳檔案總管
   async function saveToDisk(blob, filename, more = false) {  // more = 後面還有一個檔案: 先不跳檔案總管、不通知
     busy("存檔中…", 0.5);
     try {
-      const path = await rpc("save_mixer_file", { name: filename, data: await b64(blob), dir: cur.dir, work_id: cur.workId, reveal: !more });
+      const path = await rpc("save_mixer_file", { name: filename, data: await b64(blob), dir: cur.dir, work_id: cur.workId, reveal: !more && !toBambu });
+      lastSaved = path;
       busy(false);
       const short = String(path).split(/[\\/]/).pop();
       toast("已存成 " + short + (cur.workId ? "（存在作品資料夾，已在檔案總管選取）" : cur.dir ? "（存在原檔旁邊，已在檔案總管選取）" : "（下載資料夾）"));
@@ -41,6 +43,35 @@
   }
   saveBlob = (blob, base, more) => saveToDisk(blob, base + ".3mf", more);  // file3mf.js 的「匯出 3mf」
   saveFile = (blob, name) => saveToDisk(blob, name);             // 存圖、塗色 JSON
+
+  // 存檔後用 Bambu Studio 開最後存的那個檔案。save() 負責存檔 (可能存兩個，Bambu 專案檔最後存)
+  async function thenBambu(save) {
+    if (toBambu) return;
+    lastSaved = "";
+    toBambu = true;
+    try {
+      await save();
+      if (!lastSaved) return;  // 取消或存檔失敗: 存檔那邊已經說明原因
+      const short = lastSaved.split(/[\\/]/).pop();
+      const exe = await rpc("open_in_bambu", { path: lastSaved });
+      toast(exe ? "已存檔，正在用 Bambu Studio 開啟 " + short : "已存檔 " + short + "，沒有開啟 Bambu Studio");
+    } catch (e) {
+      toast("檔案已存好，但 Bambu Studio 沒有開啟：" + (e.message || e));
+    } finally { toBambu = false; }
+  }
+  MX.saveToBambu = (blob, base) => thenBambu(() => saveBlob(blob, base));  // 「轉換並開啟 Bambu Studio」
+
+  // 「匯出並開啟 Bambu Studio」: 照常匯出 (兩個檔案)
+  const expB = $("#expBambu");
+  if (expB) {
+    expB.onclick = async () => {
+      expB.disabled = true;
+      try { await thenBambu(() => $("#export").onclick()); } finally { expB.disabled = !zip; }
+    };
+    const al0 = afterLoad;  // 有開檔案才能按 (範例沒有檔案)
+    afterLoad = function () { const r = al0.apply(this, arguments); expB.disabled = !zip; return r; };
+    expB.disabled = !zip;
+  }
 
   // 混色的「全螢幕」: 改成整個中間區塊 (Chibi3D 工具列 + 混色工具列 + 3D 預覽) 一起全螢幕，所有按鈕都還在
   const vfull = $("#vfull");
@@ -109,7 +140,7 @@
   const note = $("#expNote");
   if (note) note.textContent = "匯出的 3mf 會存進作品的資料夾（自己開的檔案存在原檔旁邊），可以直接用 Bambu Studio 打開。";
 
-  // 「載入 3mf / blend」: 交給外面的選單 (選檔視窗 + 最近開啟)，這樣才知道檔案路徑、匯出存回原檔旁邊
+  // 「載入檔案」: 交給外面的選單 (選檔視窗 + 最近開啟)，這樣才知道檔案路徑、匯出存回原檔旁邊
   $("#open").onclick = (e) => MX.host.dispatchEvent(new CustomEvent("mx-openfile", { detail: { rect: e.currentTarget.getBoundingClientRect() } }));
   // 直接拖檔案進來: 跟目前的作品脫鉤，不然匯出會存進不相干的作品
   let opening = false, dropped = null;
@@ -127,6 +158,7 @@
   };
 
   MX.open = async function (path, name, dir, workId) {
+    const before = doc, cur0 = cur;
     cur = { path, name: name || String(path).split(/[\\/]/).pop(), dir: dir || "", workId: workId || "" };
     busy("讀取 " + cur.name + "…", 0.2);
     try {
@@ -135,7 +167,17 @@
       const blob = await r.blob();
       busy(false);
       opening = true;
-      try { await load(new File([blob], cur.name, { type: "model/3mf" })); } finally { opening = false; }
+      const file = new File([blob], cur.name, { type: "model/3mf" });
+      if (/\.obj$/i.test(cur.name)) {  // OBJ 的顏色在旁邊的 .mtl 和貼圖
+        const list = await rpc("mixer_side_files", { path }).catch(() => []);
+        file.side = async (n) => {
+          const f = list.find((x) => x.name.toLowerCase() === String(n).toLowerCase());
+          const q = f && await fetch("/file?path=" + encodeURIComponent(f.path));
+          return q && q.ok ? q.blob() : null;
+        };
+      }
+      try { await load(file); } finally { opening = false; }
+      if (doc === before) { cur = cur0; return true; }  // 取消轉換或讀不了 (原因已經說了): 畫面還是原本的檔案，匯出位置也要維持原本的
       emit("mx-loaded", { name: cur.name, path });
       return true;
     } catch (err) {

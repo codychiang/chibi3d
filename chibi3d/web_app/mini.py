@@ -4,7 +4,7 @@
 由 main.py 在主視窗縮小時啟動 (系統 Python, 只用標準函式庫):
     pythonw mini.py http://127.0.0.1:<port>
 每秒向 /api/mini 取狀態; 沒有工作時自動隱藏, 後端關掉就自己結束。
-點一下 = 叫回主視窗; 右上角 × = 先隱藏 (下次縮小再出現)。
+點一下 = 叫回主視窗; 右上角 – = 縮小到工作列 (工作列按鈕上有進度條、滑鼠停著看得到百分比); × = 先隱藏 (下次縮小再出現)。
 """
 import json
 import os
@@ -137,6 +137,53 @@ def dismiss_mini():
     return _main.call("dismiss_mini")
 
 
+ICON = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "chibi3d.ico")
+
+
+class TaskbarProgress:
+    """Windows 工作列按鈕上的進度條 (ITaskbarList3, 和下載檔案時的綠色進度一樣); 不支援就什麼都不做"""
+    NOPROGRESS, INDETERMINATE, NORMAL, ERROR, PAUSED = 0, 1, 2, 4, 8
+
+    def __init__(self):
+        self.ptr = None
+        if not ctypes:
+            return
+        try:
+            class GUID(ctypes.Structure):
+                _fields_ = [("a", ctypes.c_ulong), ("b", ctypes.c_ushort), ("c", ctypes.c_ushort), ("d", ctypes.c_ubyte * 8)]
+
+            def guid(s):
+                g = GUID()
+                ctypes.oledll.ole32.CLSIDFromString(s, ctypes.byref(g))
+                return g
+            ctypes.windll.ole32.CoInitialize(None)
+            clsid = guid("{56FDF344-FD6D-11d0-958A-006097C9A090}")  # CLSID_TaskbarList
+            iid = guid("{EA1AFB91-9E28-4B86-90E9-9E9F8A5EEFAF}")  # IID_ITaskbarList3
+            ptr = ctypes.c_void_p()
+            ctypes.oledll.ole32.CoCreateInstance(ctypes.byref(clsid), None, 1, ctypes.byref(iid), ctypes.byref(ptr))
+            self.ptr = ptr
+            self._call(3, [])  # HrInit
+        except Exception:
+            self.ptr = None
+
+    def _call(self, index, args, argtypes=()):
+        vtbl = ctypes.cast(ctypes.cast(self.ptr, ctypes.POINTER(ctypes.c_void_p))[0], ctypes.POINTER(ctypes.c_void_p))
+        fn = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, *argtypes)(vtbl[index])
+        return fn(self.ptr, *args)
+
+    def set(self, hwnd, state, value=None):
+        """state: NOPROGRESS / INDETERMINATE / NORMAL / ERROR / PAUSED; value 0~100"""
+        if not self.ptr or not hwnd:
+            return
+        try:
+            self._call(10, [hwnd, state], (ctypes.c_void_p, ctypes.c_int))  # SetProgressState
+            if value is not None and state in (self.NORMAL, self.ERROR, self.PAUSED):
+                self._call(9, [hwnd, int(max(0, min(100, value)) * 10), 1000],
+                           (ctypes.c_void_p, ctypes.c_ulonglong, ctypes.c_ulonglong))  # SetProgressValue
+        except Exception:
+            pass
+
+
 def clock(s):
     s = max(0, int(s or 0))
     return f"{s // 60}:{s % 60:02d}"
@@ -164,6 +211,14 @@ class Mini(tk.Tk):
         self.shown = False
         self.data = None
         self._drag = None
+        self.minimized = False  # 縮小到工作列中 (變成一般視窗, 有工作列按鈕)
+        self.tb = TaskbarProgress()
+        self.title("Chibi3D 進度")  # 不能用 "Chibi3D Studio" 開頭: restore_main 用那個找主視窗
+        try:
+            self.iconbitmap(default=ICON)
+        except Exception:
+            pass
+        self.bind("<Map>", self.on_map)
         self.place_window()
         self.poll()
 
@@ -217,6 +272,9 @@ class Mini(tk.Tk):
             save_pos(self.winfo_x(), self.winfo_y())
             return
         s = self.sf
+        if self.w - 54 * s < d["lx"] <= self.w - 30 * s and d["ly"] < 26 * s:  # 右上角 –: 縮小到工作列
+            self.minimize()
+            return
         if d["lx"] > self.w - 30 * s and d["ly"] < 26 * s:  # 右上角 ×: 先隱藏
             threading.Thread(target=lambda: self._try(dismiss_mini), daemon=True).start()
             self.withdraw()
@@ -227,6 +285,7 @@ class Mini(tk.Tk):
     def on_right_click(self, e):
         menu = tk.Menu(self, tearoff=0)
         menu.add_command(label="🗔 回到主視窗", command=restore_main)
+        menu.add_command(label="▁ 縮小到工作列（工作列上看得到進度）", command=self.minimize)
         menu.add_command(label="↘ 重設回右下角預設位置", command=lambda: (clear_saved_pos(), self.place_window()))
         menu.add_separator()
         menu.add_command(label="✕ 暫時隱藏小窗", command=lambda: (
@@ -237,6 +296,56 @@ class Mini(tk.Tk):
             menu.tk_popup(e.x_root, e.y_root)
         finally:
             menu.grab_release()
+
+    # ---------- 縮小到工作列: 沒有標題列的視窗不會有工作列按鈕, 所以暫時變回一般視窗再縮小
+    def hwnd(self):
+        try:
+            return int(self.wm_frame(), 16)
+        except Exception:
+            return None
+
+    def minimize(self):
+        if self.minimized:
+            return
+        self.minimized = True
+        self.withdraw()
+        self.overrideredirect(False)
+        self.attributes("-topmost", False)
+        self.iconify()
+        self.after(150, self.update_taskbar)
+
+    def on_map(self, e):
+        """在工作列按了它 (視窗被叫回來): 變回沒有標題列的小窗, 放回原本的位置"""
+        if e.widget is not self or not self.minimized or self.state() == "iconic":
+            return
+        self.after(10, self.unminimize)
+
+    def unminimize(self):
+        if not self.minimized:
+            return
+        self.minimized = False
+        self.tb.set(self.hwnd(), TaskbarProgress.NOPROGRESS)
+        self.withdraw()
+        self.overrideredirect(True)
+        self.place_window()
+        self.deiconify()
+        self.attributes("-topmost", True)
+        self.shown = True
+
+    def update_taskbar(self, d=None):
+        """縮小中: 工作列按鈕的文字 (滑鼠停著看得到) 和進度條"""
+        d = d or self.data
+        if not self.minimized or not d:
+            return
+        pct, qpct, state = d.get("pct"), d.get("qpct"), d.get("state")
+        head = f"{pct}% · " if pct is not None else ""
+        q = d.get("queue") or ""
+        tail = f" · {q.split('·')[0].strip()}" if q else ""
+        self.title(f"{head}{d.get('title', '')} · {d.get('step', '')}{tail}"[:120])
+        v = qpct if qpct is not None else pct
+        tbs = (TaskbarProgress.ERROR if state == "error" else TaskbarProgress.NORMAL if v is not None
+               else TaskbarProgress.INDETERMINATE if state == "running" else TaskbarProgress.NOPROGRESS)
+        self.tb.set(self.hwnd(), tbs, 100 if state == "done" else v)
 
     @staticmethod
     def _try(fn, *a):
@@ -260,10 +369,19 @@ class Mini(tk.Tk):
                 self.destroy()
             return
         self.fails = 0
+        self.data = d
         if not d.get("show"):
+            if self.minimized:  # 沒有工作了: 工作列按鈕也收掉, 下次照常顯示小窗
+                self.tb.set(self.hwnd(), TaskbarProgress.NOPROGRESS)
+                self.minimized = False
+                self.withdraw()
+                self.overrideredirect(True)
             if self.shown:
                 self.withdraw()
                 self.shown = False
+            return
+        if self.minimized:
+            self.update_taskbar(d)
             return
         self.draw(d)
         if not self.shown:
@@ -284,8 +402,9 @@ class Mini(tk.Tk):
         if state == "running" and d.get("elapsed") is not None:
             right = f"{right}  {clock(d['elapsed'])}"
         c.create_text(pad, int(15 * s), anchor="w", fill=TEXT, font=self.f_title,
-                      text=self.fit(f"{d.get('title', '')}  ·  {d.get('step', '')}", w - pad * 2 - 110 * s, self.f_title))
-        c.create_text(w - int(30 * s), int(15 * s), anchor="e", fill=color, font=self.f_title, text=right)
+                      text=self.fit(f"{d.get('title', '')}  ·  {d.get('step', '')}", w - pad * 2 - 136 * s, self.f_title))
+        c.create_text(w - int(56 * s), int(15 * s), anchor="e", fill=color, font=self.f_title, text=right)
+        c.create_line(w - int(47 * s), int(15 * s), w - int(35 * s), int(15 * s), fill=MUTED, width=max(2, int(2 * s)))  # – 縮小到工作列
         c.create_text(w - int(12 * s), int(13 * s), anchor="center", fill=MUTED, font=self.f_small, text="×")
         # 進度條
         y0, y1 = int(28 * s), int(34 * s)

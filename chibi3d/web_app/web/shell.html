@@ -45,7 +45,8 @@
   .svc .warn { color: #f5a524; }
   .svc-view { position: relative; }
   .svc-view > * { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; visibility: hidden; }
-  .svc-view > .on { visibility: visible; }
+  /* 要限定 #page-cloud.on: 子元素自己寫 visible 會蓋過外層的 hidden, 切到別的分頁還浮在上面擋住 */
+  #page-cloud.on .svc-view > .on { visibility: visible; }
   .svc-view iframe { background: #fff; }
   .svc-info { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; color: var(--muted);
     text-align: center; padding: 30px; line-height: 1.7; }
@@ -56,6 +57,12 @@
     background: var(--panel); font-size: 12px; color: var(--muted); }
   .imp.drag { outline: 2px dashed var(--pink); outline-offset: -4px; color: var(--text); }
   .imp .grow { flex: 1; }
+  /* 本機服務已停止: 蓋住整個視窗 (底下的按鈕都沒有作用了) */
+  .offline { position: fixed; inset: 0; z-index: 9999; display: flex; align-items: center; justify-content: center; background: rgba(5, 8, 16, .82); }
+  .offline[hidden] { display: none; }
+  .offline > div { max-width: 440px; padding: 26px 30px; text-align: center; line-height: 1.7; background: var(--panel);
+    border: 1px solid var(--line); border-radius: 14px; }
+  .offline h3 { margin: 0 0 8px; font-size: 18px; } .offline p { margin: 0 0 18px; color: var(--muted); }
 </style>
 </head>
 <body>
@@ -65,6 +72,7 @@
   <button class="tab" data-tab="ai" title="本機描述 → 概念圖 → 3D">AI 生圖 → 3D<small>本機概念圖 → 3D</small></button>
   <button class="tab" data-tab="direct" title="描述 → 可拆件公仔">直接捏塑<small>可拆件公仔</small></button>
   <button class="tab" data-tab="image" title="自己的圖 → 3D、浮雕、塗色">圖片 → 3D<small>轉 3D、浮雕、塗色</small></button>
+  <button class="tab" data-tab="mix" title="開啟電腦裡的 3MF：改耗材顏色、調混色比例、塗色、轉成混色專案">🎨 3MF 混色<small>開檔、改色、塗色</small></button>
   <button class="tab" data-tab="cloud" title="TRELLIS、混元、Tripo 等線上服務">雲端轉 3D<small>TRELLIS、混元…</small></button>
   <button class="tab" data-tab="hello" title="學習筆記：把網頁上傳到 claude.ai、手動認證">👋 Hello<small>上傳網頁筆記</small></button>
   <button class="tab" data-tab="help" title="使用說明（任何畫面按 F1）">❓ 說明<small>F1</small></button>
@@ -77,6 +85,7 @@
   <iframe id="page-ai" title="AI 生圖 → 3D" allow="fullscreen" allowfullscreen></iframe>
   <div id="page-direct" class="wait">直接捏塑啟動中…</div>
   <div id="page-image" class="wait">圖片 → 3D 啟動中…</div>
+  <iframe id="page-mix" title="3MF 混色" allow="fullscreen" allowfullscreen></iframe>
   <iframe id="page-hello" title="Hello：上傳網頁到 claude.ai" allow="clipboard-write"></iframe>
   <iframe id="page-help" title="使用說明"></iframe>
   <div id="page-cloud">
@@ -91,18 +100,25 @@
     </div>
   </div>
 </div>
+<div class="offline" id="offline" role="alertdialog" aria-labelledby="offlineTitle" hidden>
+  <div>
+    <h3 id="offlineTitle">服務已停止</h3>
+    <p>這個視窗連不到 Chibi3D 的本機服務，畫面上的功能都不能用。<br>請關閉這個視窗，再重新開啟 Chibi3D。已經做好的作品都還在。</p>
+    <button class="btn btn-p" id="btnOfflineClose">關閉視窗</button>
+  </div>
+</div>
 <script type="module">
-import { getSideTab, openUrl, newestDownloadModel, restartApp } from "./api.js";
+import { getSideTab, openUrl, newestDownloadModel, restartApp, serverPing } from "./api.js";
 import { askConfirm } from "./dialog.js";
 import { openStorage, maybeAskStorage } from "./storage.js";
 
 const tabs = [...document.querySelectorAll(".tab")];
 // 原本 index.html 的網址參數 (#3d&sel=…、#about) 照樣傳給「AI 生圖」分頁; #direct / #image 直接開那個分頁
 const SIDE = ["direct", "image"];
-const TABS = ["ultra", "ai", ...SIDE, "cloud", "hello", "help"];
+const TABS = ["ultra", "ai", ...SIDE, "mix", "cloud", "hello", "help"];
 const hash = location.hash.replace(/^#/, "").replace(/^trellis$/, "cloud");
 document.getElementById("page-ultra").src = "ultra.html";
-document.getElementById("page-ai").src = "index.html" + (hash && !["ultra", "direct", "image", "cloud", "hello", "help"].includes(hash) ? "#" + hash : "");
+document.getElementById("page-ai").src = "index.html" + (hash && (!TABS.includes(hash) || hash === "ai") ? "#" + hash : "");
 
 // ---------------------------------------------------------------- 雲端轉 3D 分頁
 // embed: 可以內嵌的網址 (網站沒有禁止被內嵌); 沒有 embed 的只能用瀏覽器開 (Tripo、Meshy 禁止內嵌)
@@ -178,6 +194,21 @@ document.getElementById("btnRestartApp").onclick = async () => {
   if (!(await askConfirm("要立即重新啟動 Chibi3D Studio 嗎？\n進行中的工作會先停止，約 2 秒後自動開新視窗並保留 Antigravity 連線。", { ok: "🔄 重啟" }))) return;
   doRestart();
 };
+// ---------------------------------------------------------------- 本機服務停了: 連續 3 次連不到就蓋住整個視窗說清楚; 又連上就自動消失
+const offline = document.getElementById("offline"), TITLE = document.title;
+let pingFails = 0;
+async function checkServer() {
+  try { await serverPing(); pingFails = 0; } catch (e) { pingFails = e.type === "NetworkError" ? pingFails + 1 : 0; }
+  const off = pingFails >= 3;
+  if (off === offline.hidden) {
+    offline.hidden = !off;
+    document.title = off ? "服務已停止 - " + TITLE : TITLE;  // 開頭不是 Chibi3D Studio: 重開的新服務才不會把這個舊視窗當成自己的
+    if (off) document.getElementById("btnOfflineClose").focus();
+  }
+  setTimeout(checkServer, 3000);
+}
+document.getElementById("btnOfflineClose").onclick = () => window.close();
+checkServer();
 // ---------------------------------------------------------------- ❓ 說明: 分頁、F1 (各分頁按 F1 會 postMessage chibi3d:help 過來)
 let helpSection = "";
 function openHelp(section = "") {
@@ -231,6 +262,8 @@ imp.addEventListener("drop", async (e) => {
 function show(name) {
   const hello = document.getElementById("page-hello");
   if (name === "hello" && !hello.src) hello.src = "hello/index.html";  // 第一次打開才載入
+  const mix = document.getElementById("page-mix");
+  if (name === "mix" && !mix.src) mix.src = "mix.html";  // 第一次打開才載入
   const help = document.getElementById("page-help");
   if (name === "help" && !help.src) help.src = "help.html" + (helpSection ? "#" + helpSection : "");
   if (name === "cloud" && !curSvc) showSvc("trellis");  // 只顯示說明 + 按鈕 (現在全部都是用瀏覽器開)

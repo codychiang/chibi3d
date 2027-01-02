@@ -25,6 +25,7 @@ EST_SEC = {
     "hy_shape_fine": 90,  # 混元形狀完整 30 步 + FlashVDM (含載入模型)
     "hy_shape_ultra": 240,  # 完整版 Hunyuan3D-2, 元件輪流進顯示卡 (實測 2.5～4 分鐘, 含封口 384)
     "hy_shape_v21": 390,  # 旗艦版 Hunyuan3D-2.1 (3.05B MoE, 40 步 + 專用 ShapeVAE + 480 高密封口)
+    "hy_shape_d3d": 110,  # Direct3D-V3 雲端 (不含排隊)
     "hy_paint": 95,  # AI 360 度貼圖 (CPU 混用) + 轉換貼圖顏色
     "hy_paint_hq": 165,  # 完整 30 步高品質貼圖 + 80,000 面 UV + 正面 1024px 高清融合
     "hy_project": 45,  # 不用 AI 貼圖, 改照片投影上色
@@ -36,11 +37,13 @@ EST_SEC = {
 HY_SHAPE_TIME = {
     "fast": "快速（約 1 分鐘）", "fine": "精細（約 1.5 分鐘）",
     "ultra": "超精細 2.0（約 4 分鐘）", "v21": "旗艦 2.1（約 6.5 分鐘）",
+    "d3d": "Direct3D-V3 雲端（約 2 分鐘，不含排隊）",
 }
 HY_PAINT_TIME = "約 1.5 分鐘"
 
 # 參數組: 一般人選一個就好; 「自訂」才打開進階設定
 PRESETS = {
+    "direct3d": ("Direct3D-V3（雲端形狀＋本機上色）", "五官、髮束、衣褶最清楚；圖片會匿名上傳到作者的網站做形狀，顏色在本機畫。免費，網站不能用時自動改用本機"),
     "flagship": ("👑 旗艦 2.1（本機最高品質）", "最新混元 2.1 (3.05B MoE) 形狀＋30 步高精貼圖＋正臉 1024px 原圖高清融合；首次下載約 7.4 GB"),
     "ultra": ("超精細 2.0", "完整版混元 1.1B 形狀，髮束、裙褶等複雜細節好；第一次要下載約 5 GB"),
     "fine": ("精細（均衡建議）", "形狀細節較多＋AI 360 度貼圖"),
@@ -50,6 +53,7 @@ PRESETS = {
     "custom": ("自訂", "自己調整進階設定"),
 }
 PRESET_VALUES = {  # mode, 混元形狀品質, AI 貼圖, 細緻度 (0 = 自動: img2print 依形狀品質決定 256 / 384 / 480)
+    "direct3d": ("hy", "d3d", True, 0),  # direct3d_cloud.py
     "flagship": ("hy", "v21", True, 0),
     "standard": ("hy", "fast", True, 0),
     "fine": ("hy", "fine", True, 0),
@@ -63,7 +67,7 @@ def preset_seconds(key):
     mode, q, paint, _ = PRESET_VALUES[key]
     if mode != "hy":
         return EST_SEC.get(mode, 120)
-    paint_key = ("hy_paint_hq" if q == "v21" else "hy_paint") if paint else "hy_project"
+    paint_key = ("hy_paint_hq" if q in ("v21", "d3d") else "hy_paint") if paint else "hy_project"
     return EST_SEC["hy_base"] + EST_SEC["hy_shape_" + q] + EST_SEC[paint_key]
 
 
@@ -375,10 +379,9 @@ def open_folder_focused(path, select_file=False):
             ctypes.windll.user32.AllowSetForegroundWindow(-1)
         except Exception:
             pass
-        if is_file and select_file:
-            subprocess.Popen(["explorer.exe", f"/select,{path}"])
-        elif is_file:
-            subprocess.Popen(["explorer.exe", f"/select,{path}"])
+        if is_file:
+            # 自己加引號：用清單傳的話，路徑有空格時整個 "/select,…" 會被包進引號，檔案總管看不懂就改開「文件」
+            subprocess.Popen(f'explorer.exe /select,"{path}"')
         else:
             subprocess.Popen(["explorer.exe", folder])
         _allow_fg_and_focus(os.path.basename(folder), is_folder=True)

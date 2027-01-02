@@ -106,19 +106,20 @@ const parseBlend=(()=>{
 
   // Parse SDNA
   let p=dnaBlock.pos;
+  const base=p;  /* 對齊從 DNA1 區塊開頭算：Blender 5 的檔頭是 17 位元組，不能用整個檔案的位置 */
   if(str(u8,p,8)!=='SDNANAME')throw new Error('SDNA 格式無效');
   p+=8;
   const nNames=dv.getInt32(p,le);p+=4;
   const names=[];
   for(let i=0;i<nNames;i++){const s=str(u8,p,256);names.push(s);p+=s.length+1}
-  p=al4(p)+4; // TYPE
+  p=base+al4(p-base)+4; // TYPE
   const nTypes=dv.getInt32(p,le);p+=4;
   const types=[];
   for(let i=0;i<nTypes;i++){const s=str(u8,p,256);types.push(s);p+=s.length+1}
-  p=al4(p)+4; // TLEN
+  p=base+al4(p-base)+4; // TLEN
   const tlen=new Int16Array(nTypes);
   for(let i=0;i<nTypes;i++){tlen[i]=dv.getInt16(p,le);p+=2}
-  p=al4(p)+4; // STRC
+  p=base+al4(p-base)+4; // STRC
   const nStrc=dv.getInt32(p,le);p+=4;
   const structs=[],sidx=new Map(),tidx=new Map();
   types.forEach((t,i)=>tidx.set(t,i));
@@ -205,12 +206,15 @@ const parseBlend=(()=>{
    matMap.set(b.old,{name,hex:rgbHex(rgb[0],rgb[1],rgb[2])});
   }
 
+  /* 指標只在同一個 ID (網格) 後面的 DATA 區塊裡才保證不重複：Blender 5 寫檔時會重複使用位址，兩個網格會拿到同一份資料 */
+  let scope=new Map();
+  const at=ptr=>scope.get(ptr)||byOld.get(ptr);
   // CustomData layers helper
   const cdLayerSize=structs[sidx.get('CustomDataLayer')]?.size||128;
   function cdLayers(cdPos){
    const lp=rdP(cdPos,'CustomData','layers'),tot=rdI32(cdPos,'CustomData','totlayer');
    if(!lp||tot<=0)return [];
-   const lb=byOld.get(lp);if(!lb)return [];
+   const lb=at(lp);if(!lb)return [];
    const out=[];
    for(let i=0;i<tot;i++){
     const q=lb.pos+i*cdLayerSize;
@@ -223,6 +227,21 @@ const parseBlend=(()=>{
    return out;
   }
 
+  /* Blender 5：頂點位置、面的頂點、材質編號改存在 Mesh.attribute_storage。回傳 {pos, one}，one = 整個網格共用一個值；沒有就 null */
+  function attr5(m,want){
+   if(!hasF('Mesh','attribute_storage')||!hasF('AttributeStorage','dna_attributes'))return null;
+   const s=fld(m,'Mesh','attribute_storage'),n=rdI32(s,'AttributeStorage','dna_attributes_num'),ab=at(rdP(s,'AttributeStorage','dna_attributes')),asz=tlen[tidx.get('Attribute')];
+   if(!ab)return null;
+   for(let i=0;i<n;i++){
+    const q=ab.pos+i*asz,nb=at(rdP(q,'Attribute','name'));
+    if(!nb||str(u8,nb.pos,Math.min(nb.len,256))!==want)continue;
+    const db=at(rdP(q,'Attribute','data'));if(!db)return null;
+    const one=rdU8(q,'Attribute','storage_type')===1,sn=one?'AttributeSingle':'AttributeArray',b=at(rdP(db.pos,sn,'data'));
+    return b?{pos:b.pos,one:one||(hasF(sn,'is_single')&&!!rdU8(db.pos,sn,'is_single'))}:null;
+   }
+   return null;
+  }
+
   // Parse Mesh block (cached by old ptr)
   const meshCache=new Map();
   let ngonWarned=false,keyWarned=false;
@@ -230,6 +249,8 @@ const parseBlend=(()=>{
    if(meshCache.has(meshPtr))return meshCache.get(meshPtr);
    const mb=byOld.get(meshPtr);
    if(!mb||mb.code!=='ME')return null;
+   scope=new Map();
+   for(let k=blocks.indexOf(mb)+1;k<blocks.length&&blocks[k].code==='DATA';k++)scope.set(blocks[k].old,blocks[k]);
    const m=mb.pos;
    const tv=rdI32(m,'Mesh','totvert'),tp=rdI32(m,'Mesh','totpoly'),tl=rdI32(m,'Mesh','totloop');
    if(hasF('Mesh','key')&&rdP(m,'Mesh','key')&&!keyWarned){keyWarned=true;addWarn('部分網格含有 Shape Keys（形態鍵），轉換時只會使用基礎形狀')}
@@ -238,19 +259,20 @@ const parseBlend=(()=>{
    // Mesh materials
    const tc=hasF('Mesh','totcol')?rdI16(m,'Mesh','totcol'):0;
    const mats=[];
-   const mp=hasF('Mesh','mat')?byOld.get(rdP(m,'Mesh','mat')):null;
+   const mp=hasF('Mesh','mat')?at(rdP(m,'Mesh','mat')):null;
    if(mp&&tc>0){for(let i=0;i<tc;i++)mats.push(rdPtr(mp.pos+i*psz))}
 
    // Vertices
    let verts=null;
    const vlayers=hasF('Mesh','vdata')?cdLayers(fld(m,'Mesh','vdata')):[];
+   const pos5=attr5(m,'position');
    const posLayer=vlayers.find(l=>l.name==='position'&&l.type===48);
-   if(posLayer&&byOld.get(posLayer.data)){
-    const b=byOld.get(posLayer.data);
+   if((pos5&&!pos5.one)||(posLayer&&at(posLayer.data))){
+    const b=pos5&&!pos5.one?pos5:at(posLayer.data);
     verts=new Float32Array(tv*3);
     for(let i=0;i<tv*3;i++)verts[i]=dv.getFloat32(b.pos+i*4,le);
    }else if(hasF('Mesh','mvert')&&rdP(m,'Mesh','mvert')){
-    const b=byOld.get(rdP(m,'Mesh','mvert')),msz=structs[sidx.get('MVert')]?.size||20,coO=lay('MVert').co.o;
+    const b=at(rdP(m,'Mesh','mvert')),msz=structs[sidx.get('MVert')]?.size||20,coO=lay('MVert').co.o;
     if(b){
      verts=new Float32Array(tv*3);
      for(let i=0;i<tv;i++){const o=b.pos+i*msz+coO;verts[i*3]=dv.getFloat32(o,le);verts[i*3+1]=dv.getFloat32(o+4,le);verts[i*3+2]=dv.getFloat32(o+8,le)}
@@ -265,16 +287,17 @@ const parseBlend=(()=>{
    const cvLayer=llayers.find(l=>l.name==='.corner_vert'&&l.type===11);
    const poiPtr=hasF('Mesh','poly_offset_indices')?rdP(m,'Mesh','poly_offset_indices'):0n;
    const miLayer=players.find(l=>l.name==='material_index'&&l.type===11);
-   const miBlock=miLayer?byOld.get(miLayer.data):null;
+   const mi5=attr5(m,'material_index'),cv5=attr5(m,'.corner_vert'),cvB0=cv5&&!cv5.one?cv5:cvLayer&&at(cvLayer.data);
+   const miBlock=mi5||(miLayer?at(miLayer.data):null),miStep=mi5&&mi5.one?0:4;
 
-   if(cvLayer&&byOld.get(cvLayer.data)&&poiPtr&&byOld.get(poiPtr)){
-    // Blender 4.x format
-    const cvB=byOld.get(cvLayer.data),poiB=byOld.get(poiPtr);
+   if(cvB0&&poiPtr&&at(poiPtr)){
+    // Blender 4.x、5.x format
+    const cvB=cvB0,poiB=at(poiPtr);
     for(let i=0;i<tp;i++){
      const s=dv.getInt32(poiB.pos+i*4,le),e=dv.getInt32(poiB.pos+(i+1)*4,le),cnt=e-s;
      if(cnt<3)continue;
      if(cnt>4&&!ngonWarned){ngonWarned=true;addWarn('部分模型含有五邊形以上的多邊形，採用扇形三角化（凹多邊形可能有誤差）')}
-     const mi=miBlock?dv.getInt32(miBlock.pos+i*4,le):0;
+     const mi=miBlock?dv.getInt32(miBlock.pos+i*miStep,le):0;
      const v0=dv.getInt32(cvB.pos+s*4,le);
      for(let k=1;k<cnt-1;k++){
       const v1=dv.getInt32(cvB.pos+(s+k)*4,le),v2=dv.getInt32(cvB.pos+(s+k+1)*4,le);
@@ -284,7 +307,7 @@ const parseBlend=(()=>{
     }
    }else if(hasF('Mesh','mpoly')&&rdP(m,'Mesh','mpoly')&&hasF('Mesh','mloop')&&rdP(m,'Mesh','mloop')){
     // Blender 3.x fallback
-    const mpB=byOld.get(rdP(m,'Mesh','mpoly')),mlB=byOld.get(rdP(m,'Mesh','mloop'));
+    const mpB=at(rdP(m,'Mesh','mpoly')),mlB=at(rdP(m,'Mesh','mloop'));
     const mpSz=structs[sidx.get('MPoly')]?.size||12,mlSz=structs[sidx.get('MLoop')]?.size||8;
     const lsO=lay('MPoly').loopstart.o,tlO=lay('MPoly').totloop.o,mnO=lay('MPoly').mat_nr?.o;
     const lvO=lay('MLoop').v.o;
@@ -386,12 +409,13 @@ const parseBlend=(()=>{
     if(flip)a.push(v0,v2,v1);else a.push(v0,v1,v2);
    }
    const restrict=hasF('Object','restrictflag')?rdI16(q,'Object','restrictflag'):0;
-   const hiddenOb=!!(restrict&(1|8)); // HIDE_VIEWPORT or HIDE_RENDER
+   const hiddenOb=!!(restrict&(1|4)); // OB_HIDE_VIEWPORT (1<<0) or OB_HIDE_RENDER (1<<2)
    const flat=(maxZ-minZ)<0.05&&Math.max(maxX-minX,maxY-minY)>20;
    const parts=[];
-   for(const [si,tris] of bySlot){
-    parts.push({name:bySlot.size>1?`${name}_${slotMats[si].name}`:name,verts:wv,tris:Uint32Array.from(tris),mat:slotMats[si]});
-   }
+   /* 多種材質：維持一整塊封閉的實體，每個三角形記顏色 (ci → mats)。照材質拆成好幾塊的話，每塊都沒封口，切片會有空層 */
+   const by=[...bySlot].sort((p,q)=>q[1].length-p[1].length),all=new Uint32Array(nt*3),ci=new Uint16Array(nt);let at0=0;
+   by.forEach(([,tris],k)=>{ci.fill(k,at0/3,(at0+tris.length)/3);for(const v of tris)all[at0++]=v});
+   parts.push({name,verts:wv,tris:all,mat:slotMats[by[0][0]],...(by.length>1?{mats:by.map(x=>slotMats[x[0]]),ci,counts:by.map(x=>x[1].length/3)}:{})});
    objMap.set(b.old,{
     ptr:b.old,name,parts,triCount:nt,hidden:hiddenOb,flat,
     bbox:{min:[minX,minY,minZ],max:[maxX,maxY,maxZ]}
@@ -442,9 +466,10 @@ const parseBlend=(()=>{
      if(!cb)continue;
      const cname=idName(cb.pos).replace(/^GR/,'')||'Collection';
      const cflag=hasF('Collection','flag')?rdU8(cb.pos,'Collection','flag'):0;
-     const hidden=!!(cflag&(1|8))||lcHidden.has(cp);
-     const objs=[];
-     collectObjs(cp,objs,new Set());
+     const all=[];
+     collectObjs(cp,all,new Set());
+     const shown=all.filter(o=>!o.hidden),objs=shown.length?shown:all;  /* 隱藏的物件不轉；整個集合都隱藏就列出來但不勾 */
+     const hidden=!!(cflag&(1|8))||lcHidden.has(cp)||!shown.length;
      if(!objs.length)continue;
      const allFlat=objs.every(o=>o.flat);
      const studioLike=studioRe.test(cname)||allFlat;
@@ -462,7 +487,7 @@ const parseBlend=(()=>{
      if(o&&!assigned.has(op)){rootObjs.push(o);assigned.add(op)}
     }
     if(rootObjs.length){
-     const visible=rootObjs.filter(o=>!o.flat);
+     const visible=rootObjs.filter(o=>!o.flat&&!o.hidden);
      const use=visible.length?visible:rootObjs;
      collections.push({
       id:collections.length,name:'Scene Collection',hidden:false,studioLike:false,checked:true,

@@ -5,14 +5,14 @@ $('#file').onchange=e=>{const f=e.target.files[0];if(f)load(f);e.target.value=''
 let dc=0;MX.won('dragenter',e=>{if([...e.dataTransfer.types].includes('Files')){dc++;$('#drop').classList.add('on')}});
 MX.won('dragleave',()=>{if(--dc<=0){dc=0;$('#drop').classList.remove('on')}});
 MX.won('dragover',e=>e.preventDefault());
-MX.won('drop',e=>{e.preventDefault();dc=0;$('#drop').classList.remove('on');const f=e.dataTransfer.files[0];if(!f)return;if(typeof Decal!=='undefined'&&Decal.isImg(f))return Decal.fromFile(f);load(f)});  /* 圖片 = 貼圖，其他當 3mf 開 */
+MX.won('drop',e=>{e.preventDefault();dc=0;$('#drop').classList.remove('on');const f=MeshIn.pickMain(e.dataTransfer.files);if(!f)return;if(typeof Decal!=='undefined'&&Decal.isImg(f))return Decal.fromFile(f);load(f)});  /* 圖片 = 貼圖，其他當 3mf 開 */
 
 async function isBlend(file){
  if(/\.blend$/i.test(file.name))return true;
  try{const u=new Uint8Array(await file.slice(0,7).arrayBuffer());return String.fromCharCode(...u)==='BLENDER'}catch(e){return false}
 }
 async function load(file,opts){
- if(!opts?.convertedFrom&&typeof Blend2MF!=='undefined'&&await isBlend(file))return Blend2MF.convertBlend(file);
+ if(!opts?.convertedFrom&&typeof Blend2MF!=='undefined'&&(MeshIn.is(file)||await isBlend(file)))return Blend2MF.convertBlend(file);
  if(!window.JSZip)return toast('讀檔工具還沒載入，請確認有網路後重新整理');
  busy('讀取檔案…',.05);
  try{
@@ -47,7 +47,7 @@ async function load(file,opts){
   afterLoad();show3D(true);
   const mixedN=slots.filter(s=>s.mixed).length,prev=readSaved(doc.name);
   if(opts?.convertedFrom)
-   toast(`已把 ${opts.convertedFrom} 轉成 ${doc.name} 並開啟`,'下載 3mf',()=>saveBlob(opts.convertedBlob,opts.convertedBase));
+   toast(`轉換完成，還沒存檔：${doc.name}`,'存檔',()=>saveBlob(opts.convertedBlob,opts.convertedBase));
   else if(prev&&JSON.stringify(prev.orig)===JSON.stringify(doc.orig)&&JSON.stringify(prev.slots)!==JSON.stringify(doc.orig))
    toast(`已載入 ${n} 個耗材。這個檔案有上次沒匯出的編輯`,'套用上次編輯',()=>{snap();doc.slots=prev.slots;commit()});
   else toast(gen?`已載入 ${n} 個耗材（一般 3MF，不是 Bambu 專案檔，所以沒有混色，只能調整顏色）`:mixedN?`已載入 ${n} 個耗材，其中 ${mixedN} 個是混色`:`已載入 ${n} 個耗材。這個檔案沒有混色耗材，只能調整顏色`);
@@ -61,7 +61,7 @@ async function loadErr(err,file){
  let h='';try{h=String.fromCharCode(...new Uint8Array(await file.slice(0,8).arrayBuffer()))}catch(e){}
  if(file&&file.size===0)return nm+' 是空的（0 位元組），可能下載或複製還沒完成。請重新下載後再開。';
  if(ext==='stl'||/^solid/i.test(h))return nm+' 是 STL 檔，裡面只有形狀、沒有耗材顏色。請先用 Bambu Studio 開啟、設定耗材後另存成 .3mf 再來。';
- if(['obj','step','stp','amf','gcode','png','jpg','jpeg'].includes(ext))return nm+' 是 .'+ext+' 檔，這裡只能開 .3mf（或 .blend）。請先用 Bambu Studio 開啟後另存成 .3mf。';
+ if(['gltf','fbx','ply','step','stp','amf','gcode','png','jpg','jpeg'].includes(ext))return nm+' 是 .'+ext+' 檔，這裡只能開 .3mf、.blend、.glb、.obj。請先轉成其中一種再開。';
  if(!h.startsWith('PK'))return nm+' 不是 3MF 檔。3MF 其實是 zip 壓縮檔，但這個檔案不是；可能副檔名被改過，或檔案已經損毀。';
  if(err instanceof SyntaxError)return nm+' 裡的專案設定（Metadata/project_settings.config）壞掉了，無法解析。請用 Bambu Studio 開啟後重新存檔。';
  if(err instanceof RangeError||/memory|allocation/i.test(m))return nm+' 太大，瀏覽器記憶體不夠。請關掉其他分頁後再試一次。';
